@@ -1,6 +1,6 @@
 # stx_priroda
 
-**[When an Early Load Matters](paper/priroda.pdf)** · [TeX and reproducibility files](paper/README.md). A five-page research note follows two loads through LLVM's machine scheduler and register allocator, then tests their placement on in-order and out-of-order models and a physical Apple M4.
+**[When an Early Load Matters](paper/priroda.pdf)** · [TeX and reproducibility files](paper/README.md). The revised paper traces the project from slow builds to a 19-operation graph with ten million dependency-valid orders. It shows why LLVM reproduced the original Arm64 order and how ideas from job shops, cutting stock and railway dispatch shaped Priroda. A separate experiment tests what an out-of-order processor can hide.
 
 Turn a fixed instruction stream into a reusable cost model. Ask what changes if a call moves, a load arrives earlier, an ordering dependency is added, or a helper is replaced. The encoder returns a price and leaves the order and source alone.
 

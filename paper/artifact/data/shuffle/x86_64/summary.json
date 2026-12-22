@@ -1,0 +1,554 @@
+{
+  "cpu": "x86-64",
+  "arch": "x86_64",
+  "compiler": "Ubuntu clang version 21.1.8 (6ubuntu1)",
+  "count": {
+    "orders": 10000000,
+    "sets": 249,
+    "layers": [
+      1,
+      5,
+      11,
+      16,
+      18,
+      19,
+      21,
+      24,
+      25,
+      24,
+      20,
+      17,
+      14,
+      12,
+      9,
+      6,
+      3,
+      2,
+      1,
+      1
+    ],
+    "edges": 696,
+    "peak_histogram": {
+      "5": 790016,
+      "6": 5680192,
+      "7": 3087296,
+      "8": 442496
+    }
+  },
+  "direct_stage_identical": false,
+  "native_before": "261f5cd169c49dbc83782875b7f0430daed83880581fc4f24c4e08fc5d4dfff3",
+  "native_after": "0f7b5054b35d3d05cd4d9e4b6613f3027bd2a7587e2ac3cb0d29669ff4d3e540",
+  "native_body_identical": false,
+  "native_assembly": [
+    "movl (%r8), %r8d",
+    "movq (%rdi), %rdi",
+    "movl (%rsi), %esi",
+    "movl (%rdx), %edx",
+    "movl (%rcx), %ecx",
+    "subl %r8d, %ecx",
+    "subl %r8d, %esi",
+    "movl %edx, %eax",
+    "subl %esi, %eax",
+    "imull %esi, %r8d",
+    "imull %r8d, %esi",
+    "imull %ecx, %r8d",
+    "addl %edx, %r8d",
+    "imull %r8d, %eax",
+    "subl %esi, %r8d",
+    "orl $0x1, %esi",
+    "xorl %edx, %edx",
+    "divl %esi",
+    "imull (%rdi), %eax",
+    "addl %r8d, %eax",
+    "retq"
+  ],
+  "matches_stock": {
+    "off": false,
+    "topdown": true,
+    "bottomup": true
+  },
+  "pre_ra": [
+    [
+      "shuffleboard_score: NoPHIs, TracksLiveness, TiedOpsRewritten",
+      "Function Live Ins: $rdi in %0, $rsi in %1, $rdx in %2, $rcx in %3, $r8 in %4",
+      "",
+      "0B\tbb.0 (%ir-block.5):",
+      "\t  liveins: $rdi, $rsi, $rdx, $rcx, $r8",
+      "16B\t  %4:gr64 = COPY $r8",
+      "32B\t  %3:gr64 = COPY $rcx",
+      "48B\t  %2:gr64 = COPY $rdx",
+      "64B\t  %1:gr64 = COPY $rsi",
+      "80B\t  %0:gr64 = COPY $rdi",
+      "96B\t  %16:gr32 = MOV32rm %4:gr64, 1, $noreg, 0, $noreg :: (dereferenceable load (s32) from %ir.4, !tbaa !5)",
+      "112B\t  %6:gr64 = MOV64rm %0:gr64, 1, $noreg, 0, $noreg :: (dereferenceable load (s64) from %ir.0, !tbaa !9)",
+      "128B\t  %14:gr32 = MOV32rm %1:gr64, 1, $noreg, 0, $noreg :: (dereferenceable load (s32) from %ir.1, !tbaa !5)",
+      "144B\t  %8:gr32 = MOV32rm %2:gr64, 1, $noreg, 0, $noreg :: (dereferenceable load (s32) from %ir.2, !tbaa !5)",
+      "160B\t  %10:gr32 = MOV32rm %3:gr64, 1, $noreg, 0, $noreg :: (dereferenceable load (s32) from %ir.3, !tbaa !5)",
+      "192B\t  %10:gr32 = SUB32rr %10:gr32(tied-def 0), %16:gr32, implicit-def dead $eflags",
+      "224B\t  %14:gr32 = SUB32rr %14:gr32(tied-def 0), %16:gr32, implicit-def dead $eflags",
+      "240B\t  %18:gr32 = COPY %8:gr32",
+      "256B\t  %18:gr32 = SUB32rr %18:gr32(tied-def 0), %14:gr32, implicit-def dead $eflags",
+      "288B\t  %16:gr32 = IMUL32rr %16:gr32(tied-def 0), %14:gr32, implicit-def dead $eflags",
+      "320B\t  %14:gr32 = IMUL32rr %14:gr32(tied-def 0), %16:gr32, implicit-def dead $eflags",
+      "336B\t  %15:gr32 = COPY %14:gr32",
+      "352B\t  %15:gr32 = OR32ri %15:gr32(tied-def 0), 1, implicit-def dead $eflags",
+      "384B\t  %16:gr32 = IMUL32rr %16:gr32(tied-def 0), %10:gr32, implicit-def dead $eflags",
+      "416B\t  %16:gr32 = ADD32rr %16:gr32(tied-def 0), %8:gr32, implicit-def dead $eflags",
+      "448B\t  %18:gr32 = IMUL32rr %18:gr32(tied-def 0), %16:gr32, implicit-def dead $eflags",
+      "464B\t  $eax = COPY %18:gr32",
+      "480B\t  $edx = MOV32r0 implicit-def dead $eflags",
+      "496B\t  DIV32r %15:gr32, implicit-def $eax, implicit-def dead $edx, implicit-def dead $eflags, implicit killed $eax, implicit $edx",
+      "512B\t  %23:gr32 = COPY killed $eax",
+      "544B\t  %23:gr32 = IMUL32rm %23:gr32(tied-def 0), %6:gr64, 1, $noreg, 0, $noreg, implicit-def dead $eflags :: (load (s32) from %ir.7, !tbaa !5)",
+      "576B\t  %16:gr32 = SUB32rr %16:gr32(tied-def 0), %14:gr32, implicit-def dead $eflags",
+      "608B\t  %23:gr32 = ADD32rr %23:gr32(tied-def 0), %16:gr32, implicit-def dead $eflags",
+      "624B\t  $eax = COPY %23:gr32",
+      "640B\t  RET 0, killed $eax"
+    ],
+    [
+      "shuffleboard_score: NoPHIs, TracksLiveness, TiedOpsRewritten",
+      "Function Live Ins: $rdi in %0, $rsi in %1, $rdx in %2, $rcx in %3, $r8 in %4",
+      "",
+      "0B\tbb.0 (%ir-block.5):",
+      "\t  liveins: $rdi, $rsi, $rdx, $rcx, $r8",
+      "16B\t  %4:gr64 = COPY $r8",
+      "32B\t  %3:gr64 = COPY $rcx",
+      "48B\t  %2:gr64 = COPY $rdx",
+      "64B\t  %1:gr64 = COPY $rsi",
+      "80B\t  %0:gr64 = COPY $rdi",
+      "96B\t  %16:gr32 = MOV32rm %4:gr64, 1, $noreg, 0, $noreg :: (dereferenceable load (s32) from %ir.4, !tbaa !5)",
+      "112B\t  %6:gr64 = MOV64rm %0:gr64, 1, $noreg, 0, $noreg :: (dereferenceable load (s64) from %ir.0, !tbaa !9)",
+      "128B\t  %14:gr32 = MOV32rm %1:gr64, 1, $noreg, 0, $noreg :: (dereferenceable load (s32) from %ir.1, !tbaa !5)",
+      "144B\t  %8:gr32 = MOV32rm %2:gr64, 1, $noreg, 0, $noreg :: (dereferenceable load (s32) from %ir.2, !tbaa !5)",
+      "160B\t  %10:gr32 = MOV32rm %3:gr64, 1, $noreg, 0, $noreg :: (dereferenceable load (s32) from %ir.3, !tbaa !5)",
+      "192B\t  %10:gr32 = SUB32rr %10:gr32(tied-def 0), %16:gr32, implicit-def dead $eflags",
+      "224B\t  %14:gr32 = SUB32rr %14:gr32(tied-def 0), %16:gr32, implicit-def dead $eflags",
+      "240B\t  %18:gr32 = COPY %8:gr32",
+      "256B\t  %18:gr32 = SUB32rr %18:gr32(tied-def 0), %14:gr32, implicit-def dead $eflags",
+      "288B\t  %16:gr32 = IMUL32rr %16:gr32(tied-def 0), %14:gr32, implicit-def dead $eflags",
+      "320B\t  %14:gr32 = IMUL32rr %14:gr32(tied-def 0), %16:gr32, implicit-def dead $eflags",
+      "384B\t  %16:gr32 = IMUL32rr %16:gr32(tied-def 0), %10:gr32, implicit-def dead $eflags",
+      "416B\t  %16:gr32 = ADD32rr %16:gr32(tied-def 0), %8:gr32, implicit-def dead $eflags",
+      "448B\t  %18:gr32 = IMUL32rr %18:gr32(tied-def 0), %16:gr32, implicit-def dead $eflags",
+      "576B\t  %16:gr32 = SUB32rr %16:gr32(tied-def 0), %14:gr32, implicit-def dead $eflags",
+      "584B\t  %15:gr32 = COPY %14:gr32",
+      "592B\t  %15:gr32 = OR32ri %15:gr32(tied-def 0), 1, implicit-def dead $eflags",
+      "600B\t  $eax = COPY %18:gr32",
+      "608B\t  $edx = MOV32r0 implicit-def dead $eflags",
+      "616B\t  DIV32r %15:gr32, implicit-def $eax, implicit-def dead $edx, implicit-def dead $eflags, implicit $eax, implicit $edx",
+      "624B\t  %23:gr32 = COPY $eax",
+      "640B\t  %23:gr32 = IMUL32rm %23:gr32(tied-def 0), %6:gr64, 1, $noreg, 0, $noreg, implicit-def dead $eflags :: (load (s32) from %ir.7, !tbaa !5)",
+      "656B\t  %23:gr32 = ADD32rr %23:gr32(tied-def 0), %16:gr32, implicit-def dead $eflags",
+      "664B\t  $eax = COPY %23:gr32",
+      "672B\t  RET 0, $eax"
+    ]
+  ],
+  "checks": [
+    "prod 116814 inputs matched, including 7 all-alias cases",
+    "off 116814 inputs matched, including 7 all-alias cases",
+    "isolated 116814 inputs matched, including 7 all-alias cases",
+    "fixed-after 116814 inputs matched, including 7 all-alias cases"
+  ],
+  "unfolded_order": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    12,
+    13,
+    14,
+    17,
+    11,
+    15,
+    16,
+    18
+  ],
+  "priroda_order": [
+    0,
+    2,
+    4,
+    3,
+    1,
+    7,
+    5,
+    9,
+    6,
+    12,
+    10,
+    8,
+    13,
+    14,
+    11,
+    17,
+    15,
+    16,
+    18
+  ],
+  "challenge": {
+    "finish": 40,
+    "peak": 7,
+    "events": [
+      [
+        "low",
+        0,
+        8,
+        5
+      ],
+      [
+        "coefficient",
+        0,
+        8,
+        5
+      ],
+      [
+        "high",
+        1,
+        9,
+        5
+      ],
+      [
+        "input",
+        1,
+        9,
+        5
+      ],
+      [
+        "reference",
+        2,
+        10,
+        5
+      ],
+      [
+        "distance",
+        10,
+        11,
+        5
+      ],
+      [
+        "gain",
+        10,
+        18,
+        5
+      ],
+      [
+        "span",
+        10,
+        11,
+        5
+      ],
+      [
+        "error",
+        11,
+        12,
+        6
+      ],
+      [
+        "moment",
+        11,
+        14,
+        6
+      ],
+      [
+        "energy",
+        14,
+        17,
+        6
+      ],
+      [
+        "denominator",
+        17,
+        18,
+        7
+      ],
+      [
+        "adjustment",
+        17,
+        20,
+        6
+      ],
+      [
+        "response",
+        20,
+        21,
+        5
+      ],
+      [
+        "numerator",
+        21,
+        24,
+        5
+      ],
+      [
+        "ratio",
+        24,
+        36,
+        4
+      ],
+      [
+        "scaled",
+        36,
+        39,
+        3
+      ],
+      [
+        "residual",
+        36,
+        37,
+        2
+      ],
+      [
+        "score",
+        39,
+        40,
+        1
+      ]
+    ]
+  },
+  "llvm_unfolded": {
+    "finish": 38,
+    "peak": 6,
+    "events": [
+      [
+        "low",
+        0,
+        8,
+        5
+      ],
+      [
+        "coefficient",
+        0,
+        8,
+        5
+      ],
+      [
+        "high",
+        1,
+        9,
+        5
+      ],
+      [
+        "input",
+        1,
+        9,
+        5
+      ],
+      [
+        "reference",
+        2,
+        10,
+        5
+      ],
+      [
+        "distance",
+        10,
+        11,
+        5
+      ],
+      [
+        "gain",
+        10,
+        18,
+        5
+      ],
+      [
+        "span",
+        10,
+        11,
+        5
+      ],
+      [
+        "error",
+        11,
+        12,
+        6
+      ],
+      [
+        "moment",
+        11,
+        14,
+        6
+      ],
+      [
+        "energy",
+        14,
+        17,
+        6
+      ],
+      [
+        "adjustment",
+        15,
+        18,
+        5
+      ],
+      [
+        "response",
+        18,
+        19,
+        4
+      ],
+      [
+        "numerator",
+        19,
+        22,
+        4
+      ],
+      [
+        "residual",
+        19,
+        20,
+        4
+      ],
+      [
+        "denominator",
+        19,
+        20,
+        4
+      ],
+      [
+        "ratio",
+        22,
+        34,
+        3
+      ],
+      [
+        "scaled",
+        34,
+        37,
+        2
+      ],
+      [
+        "score",
+        37,
+        38,
+        1
+      ]
+    ]
+  },
+  "priroda": {
+    "finish": 35,
+    "peak": 5,
+    "events": [
+      [
+        "low",
+        0,
+        8,
+        5
+      ],
+      [
+        "high",
+        0,
+        8,
+        5
+      ],
+      [
+        "reference",
+        1,
+        9,
+        5
+      ],
+      [
+        "input",
+        1,
+        9,
+        5
+      ],
+      [
+        "coefficient",
+        2,
+        10,
+        5
+      ],
+      [
+        "span",
+        8,
+        9,
+        5
+      ],
+      [
+        "distance",
+        9,
+        10,
+        5
+      ],
+      [
+        "moment",
+        9,
+        12,
+        5
+      ],
+      [
+        "gain",
+        10,
+        18,
+        5
+      ],
+      [
+        "adjustment",
+        12,
+        15,
+        5
+      ],
+      [
+        "energy",
+        13,
+        16,
+        5
+      ],
+      [
+        "error",
+        13,
+        14,
+        5
+      ],
+      [
+        "response",
+        15,
+        16,
+        4
+      ],
+      [
+        "numerator",
+        16,
+        19,
+        4
+      ],
+      [
+        "denominator",
+        16,
+        17,
+        5
+      ],
+      [
+        "residual",
+        16,
+        17,
+        4
+      ],
+      [
+        "ratio",
+        19,
+        31,
+        3
+      ],
+      [
+        "scaled",
+        31,
+        34,
+        2
+      ],
+      [
+        "score",
+        34,
+        35,
+        1
+      ]
+    ]
+  }
+}

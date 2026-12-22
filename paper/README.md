@@ -1,8 +1,10 @@
 # When an Early Load Matters
 
-[Read the five-page preprint](priroda.pdf) · [TeX source](priroda.tex) · [Experiment](artifact/) · [Data](artifact/data/)
+[Read the revised preprint](priroda.pdf) · [TeX source](priroda.tex) · [Ten-million-order challenge](artifact/shuffle/) · [Data](artifact/data/)
 
-The machine trace shows where LLVM moved two independent loads below a divide. A controlled change of just those loads accounts for the four-cycle difference in the Cortex-A55 simulation. The physical Apple M4 test checks correctness and native timing separately.
+**Version 2 restores the original research question and the first experiment.** Sections 1–3 follow the ideas from the cost of a slow build to a reusable price for a wait. Sections 4–6 give the ten-million-order challenge, the LLVM pass that returned its input unchanged, and the specific ideas taken from manufacturing and train scheduling. Sections 7–9 isolate two loads on a different lowering and compare models with M4 measurements. Section 10 returns to the compiler.
+
+The results answer different questions. On the ordinary Apple Arm64 build the 17-operation machine body stayed unchanged. On the expanded 19-operation graph LLVM moved the residual but left the modeled finish at 43 ticks. On the A55 lowering the scheduler moved two loads later, exposing a four-cycle opportunity in simulation. Keep the tests separate.
 
 ## Build the paper
 
@@ -12,9 +14,14 @@ The source has an embedded bibliography and a vector timeline drawn in TikZ. It 
 mkdir -p build
 tectonic --untrusted --outdir build priroda.tex
 python3 -B artifact/verify.py
+python3 -B artifact/shuffle/check.py
 ```
 
-The last command uses only Python 3.11+ and the archived evidence. It compares both toolchain runs, checks the physical register assignments against original operand identities, reconciles the issue timelines, and recomputes paired medians. It does not compile or execute a test binary.
+The Python checks use only Python 3.11+ and the archived evidence. They compare both toolchains, verify the physical assignments against operand identities, reconcile the issue timelines, recompute paired medians and check the original scheduler's choices. They do not compile or execute a test binary.
+
+## Reproduce the first experiment
+
+Follow [the original challenge protocol](artifact/shuffle/README.md). The [Arm64 pass comparison](artifact/data/shuffle/arm64/summary.json), [x86-64 comparison](artifact/data/shuffle/x86_64/summary.json) and [LLVM decision record](artifact/data/shuffle/arm64/choices.json) include the input and resulting orders, anonymous unit numbers and measured costs. The explanations below concern the later experiment.
 
 ## Reproduce the instruction-order experiment
 
@@ -56,7 +63,7 @@ The [recorded rounds](artifact/data/native.csv) retain every sample, including o
 
 ## Related evidence
 
-The [blind leaf study](../docs/dispatch-results.md) and [recursive study](../docs/hierarchy-results.md) describe the generators, selection filters, counterexamples and bounds. The [compiler data](artifact/data/compiler/) support the separate Clang 23.1.7 frontend measurements in section 5. They include summary counters and workload pairs, without private source trees or build paths.
+The [blind leaf study](../docs/dispatch-results.md) and [recursive study](../docs/hierarchy-results.md) describe the generators, selection filters, counterexamples and bounds. The [compiler data](artifact/data/compiler/) support the separate Clang 23.1.7 frontend measurements in section 10. They include summary counters and workload pairs, without private source trees or build paths.
 
 Both compiler comparisons used eight alternating rounds on a shared M4. Each reduction is the median of the per-round reductions in total work over the same jobs. Elapsed time improved in seven rounds for the 16 fresh jobs and five for the 21 reference jobs. Header serialization alone showed mixed results. In the separate 24-round check on four headers, elapsed time improved in 13 rounds, so we draw no reliable conclusion about header speed. No hardware stall counter measurement was available.
 
