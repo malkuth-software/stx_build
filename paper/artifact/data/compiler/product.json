@@ -1,0 +1,143 @@
+{
+  "identical_objects": 12,
+  "object_bytes": 308240,
+  "executable_bytes": 230984,
+  "identical_executable": true,
+  "graphs_per_model": 10000,
+  "rounds": [
+    {
+      "first": "stock",
+      "stock": {
+        "whole_run_ns": 1090626833,
+        "solve_ns": [
+          283022153,
+          271470528
+        ]
+      },
+      "trial": {
+        "whole_run_ns": 1080338708,
+        "solve_ns": [
+          282815681,
+          273847415
+        ]
+      }
+    },
+    {
+      "first": "trial",
+      "trial": {
+        "whole_run_ns": 1018188500,
+        "solve_ns": [
+          273298961,
+          247615130
+        ]
+      },
+      "stock": {
+        "whole_run_ns": 1076964500,
+        "solve_ns": [
+          289813344,
+          264976891
+        ]
+      }
+    },
+    {
+      "first": "stock",
+      "stock": {
+        "whole_run_ns": 1099369792,
+        "solve_ns": [
+          288778804,
+          270799881
+        ]
+      },
+      "trial": {
+        "whole_run_ns": 1043545209,
+        "solve_ns": [
+          275112307,
+          255909730
+        ]
+      }
+    },
+    {
+      "first": "trial",
+      "trial": {
+        "whole_run_ns": 1103879792,
+        "solve_ns": [
+          299632572,
+          278468166
+        ]
+      },
+      "stock": {
+        "whole_run_ns": 1083121708,
+        "solve_ns": [
+          300969713,
+          268263325
+        ]
+      }
+    },
+    {
+      "first": "stock",
+      "stock": {
+        "whole_run_ns": 1079788792,
+        "solve_ns": [
+          284292426,
+          250142528
+        ]
+      },
+      "trial": {
+        "whole_run_ns": 1085551292,
+        "solve_ns": [
+          278325086,
+          268737673
+        ]
+      }
+    },
+    {
+      "first": "trial",
+      "trial": {
+        "whole_run_ns": 1062351792,
+        "solve_ns": [
+          282701491,
+          269060545
+        ]
+      },
+      "stock": {
+        "whole_run_ns": 1120057625,
+        "solve_ns": [
+          294925806,
+          274403918
+        ]
+      }
+    }
+  ],
+  "answers": [
+    {
+      "model": "arm64",
+      "graphs": 10000,
+      "bodies": 55000,
+      "invocations": 100000,
+      "expanded_ops": 760000,
+      "time_bound": 9963,
+      "joint_bound": 9942,
+      "moves": 35000,
+      "before": 2860976,
+      "after": 2128974,
+      "floor": 2128848,
+      "leaf_saving": 136884,
+      "outer_saving": 595118
+    },
+    {
+      "model": "x86_64",
+      "graphs": 10000,
+      "bodies": 55000,
+      "invocations": 100000,
+      "expanded_ops": 760000,
+      "time_bound": 9984,
+      "joint_bound": 9979,
+      "moves": 35000,
+      "before": 2849086,
+      "after": 2053968,
+      "floor": 2053936,
+      "leaf_saving": 130000,
+      "outer_saving": 665118
+    }
+  ]
+}

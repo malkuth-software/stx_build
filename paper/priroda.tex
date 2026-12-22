@@ -1,0 +1,199 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[letterpaper,left=1.02in,right=1.02in,top=.99in,bottom=.96in,headheight=22pt,headsep=21pt,footskip=30pt]{geometry}
+\usepackage{amsmath,amsfonts,booktabs,graphicx,microtype,xcolor,tikz,fancyhdr}
+\definecolor{ink}{HTML}{182531}
+\definecolor{blueink}{HTML}{135874}
+\definecolor{warm}{HTML}{A5471F}
+\definecolor{rulegray}{HTML}{ACBBC2}
+\definecolor{grayink}{HTML}{53636F}
+\usepackage[colorlinks=true,linkcolor=ink,citecolor=blueink,urlcolor=blueink]{hyperref}
+\hypersetup{pdftitle={When an Early Load Matters: Priroda and Static Instruction Scheduling},
+pdfauthor={Priroda project, Malkuth Software},pdfsubject={A controlled AArch64 scheduling experiment}}
+\setlength{\parindent}{1.1em}
+\setlength{\parskip}{3.5pt}
+\linespread{1.045}
+\setlength{\emergencystretch}{1.4em}
+\renewcommand{\arraystretch}{1.13}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\scshape\color{grayink}Priroda \quad / \quad Static instruction scheduling}
+\fancyhead[R]{\small\color{grayink}Research preprint}
+\fancyfoot[L]{\small\color{grayink}Malkuth Software \quad $\cdot$ \quad 22 December 2026}
+\fancyfoot[R]{\small\color{grayink}\thepage}
+\renewcommand{\headrulewidth}{0.35pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{rulegray}\leaders\hrule height\headrulewidth\hfill}}
+\fancypagestyle{front}{\fancyhead[L]{\small\scshape\color{grayink}Malkuth Software \quad / \quad STX}
+\fancyhead[R]{\small\color{grayink}Preprint \quad 22 December 2026}
+\fancyfoot[L]{\small\color{grayink}Computer architecture \quad $\cdot$ \quad Compilers}}
+\newcommand{\topic}[2]{\par\vspace{6pt}\noindent{\large\bfseries\color{ink}#1\quad #2}\par\nobreak\vspace{3pt}\noindent\ignorespaces}
+\newcommand{\lead}[1]{\par\vspace{3pt}\noindent\textbf{#1}\enspace\ignorespaces}
+\newcommand{\smallcap}[2]{\par\vspace{4pt}\begingroup\small\noindent\textbf{\color{blueink}#1}\enspace #2\par\endgroup}
+\newcommand{\opening}[1]{\par\vspace{5pt}\noindent\begin{minipage}{.028\linewidth}\color{blueink}\rule{1.4pt}{2.85\baselineskip}\end{minipage}%
+\begin{minipage}{.951\linewidth}\small\itshape #1\end{minipage}\par\vspace{5pt}}
+\newcommand{\refitem}[2]{\par\noindent\hangindent=1.55em\hangafter=1\makebox[1.55em][l]{[#1]}#2\par}
+\newcommand{\file}[1]{{\small\ttfamily #1}}
+\newcommand{\midtitle}[1]{\par\noindent{\Large\bfseries\color{ink}#1}\par\vspace{5pt}}
+\newcommand{\repo}{https://github.com/malkuth-software/stx_priroda}
+\newcommand{\llvmrepo}{https://github.com/llvm/llvm-project/blob/llvmorg-21.1.8/llvm}
+\newcommand{\ev}[3]{\node[circle,fill=#3,text=white,font=\sffamily\bfseries\scriptsize,inner sep=0pt,minimum size=12.5pt] at (#1) {#2};}
+\begin{document}
+\color{ink}
+\thispagestyle{front}
+\vspace*{5pt}
+\begin{center}
+{\fontsize{25}{28}\selectfont\bfseries When an Early Load Matters\par}
+\vspace{6pt}
+{\large Priroda and static instruction scheduling across issue models\par}
+\vspace{10pt}{\normalsize The Priroda project \enspace $\cdot$ \enspace Malkuth Software\par}
+\end{center}
+\noindent\textbf{Abstract.}\enspace
+We present Priroda, a bounded scheduler that uses the remaining work on a dependency path and a live-value budget to choose what to issue next. We ask how much independent work a static order can expose before a processor sees it. On one 17-instruction AArch64 kernel, moving two loads reduces the Cortex-A55 model's completion time from \textbf{31 to 27 cycles}. Both orders cost 35 cycles in either order on LLVM's out-of-order M4 model. Forcing in-order issue on that model restores a four-cycle difference. A matched Cortex-A53 test ties. Our physical M4 measurements show no speedup for the A55 sequence. These results locate an opportunity in one dependence graph and give a way to test when it matters.
+
+\opening{\textquotedblleft Priroda performs in software, ahead of execution, part of the dependency resolution and instruction scheduling that out-of-order processors perform dynamically in silicon.\textquotedblright\quad\upshape\textcolor{grayink}{--- Working hypothesis from the project discussion}}
+
+\topic{1}{What is waiting for what?}
+A read obtains the address of a coefficient. A second read follows that address. A separate arithmetic path computes a quotient. Only the final multiply-add needs both results. Starting the reads while the arithmetic runs is legal for these immutable inputs. Putting them after the divide gives the two paths an order the mathematics never required.
+
+\vspace{9pt}
+\noindent\makebox[\linewidth][c]{%
+\begin{tikzpicture}[x=.404cm,y=0.79cm,font=\sffamily\small]
+\foreach \i in {0,5,10,15,20,25,30}{
+ \draw[rulegray!58,thin] (\i,-.32)--(\i,1.30);
+ \node[font=\sffamily\scriptsize,text=grayink] at (\i,-.63) {\i};}
+\node[anchor=east,text=grayink,font=\sffamily\scriptsize] at (-.8,-.63) {cycle};
+\foreach \y/\last/\name in {1/31/LLVM order,0/27/Priroda}{
+ \node[anchor=east] at (-.8,\y) {\name};
+ \draw[grayink,line width=.62pt] (0,\y)--(\last,\y);
+ \draw[ink,line width=1.1pt] (\last,\y-.17)--(\last,\y+.17);
+ \node[anchor=west,font=\sffamily\bfseries\small] at (\last+.25,\y) {\last};}
+\ev{15,1}{D}{grayink}\ev{20,1}{P}{blueink}\ev{23,1}{G}{blueink}\ev{26,1}{F}{warm}
+\ev{4,0}{P}{blueink}\ev{7,0}{G}{blueink}\ev{15,0}{D}{grayink}\ev{22,0}{F}{warm}
+\end{tikzpicture}}
+\smallcap{Figure 1.}{Issue cycles on the A55 model with common register names. P loads the pointer and G loads the gain. D issues the divide at cycle 15 in both orders. F, the final multiply-add, advances from cycle 26 to 22. End bars give the total simulated cycles, including completion.}
+
+\lead{How to read the evidence.}We distinguish the order written by the compiler, the order in which a model issues operations and the time measured on silicon. A separate compiler source refactor tests a fourth quantity, the time Clang itself takes to compile a program. None of the four measurements can stand in for another.
+
+\lead{Scope.}A dynamic scheduler can react to the actual arrival of data [6]. A compiler sees the computations that lead to a load and can sometimes move them out of a later wait. We test the overlap between these capabilities. The example contains no conditional branch, so a change in branch prediction cannot explain its simulated result.
+
+\newpage
+\midtitle{2\quad From pricing a wait to choosing an order}
+We began with a practical question. Why did builds take so long when all the cores were busy? The first tool, \file{stx\_analysis}, separated computation (transform) from data movement (transport) and asked how much delay reached a caller. In one Clang path, two loads mapped to the same source line. Reducing either charge by seven units saved zero or fourteen units at the root, depending on which load changed. Another operand hid one delay. The other load lay on the critical path of a helper called twice [1].
+
+We considered relaxing a whole graph as an elastic surface. That left a difficult step between equilibrium and a legal discrete order. We also looked at repeated work in compression and at resource-constrained project scheduling [2]. The useful analogy was simple. Prerequisites decide which jobs are eligible, scarce resources decide when they can start, and a long chain downstream gives a reason to start one first. This led to a bounded list scheduler. The interplay between scheduling and register allocation is well established [3].
+
+\lead{Decision rule.}Represent a straight-line region of at most 29 operations by a directed acyclic graph. For latency $\ell_i$ and successors $S_i$, compute remaining path length in reverse order,
+\[
+    q_i=\ell_i+\max_{j\in S_i}q_j,\qquad \max\emptyset=0 .
+\]
+Once all producers have been scheduled, an operation enters the eligible set. Its actual launch still waits for its operands and a suitable issue slot. Prefer the earliest admissible launch, breaking ties by longer remaining path and then by input position. The default rule may use slack to avoid a new live-value peak. It commits once per operation and never enumerates permutations. A 29-site window requires at most $29\cdot30/2=435$ candidate visits. The rule can miss an optimum.
+
+\lead{Two portable budgets.}The Arm64 model admits two starts and one memory start per tick, with eight integer and eight vector values. The x86-64 model admits four and two, with six integer and four vector values. Each permits one heavy arithmetic start per tick. Here a load costs eight ticks, multiply or multiply-add three, divide twelve and simple arithmetic one. These are coarse charges. The solver sees an architecture budget only. We choose the evaluation CPU separately.
+
+\lead{A checkable lower bound.}If $m$ operations each have remaining path length at least $Q$ and require a resource admitting $c$ starts per tick, at least one starts no earlier than $\lfloor(m-1)/c\rfloor$. Completion therefore requires
+\[
+    T \ \geq\ Q+\left\lfloor\frac{m-1}{c}\right\rfloor .
+\]
+Take the greatest such bound across thresholds and resources. Live inputs bound peak storage from below. A legal witness reaching both bounds certifies both objectives for this model. The A55 block's abstract price fell from 38 to 34 ticks and its peak from six to five live values, meeting both bounds. The independent CPU simulation uses different prices.
+
+\lead{Composition.}We reuse the rule inside windows, between dependent groups and around movable calls. A child version is priced once. Every invocation carries its cost into its parent. With fixed paths and draining calls, a child saving $\delta$ across $v$ visits saves $v\delta$ at the root if surrounding work is unchanged. We expand and reprice each proposed layout before accepting it. A live parent value still occupies storage during a child call, or it must be saved and restored. Unknown paths remain conditional.
+
+\newpage
+\midtitle{3\quad Why LLVM left the loads late}
+The test computes a 32-bit unsigned score. Its numerator and odd denominator depend on four scalar inputs. The quotient is multiplied by an independently loaded gain and added to a residual. Clang folds two multiply-add pairs, leaving 17 instructions plus a return. We omit the return in every simulation. The compiler is free to optimize the original C++.
+
+\lead{Where the order changed.}We traced Clang 21.1.8 at \file{-O3 -mcpu=cortex-a55}. The traced and ordinary object files were byte-identical. Table 1 follows the two loads and divide through the actual machine passes. Positions count only the 17 operations, starting at one. Copies and the return do not contribute.
+
+\vspace{4pt}
+\noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Machine instruction order & Pointer & Gain & Divide\\
+\midrule
+Before pre-allocation scheduling & 2 & 7 & 15\\
+After pre-allocation scheduling & 14 & 15 & 13\\
+After physical register assignment & 14 & 15 & 13\\
+After post-allocation scheduling & 15 & 16 & 14\\
+\textbf{Priroda proposal} & \textbf{5} & \textbf{9} & \textbf{16}\\
+\bottomrule
+\end{tabular*}
+\smallcap{Table 1.}{Both loads originally preceded the divide. LLVM's first machine scheduler moved the pair below the divide. The second scheduler retained that relative order.}
+
+\lead{What became illegal.}By the time the second scheduler ran, LLVM had assigned the divisor to \file{w11}. The next load reused \file{x11}, the same physical register [4]. The following excerpt is from the final stock object.
+
+\begin{center}
+\begin{tabular}{@{}rl@{\qquad}l@{}}
+12 & \file{orr\ \ w11, w9, \#1} & Make the denominator odd.\\
+13 & \file{sub\ \ w8, w8, w9} & Compute the residual.\\
+14 & \file{udiv\ w10, w10, w11} & Read the divisor.\\
+15 & \file{ldr\ \ x11, [x0]} & Overwrite the register with a pointer.\\
+16 & \file{ldr\ \ w11, [x11]} & Follow it to obtain the gain.\\
+17 & \file{madd\ w0, w10, w11, w8} & Combine the paths.\\
+\end{tabular}
+\end{center}
+
+\noindent Moving instruction 15 immediately above 14 would clobber the divisor. Moving the pair to the beginning would let later writes destroy the gain. This read-before-write constraint is an anti-dependence introduced by register reuse. Priroda recovers distinct value identities before proposing a new order. We then assign registers valid for both orders.
+
+\lead{Could LLVM have done better?}Yes. The late placement is consistent with trying to overlap a long divide with the independent loads while keeping the gain's lifetime short. In the A55 trace, the divide issues at cycle 15 and the pointer load waits until 20. That leaves too little overlap. Forcing top-down pre-allocation scheduling yielded 28 modeled cycles. Disabling just that pass also gave 28. Disabling just the post-allocation pass gave 31, and disabling both gave 33. Turning off the register-pressure heuristic alone left 31. These interventions locate the decision and rule out a simple pressure-only explanation. They do not identify a unique tie-break inside LLVM's candidate selection [5].
+
+\newpage
+\midtitle{4\quad Isolating the effect of order}
+We cross-compiled the same branchless function for three AArch64 targets. For each object we decoded the integer instructions and recovered the producer of every register read. The input consists of valid, stable, read-only scalar references. There are no stores or exceptional control transfers. We reject instructions outside this subset.
+
+\lead{Three versions.}Stock retains the compiler's words. The control keeps stock order but assigns registers using the union of the two orders' lifetime conflicts. The scheduled version permutes the control's exact words. Both use a single allocation drawn from eight integer registers. We verified the producer of every operand, the return value's identity and the linked instruction words. We froze the proposed orders before scoring with LLVM-MCA [7].
+
+\vspace{5pt}
+\noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrr@{}}
+\toprule
+Compiled for & Evaluation pipeline & Stock & Control & Scheduled\\
+\midrule
+A53 & A53 in order & 24 & 24 & 24\\
+A55 & A55 in order & 31 & 31 & \textbf{27}\\
+A55 & M4 forced in order & 37 & 37 & \textbf{33}\\
+A55 & M4 default & 35 & 35 & 35\\
+M4 & M4 forced in order & 41 & 41 & 33\\
+M4 & M4 default & 37 & 37 & 35\\
+\bottomrule
+\end{tabular*}
+\smallcap{Table 2.}{Simulated cycles per single block, excluding return. Clang and LLVM-MCA 21.1.8 and 23.1.7 gave identical instruction words and primary timelines. The A55 result is a $4/31=12.9\%$ reduction in cycles. The A53 result cautions against extrapolation.}
+
+\lead{A two-by-two intervention.}After observing the result, we moved only the pointer and gain loads to positions 5 and 9 in the control. We also tried the complementary change, leaving both loads late and permuting the other fifteen operations. The four outcomes in Table 3 identify the sufficient change for this case.
+
+\vspace{3pt}
+\noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrr@{}}
+\toprule
+A55 model, shared registers & Other operations in stock order & Other operations reordered\\
+\midrule
+Loads late & 31 & 31\\
+Loads early & 27 & 27\\
+\bottomrule
+\end{tabular*}
+\smallcap{Table 3.}{The pair accounts for all four cycles in this intervention. These variants were constructed after the primary comparison and played no part in selecting the proposal.}
+
+\lead{Why five cycles pass.}LLVM's in-order stage can delay a short instruction to preserve writeback order [8]. In isolation, the divide and pointer load use disjoint registers. Divide first, they issue at cycles 0 and 5 and both finish at 8. Load first, both issue at 0. The two-instruction block takes nine cycles either way. The difference matters when a second load needs the pointer.
+
+\lead{How dynamic issue hides the difference.}On the M4 model the two late loads already issue at cycles 3 and 7, before the divide at 19. They issue at those same cycles in the proposed order. Switching LLVM's pipeline constructor keeps the M4 scheduling data and decoded sequence fixed while changing several simulated stages together [8]. Compare the change within each pipeline. The absolute difference between pipelines cannot isolate any one hardware feature.
+
+\newpage
+\midtitle{5\quad What the evidence supports}
+\lead{On silicon.}We ran all nine functions on an Apple M4. Each matched the C++ reference on one million inputs, including 32,768 boundary and alias combinations. We timed 36 paired rounds of $2^{20}$ calls per version and input mode, balancing all six execution orders. For A55 code, scheduling versus the renamed control increased median paired time by 0.05\% for chained inputs and 0.41\% for independent inputs. The shared host produced wide timing excursions. These runs provide no evidence of a native speedup. We did not measure a physical A53 or A55. LLVM-MCA omits instruction fetch, branch prediction and real cache behavior [7].
+
+\lead{Scaling the solver.}We generated small dependency graphs, retained a known optimum, scrambled the legal order and withheld the witness from Priroda. One million of 12,462,842 proposals passed the filters. Of cases needing recovery, the default rule recovered both minimum time and minimum live storage on 894,523 of 900,949 Arm64 cases and 856,752 of 859,083 x86-64 cases. Fresh dispatch on the M4 averaged 0.489 microseconds on the certified Arm64 population [9]. In a separate million graphs with two to five constructed caller levels, whole-root time met its lower bound 996,630 and 998,736 times respectively. These are deliberately selected mathematical tests. They do not estimate how much production code can improve.
+
+\lead{Compiling faster is a separate result.}A scan of 891 Clang units led us to redundant diagnostic lookups and a clustering problem in a file-location table. Changing the starting bucket policy reduced extra probes from 288,098,863 to 482,126 for 203,862 lookups. Together the source edits reduced retired instructions by 3.42\% and wall time by 1.60\% across 16 fresh jobs at the paired median over eight rounds. On a second set of 21 jobs, the reductions were 2.77\% and 0.62\%. The code generator remained intact. Both builds produced the same 12 objects and a byte-identical benchmark executable.
+
+\opening{\textquotedblleft The particularly interesting question is how much of the performance advantage of out-of-order execution can be recovered through static computational restructuring.\textquotedblright\quad\upshape\textcolor{grayink}{--- Project discussion}}
+
+\noindent The load pair gives one concrete answer. The next test is an independently chosen corpus on physical in-order hardware, with the register-only control retained.
+
+\topic{6}{References and reproducibility}
+\begingroup\footnotesize\setlength{\parskip}{2.5pt}
+\refitem{1}{STX project. \href{https://github.com/malkuth-software/stx_analysis/blob/e324efdd1edf0a792fd18472682336c4c37f9189/docs/clang.md}{Clang as a workload.} ASTWriter sensitivity experiment, 2026.}
+\refitem{2}{R. Kolisch. \href{https://doi.org/10.1016/0377-2217(95)00357-6}{Serial and parallel resource-constrained project scheduling methods revisited.} EJOR 90, 320--333, 1996.}
+\refitem{3}{J. R. Goodman and W.-C. Hsu. \href{https://doi.org/10.1145/55364.55407}{Code scheduling and register allocation in large basic blocks.} ICS, 442--452, 1988.}
+\refitem{4}{Arm. \href{https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst}{Procedure Call Standard for the Arm 64-bit Architecture}, general-purpose registers.}
+\refitem{5}{LLVM 21.1.8. \href{\llvmrepo/lib/CodeGen/MachineScheduler.cpp}{Machine scheduler and candidate selection}. \href{\llvmrepo/lib/CodeGen/ScheduleDAGInstrs.cpp}{Physical register dependencies}.}
+\refitem{6}{R. M. Tomasulo. \href{https://doi.org/10.1147/rd.111.0025}{An efficient algorithm for exploiting multiple arithmetic units.} IBM J. Res. Dev. 11, 25--33, 1967.}
+\refitem{7}{LLVM. \href{https://llvm.org/docs/CommandGuide/llvm-mca.html}{LLVM-MCA guide}. AArch64 machine models for \href{\llvmrepo/lib/Target/AArch64/AArch64SchedA53.td}{Cortex-A53} and \href{\llvmrepo/lib/Target/AArch64/AArch64SchedA55.td}{Cortex-A55}.}
+\refitem{8}{LLVM 21.1.8. \href{\llvmrepo/lib/MCA/Context.cpp}{Pipeline construction} and \href{\llvmrepo/lib/MCA/Stages/InOrderIssueStage.cpp}{in-order issue stage}.}
+\refitem{9}{Priroda. \href{\repo/tree/ce3d43e2827d683129346b1d7c7c1b6c81147140}{Solver snapshot ce3d43e}, \href{\repo/tree/main/paper}{paper, code, commands and measured data}. Both quotations are from the project's design discussion with ChatGPT, 22 December 2026.}
+\endgroup
+
+\end{document}

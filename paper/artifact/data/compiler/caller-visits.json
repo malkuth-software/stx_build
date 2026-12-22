@@ -1,0 +1,75 @@
+{
+  "total": {
+    "getFile": 795858,
+    "getFile_blocks": 45886620,
+    "lookup": 8430088,
+    "lookup_blocks": 67523054
+  },
+  "workloads": {
+    "syntax-Lexer.cpp": {
+      "getFile": 59208,
+      "getFile_blocks": 3226791,
+      "lookup": 557802,
+      "lookup_blocks": 4478346
+    },
+    "syntax-Decl.cpp": {
+      "getFile": 124176,
+      "getFile_blocks": 7171807,
+      "lookup": 1397053,
+      "lookup_blocks": 11193105
+    },
+    "syntax-ParseExpr.cpp": {
+      "getFile": 171007,
+      "getFile_blocks": 9966576,
+      "lookup": 1851279,
+      "lookup_blocks": 14822411
+    },
+    "syntax-SemaLookup.cpp": {
+      "getFile": 164703,
+      "getFile_blocks": 9376150,
+      "lookup": 1757614,
+      "lookup_blocks": 14073100
+    },
+    "syntax-CGExpr.cpp": {
+      "getFile": 227203,
+      "getFile_blocks": 13471161,
+      "lookup": 2576831,
+      "lookup_blocks": 20642820
+    },
+    "object-dispatch.cpp": {
+      "getFile": 16963,
+      "getFile_blocks": 928203,
+      "lookup": 94048,
+      "lookup_blocks": 750508
+    },
+    "object-encoder.cpp": {
+      "getFile": 20633,
+      "getFile_blocks": 1091301,
+      "lookup": 129311,
+      "lookup_blocks": 1035543
+    },
+    "pch-program.hpp": {
+      "getFile": 11965,
+      "getFile_blocks": 654631,
+      "lookup": 66150,
+      "lookup_blocks": 527221
+    }
+  },
+  "diagnostic_model": {
+    "visits": 192072168,
+    "events": 1159035420,
+    "before": 1709002412,
+    "after": 1636391061,
+    "micro": 71815110,
+    "group": 20844,
+    "calls": 775397,
+    "moved_calls": 785539,
+    "bindings": 80,
+    "conditional": 22104443,
+    "without_pressure_proof": 17625875,
+    "changed": 19133408,
+    "time_certificates": 159761685,
+    "joint_certificates": 55890530,
+    "guided_calls": 0
+  }
+}

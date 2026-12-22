@@ -1,0 +1,125 @@
+{
+  "total": {
+    "isInTheSameTranslationUnit": 1050,
+    "isInTheSameTranslationUnit_blocks": 29974,
+    "getFileIDSlow": 1585567,
+    "getFileIDSlow_blocks": 6342168,
+    "getDecomposedIncludedLoc": 203862,
+    "getDecomposedIncludedLoc_blocks": 1825280,
+    "getInBeforeInTUCache": 437,
+    "getInBeforeInTUCache_blocks": 1311,
+    "isBeforeInTranslationUnit": 932,
+    "isBeforeInTranslationUnit_blocks": 6424
+  },
+  "observed": {
+    "syntax-Lexer.cpp": {
+      "isInTheSameTranslationUnit": 102,
+      "isInTheSameTranslationUnit_blocks": 2839,
+      "getFileIDSlow": 165234,
+      "getFileIDSlow_blocks": 660928,
+      "getDecomposedIncludedLoc": 15219,
+      "getDecomposedIncludedLoc_blocks": 135810,
+      "getInBeforeInTUCache": 70,
+      "getInBeforeInTUCache_blocks": 210,
+      "isBeforeInTranslationUnit": 102,
+      "isBeforeInTranslationUnit_blocks": 714,
+      "linear_steps": 33631
+    },
+    "syntax-Decl.cpp": {
+      "isInTheSameTranslationUnit": 351,
+      "isInTheSameTranslationUnit_blocks": 10380,
+      "getFileIDSlow": 248548,
+      "getFileIDSlow_blocks": 994178,
+      "getDecomposedIncludedLoc": 33255,
+      "getDecomposedIncludedLoc_blocks": 295874,
+      "getInBeforeInTUCache": 212,
+      "getInBeforeInTUCache_blocks": 636,
+      "isBeforeInTranslationUnit": 338,
+      "isBeforeInTranslationUnit_blocks": 2341,
+      "linear_steps": 76162
+    },
+    "syntax-ParseExpr.cpp": {
+      "isInTheSameTranslationUnit": 209,
+      "isInTheSameTranslationUnit_blocks": 6319,
+      "getFileIDSlow": 279869,
+      "getFileIDSlow_blocks": 1119460,
+      "getDecomposedIncludedLoc": 44997,
+      "getDecomposedIncludedLoc_blocks": 403187,
+      "getInBeforeInTUCache": 54,
+      "getInBeforeInTUCache_blocks": 162,
+      "isBeforeInTranslationUnit": 157,
+      "isBeforeInTranslationUnit_blocks": 1074,
+      "linear_steps": 102257
+    },
+    "syntax-SemaLookup.cpp": {
+      "isInTheSameTranslationUnit": 211,
+      "isInTheSameTranslationUnit_blocks": 6329,
+      "getFileIDSlow": 254036,
+      "getFileIDSlow_blocks": 1016128,
+      "getDecomposedIncludedLoc": 41795,
+      "getDecomposedIncludedLoc_blocks": 374369,
+      "getInBeforeInTUCache": 54,
+      "getInBeforeInTUCache_blocks": 162,
+      "isBeforeInTranslationUnit": 159,
+      "isBeforeInTranslationUnit_blocks": 1088,
+      "linear_steps": 93571
+    },
+    "syntax-CGExpr.cpp": {
+      "isInTheSameTranslationUnit": 157,
+      "isInTheSameTranslationUnit_blocks": 3909,
+      "getFileIDSlow": 344631,
+      "getFileIDSlow_blocks": 1378480,
+      "getDecomposedIncludedLoc": 51470,
+      "getDecomposedIncludedLoc_blocks": 461964,
+      "getInBeforeInTUCache": 45,
+      "getInBeforeInTUCache_blocks": 135,
+      "isBeforeInTranslationUnit": 156,
+      "isBeforeInTranslationUnit_blocks": 1067,
+      "linear_steps": 132282
+    },
+    "object-dispatch.cpp": {
+      "isInTheSameTranslationUnit": 6,
+      "isInTheSameTranslationUnit_blocks": 30,
+      "getFileIDSlow": 97021,
+      "getFileIDSlow_blocks": 388084,
+      "getDecomposedIncludedLoc": 5923,
+      "getDecomposedIncludedLoc_blocks": 53306,
+      "isBeforeInTranslationUnit": 6,
+      "isBeforeInTranslationUnit_blocks": 42,
+      "linear_steps": 15028
+    },
+    "object-encoder.cpp": {
+      "isInTheSameTranslationUnit": 8,
+      "isInTheSameTranslationUnit_blocks": 138,
+      "getFileIDSlow": 120150,
+      "getFileIDSlow_blocks": 480600,
+      "getDecomposedIncludedLoc": 6451,
+      "getDecomposedIncludedLoc_blocks": 58003,
+      "getInBeforeInTUCache": 2,
+      "getInBeforeInTUCache_blocks": 6,
+      "isBeforeInTranslationUnit": 8,
+      "isBeforeInTranslationUnit_blocks": 56,
+      "linear_steps": 17884
+    },
+    "pch-program.hpp": {
+      "isInTheSameTranslationUnit": 6,
+      "isInTheSameTranslationUnit_blocks": 30,
+      "getFileIDSlow": 76078,
+      "getFileIDSlow_blocks": 304310,
+      "getDecomposedIncludedLoc": 4752,
+      "getDecomposedIncludedLoc_blocks": 42767,
+      "isBeforeInTranslationUnit": 6,
+      "isBeforeInTranslationUnit_blocks": 42,
+      "linear_steps": 11311
+    }
+  },
+  "symbol": "_ZN4llvm12DenseMapBaseINS_8DenseMapIN5clang6FileIDENSt3__14pairIS3_jEENS2_13SourceManager15IncludedLocInfoENS_6detail12DenseMapPairIS3_S6_EEEES3_S6_S8_SB_E24lookupOrInsertIntoBucketIRKS3_JEEENS5_IPSB_bEEOT_DpOT0_",
+  "linear_steps": 482126,
+  "steps_per_query": 2.364962572720762,
+  "site": [
+    "DenseMap.h",
+    780,
+    28
+  ],
+  "unit_work": 36072322
+}

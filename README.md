@@ -1,5 +1,7 @@
 # stx_priroda
 
+**[When an Early Load Matters](paper/priroda.pdf)** · [TeX and reproducibility files](paper/README.md). A five-page research note follows two loads through LLVM's machine scheduler and register allocator, then tests their placement on in-order and out-of-order models and a physical Apple M4.
+
 Turn a fixed instruction stream into a reusable cost model. Ask what changes if a call moves, a load arrives earlier, an ordering dependency is added, or a helper is replaced. The encoder returns a price and leaves the order and source alone.
 
 The [hierarchy solver](docs/hierarchy.md) reuses the same dispatch rule inside a window, between groups and around calls. It prices a shared child once, charges each invocation, and checks proposed layouts by full replay. [The nested studies](docs/hierarchy-results.md) separate proven minima from empirical improvements and the cost of carrying live values through calls.
