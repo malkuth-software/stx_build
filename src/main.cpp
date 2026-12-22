@@ -64,7 +64,7 @@ void report(const Document& doc, const Function function) {
 void ticker(const Document& doc, const Function function) {
     const Encoder& index=doc.program.body(function);
     const Tape& tape=doc.program.trace(function);
-    std::puts("site,kind,start,finish,completion,charge,wait,wait_source,balance,remaining,other_path,live_integer,live_vector,unresolved,operand_source");
+    std::puts("site,kind,start,finish,completion,charge,wait,wait_source,balance,remaining,other_path,live_integer,live_vector,unresolved,operand_source,hidden_extra,recoverable");
     for (Count i=0;i<tape.code.size();++i) {
         const Moment m=index.at(Site{i});
         const Pressure p=index.live(Gap{i+1U});
@@ -73,6 +73,12 @@ void ticker(const Document& doc, const Function function) {
                     i,label(tape.code[i].kind),m.start,m.finish,m.completion,tape.code[i].charge,m.wait,cause(m.cause),
                     m.balance,m.tail,m.bypass,p.integer,p.vector,p.unresolved);
         if (m.cause==Wait::operand) std::printf("%u",m.operand_source);
+        const Response measure=index.sensitivity(Site{i});
+        if (const Sensitivity* range=std::get_if<Sensitivity>(&measure)) {
+            std::printf(",%" PRIu64 ",%" PRIu64,(*range).hidden_extra,(*range).recoverable);
+        } else {
+            std::fputs(",,",stdout);
+        }
         std::putchar('\n');
     }
 }

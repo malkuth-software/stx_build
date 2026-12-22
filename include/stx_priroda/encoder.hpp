@@ -108,6 +108,13 @@ struct Price {
     Tick finish{};
     std::int64_t delta{};
 };
+// For a positive service time, an increase first spends hidden_extra.
+// A reduction can save at most recoverable before a different path wins.
+struct Sensitivity {
+    Tick hidden_extra{};
+    Tick recoverable{};
+};
+using Response = std::variant<Sensitivity,Refusal>;
 struct Limits { Gap first{}; Gap last{}; };
 using Quote = std::variant<Price,Refusal>;
 using Inventory = std::variant<Pressure,Refusal>;
@@ -135,6 +142,7 @@ public:
     [[nodiscard]] Quote edge(Site producer, Site consumer, Tick extra) const noexcept;
     [[nodiscard]] Quote extend(Site site, Tick extra) const noexcept;
     [[nodiscard]] Quote retime(Site site, Tick duration) const noexcept;
+    [[nodiscard]] Response sensitivity(Site site) const noexcept;
     [[nodiscard]] Quote replace_piece(Gap within, Tick replacement) const noexcept;
     [[nodiscard]] std::span<const Moment> ticker() const & noexcept;
     std::span<const Moment> ticker() const && = delete;

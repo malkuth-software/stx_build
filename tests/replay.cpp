@@ -203,11 +203,25 @@ void check(const Tape& tape, const Architecture machine, std::array<Count,5>& co
         ++counts[1];
         if (i==n) break;
         const Site site{i};
+        const Response response=index.sensitivity(site);
         if (tape.code[i].charge != 0U) {
+            const Sensitivity range=std::get<Sensitivity>(response);
+            require(!range.hidden_extra || !range.recoverable,"slack and saving",n,i);
             Tape faster = tape;
             faster.code[i].charge = 1U;
             const Reference less = replay(faster,machine,Change{});
             require(less.finish==total(index.retime(site,1U)),"faster",n,i);
+            require(less.finish+range.recoverable==base.finish,"reduction ceiling",n,i);
+            const Reference extra=replay(tape,machine,Change{.extend=i,.extra=range.hidden_extra+1U});
+            require(extra.finish==base.finish+1U,"extra threshold",n,i);
+            const Tick half=1U+tape.code[i].charge/2U;
+            faster.code[i].charge=half;
+            const Tick saved=std::min(range.recoverable,tape.code[i].charge-half);
+            const Reference middle=replay(faster,machine,Change{});
+            require(middle.finish+saved==base.finish,"partial reduction",n,i);
+        } else {
+            require(std::holds_alternative<Refusal>(response),"marker has no charge",n,i);
+            require(std::holds_alternative<Refusal>(index.retime(site,1U)),"refuse marker",n,i);
         }
         const Reference extension=replay(tape,machine,Change{.extend=i,.extra=17U});
         require(extension.finish==total(index.extend(site,17U)),"delay",n,i);

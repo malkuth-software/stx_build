@@ -53,7 +53,19 @@ Choose a root once in the library with `Program::select` or in the CLI with `que
 
 A gap is numbered **before** an operation. Gap N follows the final site of an N-site body. Moving I to I or I+1 preserves the order. Queries do not compound. Re-encode a new baseline for interacting edits. A replacement compares immutable versions. A version which calls the old helper still invokes that old version.
 
-The CSV ticker uses relative units. The balance is one unit per non-marker ordinary site plus the full fixed charges, minus the running finish. It rises when work fits under an already outstanding wait. It falls when a site adds more latency than its allowance. A zero-charge cut can drain without consuming an issue slot. The wait names the constraint that last advanced the launch date, with deterministic tie breaking. Drain wait, capacity wait, operand wait, memory ordering and control wait partition launch advances. Add local call charges, opaque charges and terminal wait to obtain elapsed time. Expanded work includes nested operations; do not add that work again to the enclosing elapsed time.
+The CSV ticker uses relative units. The balance is one unit per non-marker ordinary site plus the full fixed charges, minus the running finish. It rises when work fits under an already outstanding wait. It falls when a site adds more latency than its allowance. A zero-charge cut can drain without consuming an issue slot. The wait names the constraint that last advanced the launch date, with deterministic tie breaking. Drain wait, capacity wait, operand wait, memory ordering and control wait partition launch advances. Add local call charges, opaque charges and terminal wait to obtain elapsed time. Expanded work includes nested operations. Adding that work to elapsed time would double count it.
+
+## The response to one change
+
+For a service with positive duration `D`, the ticker exposes two quantities in the local function. `hidden_extra` (H) is how much longer it can take before the finish moves. `recoverable` (R) is how much time could be saved even if that service took just one unit. The operation remains present. The resource and dependency rules stay unchanged. Zero-charge markers have no such response.
+
+For a replacement duration `d` in the allowed positive range, the exact change in the modeled root is
+
+```text
+visits × max(−R, d − D − H)
+```
+
+The path through the result shifts by the duration change. All paths bypassing that result stay fixed. Their maximum explains why a reduction stops helping and an increase can initially be hidden. The stored information also handles a tie, where H and R can both be zero. Use signed arithmetic for the difference and check the product. The C++ price query checks the available headroom. For an unresolved service only the visible charge can be varied while the hidden term stays fixed. The rule applies to one change at a time.
 
 ## Storage
 

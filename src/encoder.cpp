@@ -843,9 +843,20 @@ Quote Encoder::retime(const Site site, const Tick duration) const noexcept {
     if (site.index >= aggregate_.sites) return Refusal::range;
     if (duration == 0U || duration > maximum_charge) return Refusal::invalid_charge;
     const Moment& current = timeline_[site.index];
+    if (current.start==current.finish) return Refusal::invalid_charge;
     const Tick changed = current.start+duration+current.after_result;
     const Tick result = std::max(current.bypass,changed);
     return price(result);
+}
+
+Response Encoder::sensitivity(const Site site) const noexcept {
+    if (site.index>=aggregate_.sites) return Refusal::range;
+    const Moment& current=timeline_[site.index];
+    if (current.start==current.finish) return Refusal::invalid_charge;
+    const Tick via=current.finish+current.after_result;
+    const Tick floor=std::max(current.bypass,current.start+1U+current.after_result);
+    if (via>aggregate_.finish || floor>aggregate_.finish) return Refusal::incompatible;
+    return Sensitivity{aggregate_.finish-via,aggregate_.finish-floor};
 }
 
 const char* reason(const Refusal refusal) noexcept {

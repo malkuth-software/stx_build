@@ -43,7 +43,7 @@ Only the replacement body is newly encoded. Priroda uses its difference in cost 
 ## What is cached
 
 - The cost of each ordered prefix, each suffix and each neighboring pair of pieces with the separating call removed.
-- Every site's arrival, completion, wait source, downstream cost and strongest alternative path.
+- Every site's arrival, completion, wait source, downstream cost and strongest alternative path. For each positive service the ticker exposes how much extra time is hidden and how much time can be recovered.
 - Named data dependencies, service classes, call bindings, register banks, surviving values and movement bounds.
 - Exact equality of the modeled structure behind each dictionary hit. Different functions retain distinct identities.
 
