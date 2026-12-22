@@ -1,0 +1,102 @@
+{
+  "arm64": {
+    "counts": {
+      "bodies": 1853216,
+      "sites": 12754566,
+      "anchors": 1401356,
+      "opaque": 1396793,
+      "fixed": 0,
+      "pure": 227,
+      "ordered": 4336,
+      "external": 780138,
+      "mobile": 66954,
+      "checked": 69557,
+      "lower": 32686,
+      "equal": 29684,
+      "higher": 7187,
+      "loads": 1971788,
+      "sensitive": 1669479,
+      "partial": 833463,
+      "expanded_calls": 4565,
+      "index_bytes": 625880112,
+      "image_bytes": 105256311,
+      "encodings": 407178,
+      "units": 891,
+      "longest": 3661,
+      "largest_moved_block": 2074,
+      "dictionary_hits": 1446038
+    },
+    "times": [
+      {
+        "import_ns": 2083627866,
+        "pack_ns": 300562860,
+        "open_ns": 559490770
+      },
+      {
+        "import_ns": 2188222044,
+        "pack_ns": 296649241,
+        "open_ns": 580799623
+      },
+      {
+        "import_ns": 2076949002,
+        "pack_ns": 299054207,
+        "open_ns": 554473589
+      }
+    ],
+    "medians": {
+      "import_ns": 2083627866,
+      "pack_ns": 299054207,
+      "open_ns": 559490770
+    }
+  },
+  "x86_64": {
+    "counts": {
+      "bodies": 1853216,
+      "sites": 12754566,
+      "anchors": 1401356,
+      "opaque": 1396793,
+      "fixed": 0,
+      "pure": 227,
+      "ordered": 4336,
+      "external": 780138,
+      "mobile": 66954,
+      "checked": 69557,
+      "lower": 36157,
+      "equal": 25859,
+      "higher": 7541,
+      "loads": 1971788,
+      "sensitive": 1636331,
+      "partial": 833463,
+      "expanded_calls": 4565,
+      "index_bytes": 625878888,
+      "image_bytes": 105489094,
+      "encodings": 407176,
+      "units": 891,
+      "longest": 3661,
+      "largest_moved_block": 2074,
+      "dictionary_hits": 1446040
+    },
+    "times": [
+      {
+        "import_ns": 2064164156,
+        "pack_ns": 301718832,
+        "open_ns": 563377350
+      },
+      {
+        "import_ns": 2106317472,
+        "pack_ns": 294132288,
+        "open_ns": 558558254
+      },
+      {
+        "import_ns": 2092501410,
+        "pack_ns": 290655614,
+        "open_ns": 564461917
+      }
+    ],
+    "medians": {
+      "import_ns": 2092501410,
+      "pack_ns": 294132288,
+      "open_ns": 563377350
+    }
+  }
+}

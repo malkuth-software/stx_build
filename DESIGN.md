@@ -18,6 +18,8 @@ For each removable call between pieces A and B, temporarily erase the drain and 
 
 Moving the call to a disjoint piece C replaces A and B by their join and C by its prefix and suffix. The call's internal cost is reused. If the destination is inside A or B, split the joined piece instead. Both prices require a fixed number of table lookups even if the move crosses thousands of operations. The data checks are separate. Pass-through registers still occupy storage, and alias, control and effect restrictions can forbid the move.
 
+The extra latency-replacement index takes a range maximum over edges that bypass each operation. This adds O((N+E) log N) worst-case preprocessing, separate from the linear sweeps. The replacement price is the maximum of the new path through the operation and the best unaffected path. It works for shortening as well as lengthening a positive duration. Register high-water marks use a separate range tree and last-use events.
+
 ## Scope
 
 The model prices exposed waits in a stated order, with no speculative branch outcome or runtime cache claim. A fixed invocation is a reusable term in its caller. A different body or input contract, recursion, opaque effects and alternative control paths have to be represented explicitly. Independent compiler and build costs stay separate from the costs of the generated program.

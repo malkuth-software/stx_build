@@ -1,7 +1,56 @@
 # stx_priroda
 
-A C++20 cost encoder for existing instruction streams. It records what a sequence costs, what it waits on and how a change to one boundary affects the result.
+Turn a fixed instruction stream into a reusable cost model. Ask what changes if a call moves, a load arrives earlier, an ordering dependency is added, or a helper is replaced. Priroda returns a price and leaves the order and source alone.
 
-[Design](DESIGN.md) · [Contributor requirements](AGENTS.md) · [Companion inspector](https://github.com/malkuth-software/stx_analysis)
+[How it works](DESIGN.md) · [Input and queries](docs/format.md) · [Clang study](docs/clang.md) · [C++ API](include/stx_priroda/program.hpp) · [Companion inspector](https://github.com/malkuth-software/stx_analysis)
 
-Under development. No compiler override, optimization pass or automatic source changes.
+## Run on a build worker
+
+The engine and CLI require C++20 and CMake 3.20 or newer. Python is optional for the CLI tests and corpus runner. There is no LLVM dependency in this repository. The companion inspector lowers Clang IR to the input format.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j 2
+ctest --test-dir build --output-on-failure
+cmake --install build --prefix "$PWD/out"
+out/bin/stx-priroda encode arm64 examples/anchors.flow out/calls.dna
+out/bin/stx-priroda inspect out/calls.dna
+out/bin/stx-priroda ticker out/calls.dna 2
+out/bin/stx-priroda query out/calls.dna 3
+```
+
+The last command keeps the index loaded. Enter one request per line, or pipe multiple requests. Every answer refers to the same baseline.
+
+```text
+limits 2 1
+move 2 1 0
+move 2 1 5
+retime 2 2 2
+replace 0 1
+```
+
+[The example](examples/anchors.flow) has two independent loads separated by a call. Body 3 invokes body 2 twice. On the Arm64 contract, moving the call to gap zero lets the loads overlap. The root estimate falls from 57 to 43 units. Moving it to gap five crosses a consumer and is refused. The x86-64 contract permits both load starts in one tick, giving 41 units. These are model units.
+
+## Replace only a helper
+
+```sh
+out/bin/stx-priroda encode arm64 examples/revised.flow out/revised.dna
+out/bin/stx-priroda revise out/calls.dna 3 0 out/revised.dna 0
+```
+
+Only the replacement body is newly encoded. Priroda uses its difference in cost and the number of visits to the original helper from the selected root. Both versions must declare the same reviewed contract. A different path, effect, calling convention or return shape can invalidate the comparison. The engine never equates two functions merely because their geometry matches.
+
+## What is cached
+
+- The cost of each ordered prefix, each suffix and each neighboring pair of pieces with the separating call removed.
+- Every site's arrival, completion, wait source, downstream cost and strongest alternative path.
+- Named data dependencies, service classes, call bindings, register banks, surviving values and movement bounds.
+- Exact equality of the modeled structure behind each dictionary hit. Different functions retain distinct identities.
+
+One call-move time query takes constant work after encoding. The pressure calculation additionally visits the changed argument lifetime boundaries. Repricing a version of a shared helper does not re-encode its callers. The CLI reports the elapsed charges, local pressure, known and opaque work separately. Read [the limits](docs/format.md) before interpreting a move.
+
+## Measured scope
+
+For 891 Clang 23.1.7 translation units, 1,853,216 ordered block records shared 407,178 Arm64 encodings. The saved images occupied 105.3 MB in total. From prepared flows the median indexing time was 2.08 seconds on the M4. A warm in-process call-move query in the evenly spaced sample averaged 9.42 ns per query at the median batch versus 131.58 ns for full forward replay. This measures accounting cost. It is not a claim about how fast Clang runs or how fast its output runs. [Inputs, exclusions and measurements](docs/clang.md).
+
+For a sanitizer build use a separate directory and add `-DSTX_SANITIZE=ON`. The installed library is available as `STX::stx_priroda` through CMake's `find_package(stx_priroda CONFIG REQUIRED)`.

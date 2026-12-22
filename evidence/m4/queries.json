@@ -1,0 +1,38 @@
+{
+  "x86_64-even": {
+    "moves": 685,
+    "queries": 100000,
+    "rounds": 10,
+    "sites": 1741834,
+    "cached_ns": 9.846499999999999,
+    "replay_ns": 132.985,
+    "ratio": 13.5058
+  },
+  "x86_64-detail": {
+    "moves": 4622,
+    "queries": 100000,
+    "rounds": 10,
+    "sites": 1998016,
+    "cached_ns": 35.361000000000004,
+    "replay_ns": 164.4325,
+    "ratio": 4.6501
+  },
+  "arm64-even": {
+    "moves": 685,
+    "queries": 100000,
+    "rounds": 10,
+    "sites": 1741834,
+    "cached_ns": 9.415500000000002,
+    "replay_ns": 131.58100000000002,
+    "ratio": 13.9749
+  },
+  "arm64-detail": {
+    "moves": 4622,
+    "queries": 100000,
+    "rounds": 10,
+    "sites": 1998016,
+    "cached_ns": 19.169,
+    "replay_ns": 181.5905,
+    "ratio": 9.4731
+  }
+}
