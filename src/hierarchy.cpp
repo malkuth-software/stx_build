@@ -50,10 +50,27 @@ namespace {
 using detail::Layout;
 using detail::Phase;
 
+// For one bank, resident capacity is K. A child's unbacked peak P
+// leaves max(0,K-P) slots available to the parent. Preserve any excess
+// once at this boundary. Paying for it deeper cannot save more slots.
+[[nodiscard]] Count transfers(const Count carry,const Count child,const Count limit) noexcept {
+    const Count room=limit-std::min(limit,child);
+    const Count count=carry-std::min(room,carry);
+    return count;
+}
+
+void accumulate(Tick& total,const Tick inherited,const Count here) {
+    const Tick available=std::numeric_limits<Tick>::max()-total;
+    if (available<inherited || available-inherited<here)
+        throw std::overflow_error("frame count");
+    total+=inherited;
+    total+=here;
+}
+
 [[nodiscard]] Price measure(const Tape& tape,const Encoder& model,const std::span<const Binding> calls,
-                            const std::vector<Record>& children,const bool prior) {
+                            const std::vector<Record>& children,const bool prior,const Budget limits) {
     const Summary summary=model.summary();
-    Price result{summary.finish,summary.peak};
+    Price result{summary.finish,summary.peak,Frames{summary.peak}};
     if (calls.empty()) return result;
     const Count args=static_cast<Count>(tape.parameters.size());
     std::vector<unsigned char> used(tape.code.size(),0U);
@@ -72,18 +89,29 @@ using detail::Phase;
         const Record& callee=children.at(binding.callee.index);
         const Price& p=prior?callee.original:callee.selected;
         result.peak=detail::peak(result.peak,detail::add(carried,p.peak));
+        result.frames.local_peak=detail::peak(result.frames.local_peak,p.frames.local_peak);
+        const Count integers=transfers(carried.integer,p.peak.integer,limits.integer_values);
+        const Count vectors=transfers(carried.vector,p.peak.vector,limits.vector_values);
+        accumulate(result.frames.integer_pairs,p.frames.integer_pairs,integers);
+        accumulate(result.frames.vector_pairs,p.frames.vector_pairs,vectors);
     }
     return result;
 }
 
-[[nodiscard]] bool accept(const Price before,const Price after,const Budget model) noexcept {
-    if (after.peak.unresolved || after.peak.integer>model.integer_values || after.peak.vector>model.vector_values)
+[[nodiscard]] bool accept(const Price& before,const Price& after,const Budget model,const Storage storage) noexcept {
+    const bool save=storage==Storage::save_across_calls;
+    const Pressure needed=save?after.frames.local_peak:after.peak;
+    if (needed.unresolved || needed.integer>model.integer_values || needed.vector>model.vector_values)
         return false;
+    if (save && (after.frames.integer_pairs>before.frames.integer_pairs ||
+                 after.frames.vector_pairs>before.frames.vector_pairs)) return false;
     if (after.elapsed>before.elapsed || after.peak.integer>before.peak.integer ||
         after.peak.vector>before.peak.vector) return false;
     const bool better=after.elapsed<before.elapsed || after.peak.integer<before.peak.integer ||
                       after.peak.vector<before.peak.vector;
-    return better;
+    const bool less=save && (after.frames.integer_pairs<before.frames.integer_pairs ||
+                             after.frames.vector_pairs<before.frames.vector_pairs);
+    return better || less;
 }
 
 struct Plan {
@@ -91,6 +119,7 @@ struct Plan {
     Solution& result;
     Architecture arch;
     Budget limits;
+    Storage storage{};
 };
 
 // Reuse the source model until a phase actually changes its prices or
@@ -107,8 +136,8 @@ void attempt(const Plan& plan,const Phase phase,Layout& current,Pricing& models,
     detail::propose(current,initial,plan.arch,phase,counters,alternative);
     if (!counters.reordered) return;
     Encoder expanded(alternative.tape,plan.arch);
-    const Price candidate=measure(alternative.tape,expanded,alternative.links,plan.result.records,false);
-    if (!accept(price,candidate,plan.limits)) return;
+    const Price candidate=measure(alternative.tape,expanded,alternative.links,plan.result.records,false,plan.limits);
+    if (!accept(price,candidate,plan.limits,plan.storage)) return;
     models.revised=std::move(expanded);
     current=std::move(alternative);
     price=candidate;
@@ -125,7 +154,7 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
     const std::span<const Binding> links=plan.source.bindings(id);
     const Encoder& initial=plan.source.body(id);
     Record record{};
-    record.original=measure(original,initial,links,plan.result.records,true);
+    record.original=measure(original,initial,links,plan.result.records,true,plan.limits);
     record.minimum=detail::bound(plan.source,id,plan.result.records);
     record.opaque=plan.source.cost(id).expanded.unknown_calls;
     record.waits_before=waits(initial.summary());
@@ -161,7 +190,7 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
     if (!links.empty()) {
         if (record.child_before!=record.child_after) models.revised.emplace(layout.tape,plan.arch);
         const Encoder& inherited=models.revised?*models.revised:initial;
-        price=measure(layout.tape,inherited,layout.links,plan.result.records,false);
+        price=measure(layout.tape,inherited,layout.links,plan.result.records,false,plan.limits);
         if (price.elapsed!=record.original.elapsed-record.child_before+record.child_after)
             throw std::logic_error("non-additive drain");
     }
@@ -214,10 +243,12 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
 }
 }
 
-Solution solve(const Program& source,const std::span<const Hint> hints) {
+Solution solve(const Program& source,const std::span<const Hint> hints,const Storage storage) {
+    if (storage!=Storage::resident && storage!=Storage::save_across_calls)
+        throw std::invalid_argument("invalid storage policy");
     const Architecture arch=source.architecture();
     Solution answer(arch);
-    const Plan plan{source,answer,arch,budget(arch)};
+    const Plan plan{source,answer,arch,budget(arch),storage};
     const Count n=source.size();
     answer.records.reserve(n);
     std::size_t cursor=0;

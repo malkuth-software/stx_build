@@ -1,5 +1,6 @@
 #include <stx_priroda/flow.hpp>
 #include <stx_priroda/hierarchy.hpp>
+#include "frame_oracle.hpp"
 
 #include <algorithm>
 #include <array>
@@ -166,6 +167,46 @@ void chain() {
     require(refused,"bounded replay");
 }
 
+void frame_chain(const Architecture arch) {
+    Program graph(arch);
+    const Budget b=budget(arch);
+    // All parent values are needed again after the call. A second
+    // invocation makes the two launch boundaries independent.
+    for (Count layer=0;layer<4U;++layer) {
+        Tape tape{};
+        tape.parameters.assign(b.integer_values,Bank::integer);
+        tape.parameters.insert(tape.parameters.end(),b.vector_values,Bank::vector);
+        std::vector<Value> inputs(tape.parameters.size(),constant);
+        std::array<Binding,2> children{};
+        const Count copies=layer?2U:0U;
+        for (Count i=0;i<copies;++i) {
+            const Value token=tape.append(Kind::fixed_call,Bank::none,1U,inputs);
+            static_cast<void>(token);
+            children[i]=Binding{Site{i},Function{layer-1U}};
+        }
+        for (Count i=0;i<inputs.size();++i) inputs[i]=Value{i};
+        const Value token=tape.append(Kind::compute,Bank::none,2U,inputs);
+        static_cast<void>(token);
+        const Contract c{layer+1U,Bank::none,Effects::ordered};
+        const std::span<const Binding> used(children.data(),copies);
+        const Function id=graph.add(c,std::move(tape),used);
+        require(id.index==layer,"missing parent");
+    }
+    const Solution selected=hierarchy::solve(graph,{},hierarchy::Storage::save_across_calls);
+    const hierarchy::Frames& f=selected.records.back().selected.frames;
+    require(f.integer_pairs==14U*b.integer_values && f.vector_pairs==14U*b.vector_values,"pair count");
+    frame_oracle::verify(graph,selected);
+    inspect(graph,selected,Function{3U});
+    bool invalid=false;
+    try {
+        const Solution wrong=hierarchy::solve(graph,{},static_cast<hierarchy::Storage>(88U));
+        static_cast<void>(wrong);
+    } catch (const std::invalid_argument&) {
+        invalid=true;
+    }
+    require(invalid,"invalid frame policy");
+}
+
 void generated() {
     Source rng{};
     constexpr std::array<Kind,14> kinds{Kind::compute,Kind::load,Kind::store,Kind::multiply,Kind::divide,
@@ -200,7 +241,11 @@ void generated() {
             require(added.index==child,"binding order");
         }
         const Solution solution=hierarchy::solve(graph);
+        frame_oracle::verify(graph,solution);
         for (Count i=0;i<graph.size();++i) inspect(graph,solution,Function{i});
+        const Solution backed=hierarchy::solve(graph,{},hierarchy::Storage::save_across_calls);
+        frame_oracle::verify(graph,backed);
+        for (Count i=0;i<graph.size();++i) inspect(graph,backed,Function{i});
     }
 }
 }
@@ -211,6 +256,8 @@ int main(const int argc,char** argv) {
         diamond(argv[1],Architecture::arm64);
         diamond(argv[1],Architecture::x86_64);
         chain();
+        frame_chain(Architecture::arm64);
+        frame_chain(Architecture::x86_64);
         generated();
         std::puts("4-level diamond, depth 5000, 10000 generated bodies checked");
         return 0;

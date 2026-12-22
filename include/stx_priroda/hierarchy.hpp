@@ -5,11 +5,24 @@
 
 namespace stx_priroda::hierarchy {
 
+// Each pair is one store before a child and one load on return. The two
+// banks have independent fixed capacities. A local overrun, unknown bank
+// or opaque invocation prevents a complete frame plan.
+struct Frames {
+    Pressure local_peak{};
+    Tick integer_pairs{};
+    Tick vector_pairs{};
+};
+
+enum class Storage : std::uint8_t { resident, save_across_calls };
+
 // One invocation. Elapsed includes all bound callees. Peak includes the
 // caller values carried through a callee and that callee's nested peak.
+// Elapsed excludes frame transfers, which stay a separate objective.
 struct Price {
     Tick elapsed{};
     Pressure peak{};
+    Frames frames{};
 };
 
 struct Level {
@@ -47,18 +60,17 @@ struct Solution {
     std::vector<Record> records{};
 };
 
-// A bottom-up traversal over already bound function versions. Children
-// precede parents. Costs are inherited on every call, never just once
-// per distinct function. Input remains unchanged on failure.
 struct Hint {
     Function function{};
     Site call{};
     Count delay{};
 };
 
-// Optional profile estimates for unbound external calls are consumed
-// only by dispatch. They cannot change a charge, certificate or binding.
-[[nodiscard]] Solution solve(const Program& source,std::span<const Hint> hints={});
+// A bottom-up traversal over already bound function versions. Children
+// precede parents. Costs are inherited on every call. Input remains
+// unchanged on failure. Optional estimates affect priorities only.
+[[nodiscard]] Solution solve(const Program& source,std::span<const Hint> hints={},
+                             Storage storage=Storage::resident);
 
 struct Expansion {
     Tick finish{};

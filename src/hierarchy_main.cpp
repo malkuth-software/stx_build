@@ -56,7 +56,20 @@ void level(const Level& row) {
                 row.proposed,row.blocked,row.reordered,row.committed);
 }
 
-void show(const Document& document,const Solution& result,const Function id,const bool checked) {
+void frames(const hierarchy::Price& price,const Budget limits,const Count opaque) {
+    const Frames& f=price.frames;
+    const Pressure local=f.local_peak;
+    const bool complete=!opaque && !local.unresolved &&
+                        local.integer<=limits.integer_values && local.vector<=limits.vector_values;
+    std::printf("{\"local_peak\":[%u,%u,%u],\"complete\":%s,\"pairs\":",
+                local.integer,local.vector,local.unresolved,complete?"true":"false");
+    if (complete) std::printf("[%" PRIu64 ",%" PRIu64 "]",f.integer_pairs,f.vector_pairs);
+    else std::fputs("null",stdout);
+    std::putchar('}');
+}
+
+void show(const Document& document,const Solution& result,const Function id,
+          const bool checked,const Storage storage) {
     const Record& r=result.records[id.index];
     const FunctionCost full=result.program.cost(id);
     const char* name=document.labels.at(id.index).c_str();
@@ -81,6 +94,12 @@ void show(const Document& document,const Solution& result,const Function id,cons
     level(r.groups);
     std::fputs(",\"calls\":",stdout);
     level(r.calls);
+    if (storage==Storage::save_across_calls) {
+        std::fputs(",\"frames_before\":",stdout);
+        frames(r.original,limits,r.opaque);
+        std::fputs(",\"frames_after\":",stdout);
+        frames(r.selected,limits,r.opaque);
+    }
     const Pressure minimum=r.minimum.peak;
     const bool time_ok=fits && r.opaque==0U && r.minimum.elapsed==r.selected.elapsed;
     const bool joint=time_ok && peak.integer==minimum.integer && peak.vector==minimum.vector;
@@ -107,17 +126,19 @@ void show(const Document& document,const Solution& result,const Function id,cons
 
 int run(const int argc,char** argv) {
     if (argc<3) {
-        std::fputs("usage: stx-hierarchy arm64|x86_64 FILE.flow [--body N] [--verify] [--guide] [--save NEW.dna]\n",stderr);
+        std::fputs("usage: stx-hierarchy arm64|x86_64 FILE.flow [--body N] [--verify] [--guide] [--frames] [--save NEW.dna]\n",stderr);
         return 2;
     }
     const Architecture arch=architecture(argv[1]);
     Count selected=all;
     bool checked=false;
     bool guided=false;
+    Storage storage=Storage::resident;
     const char* output=nullptr;
     for (int i=3;i<argc;++i) {
         const std::string_view option(argv[i]);
         if (option=="--verify") checked=true;
+        else if (option=="--frames") storage=Storage::save_across_calls;
         else if (option=="--guide") guided=true;
         else if (option=="--body" && i+1<argc) {
             ++i;
@@ -132,7 +153,7 @@ int run(const int argc,char** argv) {
     if (selected!=all && selected>=doc.program.size()) throw std::out_of_range("missing body");
     std::vector<Hint> hints{};
     if (guided) read_guidance(hints);
-    Solution solution=solve(doc.program,hints);
+    Solution solution=solve(doc.program,hints,storage);
     for (Count i=0;i<doc.program.size();++i) {
         if (selected!=all && selected!=i) continue;
         const Function id{i};
@@ -141,7 +162,7 @@ int run(const int argc,char** argv) {
             verify(doc.program,id,row.original,row.waits_before);
             verify(solution.program,id,row.selected,row.waits_after);
         }
-        show(doc,solution,id,checked);
+        show(doc,solution,id,checked,storage);
     }
     if (output) {
         doc.program=std::move(solution.program);
