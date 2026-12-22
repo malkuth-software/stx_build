@@ -1,0 +1,23 @@
+# The cost carried between calls
+
+Priroda is a cost encoder for an existing order. The user moves an anchor. Priroda answers what the move costs. It never chooses an order, rewrites source or runs during an ordinary compilation.
+
+## What gets encoded
+
+A site has an identity, a service class, an elapsed charge, named incoming values, a result bank and effects. An anchor drains prior work and holds the following work until completion. Each surviving call uses an explicitly priced body version. An unresolved call is an opaque boundary. No constant inferred from a declaration is silently substituted. The fixed cost is conditional on the selected path, argument class, effects and accounting contract. Inlining or changed work requires a fresh encoding of that part.
+
+The large-scale inspector owns the interpretation of the evidence. It can identify a useful refactoring, lower its changed part again and compare the two prices. The micro engine provides transform, transport, control, pressure and wait facts. A cheaper price is never permission to move code.
+
+## Removing a boundary and adding a boundary
+
+Between two drains, encode an ordered stream as a precedence graph. Each operation waits on its operands, earlier unresolved control and relevant memory effects. Issue order and the two architecture budgets contribute fixed separation edges. There is no candidate order to search for.
+
+At every gap keep P, the finish of the isolated prefix, and S, the duration of the isolated suffix. Forward earliest times give P. A reverse pass gives S because every later start follows the first start in that suffix. A drain makes earlier arrivals irrelevant except through the single completion date and surviving value identities.
+
+For each removable call between pieces A and B, temporarily erase the drain and compute the joined transfer over A and B. Store the joined total and its prefix and suffix costs at the interior gaps. Each operation occurs in its original piece and in at most two neighboring joins. This costs linear work and storage in the stream and its edges.
+
+Moving the call to a disjoint piece C replaces A and B by their join and C by its prefix and suffix. The call's internal cost is reused. If the destination is inside A or B, split the joined piece instead. Both prices require a fixed number of table lookups even if the move crosses thousands of operations. The data checks are separate. Pass-through registers still occupy storage, and alias, control and effect restrictions can forbid the move.
+
+## Scope
+
+The model prices exposed waits in a stated order, with no speculative branch outcome or runtime cache claim. A fixed invocation is a reusable term in its caller. A different body or input contract, recursion, opaque effects and alternative control paths have to be represented explicitly. Independent compiler and build costs stay separate from the costs of the generated program.
