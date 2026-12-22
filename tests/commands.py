@@ -33,6 +33,10 @@ def main(out):
         rows=list(csv.DictReader(io.StringIO(run('ticker',file,'2'))))
         assert rows[1]['wait_source']=='drain' and int(rows[1]['wait'])==8
         assert rows[3]['operand_source']=='2'
+        series=list(csv.DictReader(io.StringIO(run('ticker',file,'all'))))
+        assert len(series)==sum(r['sites'] for r in restored)
+        assert [r for r in series if r['body']=='2']==[dict(r,body='2') for r in rows]
+        assert rows[0]['recoverable']=='7'
         results=[json.loads(line) for line in run('query',file,'3',stdin=
              'move 2 1 0\nmove 2 1 5\nreplace 0 1\nretime 2 2 2\nlimits 2 1\n').splitlines()]
         # One load start per tick on Arm, two on x86. The helper is

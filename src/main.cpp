@@ -15,7 +15,7 @@ void usage() {
     std::puts("stx-priroda encode <arm64|x86_64> <input.flow|-> <new.dna>\n"
               "stx-priroda inspect <file.dna>\n"
               "stx-priroda revise <base.dna> <root> <function> <revision.dna> <candidate>\n"
-              "stx-priroda ticker <file.dna> <function>\n"
+              "stx-priroda ticker <file.dna> <function|all>\n"
               "stx-priroda query <file.dna> <root> [<operation> <function> <arguments>...]\n"
               "With no operation, query reads one request per line until EOF.\n"
               "Operations use zero-based sites and gaps in the original order.\n"
@@ -61,13 +61,17 @@ void report(const Document& doc, const Function function) {
                 cost.exposed_transport,cost.exposed_drain,cost.terminal_wait,cost.encoded_bytes,cost.site_visits);
 }
 
-void ticker(const Document& doc, const Function function) {
+void ticker(const Document& doc, const Function function, const bool many) {
     const Encoder& index=doc.program.body(function);
     const Tape& tape=doc.program.trace(function);
-    std::puts("site,kind,start,finish,completion,charge,wait,wait_source,balance,remaining,other_path,live_integer,live_vector,unresolved,operand_source,hidden_extra,recoverable");
+    if (!many || function.index==0U) {
+        if (many) std::fputs("body,",stdout);
+        std::puts("site,kind,start,finish,completion,charge,wait,wait_source,balance,remaining,other_path,live_integer,live_vector,unresolved,operand_source,hidden_extra,recoverable");
+    }
     for (Count i=0;i<tape.code.size();++i) {
         const Moment m=index.at(Site{i});
         const Pressure p=index.live(Gap{i+1U});
+        if (many) std::printf("%u,",function.index);
         std::printf("%u,%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
                     ",%s,%" PRId64 ",%" PRIu64 ",%" PRIu64 ",%u,%u,%u,",
                     i,label(tape.code[i].kind),m.start,m.finish,m.completion,tape.code[i].charge,m.wait,cause(m.cause),
@@ -198,6 +202,10 @@ int run(const int argc, char** argv) {
         return 0;
     }
     if (argc<4) return 2;
+    if (mode=="ticker" && argc==4 && std::string_view(argv[3])=="all") {
+        for (Count i=0;i<doc.program.size();++i) ticker(doc,Function{i},true);
+        return 0;
+    }
     const Function root{position(argv[3])};
     if (mode=="revise" && argc==7) {
         doc.program.select(root);
@@ -218,7 +226,7 @@ int run(const int argc, char** argv) {
         return 0;
     }
     if (mode=="ticker" && argc==4) {
-        ticker(doc,root);
+        ticker(doc,root,false);
         return 0;
     }
     if (mode!="query" || argc>9) return 2;

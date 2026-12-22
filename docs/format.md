@@ -57,6 +57,8 @@ The CSV ticker uses relative units. The balance is one unit per non-marker ordin
 
 ## The response to one change
 
+Use `stx-priroda ticker FILE all` to read all traces from a single open image. The first column identifies the body. A numeric argument in place of `all` emits just that body with no extra column.
+
 For a service with positive duration `D`, the ticker exposes two quantities in the local function. `hidden_extra` (H) is how much longer it can take before the finish moves. `recoverable` (R) is how much time could be saved even if that service took just one unit. The operation remains present. The resource and dependency rules stay unchanged. Zero-charge markers have no such response.
 
 For a replacement duration `d` in the allowed positive range, the exact change in the modeled root is

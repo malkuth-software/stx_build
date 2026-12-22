@@ -47,6 +47,17 @@ The [even sample](../evidence/m4/arm64-even.json) takes 16 units at equal interv
 
 Scheduling on the shared worker caused variation, visible in the raw batches. These are amortized query costs. They are not single-query tail latencies, physical x86 measurements, or improvements to compiler speed.
 
+## Identical x86-64 images on a second host
+
+The same 19 x86-64 model images were transferred without recompiling the inputs. A separate Linux x86-64 build of the query engine used Clang 21.1.8 on an Intel Core i7-1165G7. The number of distinct moves, sum of block sizes and result checksum match the corresponding M4 runs on every batch. The model still consumes the original M4-produced IR. This isolates the host running the price engine. It does not test x86-specific lowering of Clang itself.
+
+| Sample | Distinct moves | Median batch mean ns per query | Forward replay ns | Ratio of medians | Result checksum |
+|---|---:|---:|---:|---:|---:|
+| [Even](../evidence/linux/even.csv) | 685 | 12.28 | 156.70 | 12.76× | 2,681,933 |
+| [Detail](../evidence/linux/detail.csv) | 4,622 | 19.26 | 211.47 | 10.98× | 4,098,604 |
+
+Rebuild `priroda-queries` with the release option. Supply the same saved images as positional arguments, in the order of the corresponding [even](../evidence/m4/x86_64-even.json) or [detail](../evidence/m4/x86_64-detail.json) sample. The benchmark checks all distinct moves and uses the same deterministic request stream in both processes.
+
 ## Pressure and scale
 
 A separate [paired control](../evidence/m4/pressure.json) replaces only the range-maximum implementation. The generated stream has a movable call every 64 positions. Each measured round uses 100,000 requests, with seven batches per run. On 1,048,576 operations the tree took 235.3 and 242.3 ns for register peaks. The blocked maximum table took 97.8 and 97.5 ns. The four runs used A B B A order and matching result checksums. The full pressure check is deliberately separate from a time-only query.
