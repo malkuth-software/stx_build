@@ -40,6 +40,15 @@ static_assert(max_tail + maximum_delay + capacity < std::numeric_limits<Count>::
 }
 
 Validation Scene::prepare(const Tape& input) noexcept {
+    return index<false>(input,nullptr);
+}
+
+Validation Scene::prepare_scope(const Tape& input,const Interface& boundary) noexcept {
+    return index<true>(input,&boundary);
+}
+
+template<bool scope>
+Validation Scene::index(const Tape& input,const Interface* boundary) noexcept {
     length_=0;
     if (input.code.empty() || input.code.size()>capacity || input.parameters.size()>input_capacity ||
         input.operands.size()>capacity*max_values || input.exports.size()>max_values)
@@ -52,6 +61,7 @@ Validation Scene::prepare(const Tape& input) noexcept {
     vector_values_=0;
     loads_stores_=0;
     heavy_=0;
+    drains_=0;
     initial_=0;
     horizon_=0;
     Values valid{};
@@ -63,12 +73,17 @@ Validation Scene::prepare(const Tape& input) noexcept {
     }
     Mask last_store=0;
     Mask reads_since_store=0;
+    Mask effects=0;
+    Mask ordered=0;
     Count cursor=0;
     for (Count i=0;i<n;++i) {
         const Operation& op=input.code[i];
         if (op.inputs_end<cursor || op.inputs_end>input.operands.size()) return Failure::operand;
         if (op.charge==0U || op.charge>maximum_delay) return Failure::duration;
-        if (op.kind==Kind::store ? op.bank!=Bank::none : !recognized(op.bank)) return Failure::unsupported;
+        const bool unit=scope && (op.kind==Kind::compute || op.kind==Kind::call ||
+                        op.kind==Kind::ordered_call || op.kind==Kind::external_call);
+        if (op.kind==Kind::store ? op.bank!=Bank::none : !recognized(op.bank) && !(unit && op.bank==Bank::none))
+            return Failure::unsupported;
         const Mask bit=Mask{1}<<i;
         Work& job=work_[i];
         job=Work{};
@@ -89,11 +104,37 @@ Validation Scene::prepare(const Tape& input) noexcept {
         case Kind::divide:
             heavy_|=bit;
             break;
+        case Kind::call:
+        case Kind::ordered_call:
+        case Kind::external_call:
+            if constexpr (!scope) return Failure::unsupported;
+            drains_|=bit;
+            break;
         case Kind::decision:
         case Kind::compute:
             break;
         default:
             return Failure::unsupported;
+        }
+        if constexpr (scope) {
+            const Mask extra=(*boundary).predecessors[i];
+            if (extra>=bit) return Failure::operand;
+            job.parents|=extra;
+            job.rank=(*boundary).demand[i];
+            if (job.rank>maximum_delay) return Failure::duration;
+            // Ordered calls may only pass independent arithmetic. Lock
+            // their order against every memory effect, division and call.
+            const bool barrier=op.kind==Kind::ordered_call || op.kind==Kind::external_call;
+            const bool effect=barrier || op.kind==Kind::call || op.kind==Kind::load ||
+                              op.kind==Kind::store || op.kind==Kind::divide;
+            if (effect) {
+                job.parents|=ordered;
+                if (barrier) {
+                    job.parents|=effects;
+                    ordered=bit;
+                }
+                effects|=bit;
+            }
         }
         // Repeated operands share one storage lifetime. Explicit input
         // identities must refer to earlier producers or live parameters.
@@ -135,6 +176,9 @@ Validation Scene::prepare(const Tape& input) noexcept {
         const Count i=end-1U;
         Work& job=work_[i];
         const Count tail=job.rank+job.charge;
+        if constexpr (scope) {
+            if (tail>max_tail) return Failure::duration;
+        }
         for (Mask m=job.parents;m!=0U;m&=m-1U) {
             Work& previous=work_[first(m)];
             previous.rank=std::max(previous.rank,tail);
@@ -155,19 +199,23 @@ Result Scene::schedule(const Architecture arch,const Policy policy,const Entry& 
         entry.carried.vector>limits.vector_values) return Failure::storage;
     switch (policy) {
     case Policy::longest:
-        if (vector_values_==0U) return issue<Policy::longest,false>(limits,entry);
-        return issue<Policy::longest,true>(limits,entry);
+        return select<Policy::longest>(limits,entry);
     case Policy::conserve:
-        if (vector_values_==0U) return issue<Policy::conserve,false>(limits,entry);
-        return issue<Policy::conserve,true>(limits,entry);
+        return select<Policy::conserve>(limits,entry);
     case Policy::slack:
-        if (vector_values_==0U) return issue<Policy::slack,false>(limits,entry);
-        return issue<Policy::slack,true>(limits,entry);
+        return select<Policy::slack>(limits,entry);
     default: return Failure::unsupported;
     }
 }
 
-template<Policy rule,bool vectors>
+template<Policy rule>
+Result Scene::select(const Budget limits,const Entry& entry) const noexcept {
+    if (drains_!=0U) return issue<rule,true,true>(limits,entry);
+    if (vector_values_==0U) return issue<rule,false,false>(limits,entry);
+    return issue<rule,true,false>(limits,entry);
+}
+
+template<Policy rule,bool vectors,bool drains>
 Result Scene::issue(const Budget limits,const Entry& entry) const noexcept {
     Storage space=storage_;
     space.integers+=entry.carried.integer;
@@ -220,6 +268,7 @@ Result Scene::issue(const Budget limits,const Entry& entry) const noexcept {
         Mask busy=mask_if(issued==limits.issue);
         busy|=loads_stores_ & mask_if(memory==limits.memory);
         busy|=heavy_ & mask_if(heavy!=0U);
+        if constexpr (drains) busy&=~drains_;
         Key best=std::numeric_limits<Key>::max();
         Key compact_key=std::numeric_limits<Key>::max();
         const Mask extra_i=opens_i & mask_if(space.integers==result.peak.integer);
@@ -228,7 +277,12 @@ Result Scene::issue(const Budget limits,const Entry& entry) const noexcept {
         for (Mask m=permitted;m!=0U;m&=m-1U) {
             const Count i=first(m);
             const Count slot=now+((busy>>i)&1U);
-            const Count t=std::max(slot,ready[i]);
+            Count t=std::max(slot,ready[i]);
+            if constexpr (drains) {
+                const Count must_drain=mask_if(((drains_>>i)&1U)!=0U);
+                const Count outstanding=static_cast<Count>(result.finish)&must_drain;
+                t=std::max(t,outstanding);
+            }
             const Key key=(Key{t}<<32U)|work_[i].rank;
             best=std::min(best,key);
             if constexpr (rule==Policy::slack) {
@@ -268,6 +322,14 @@ Result Scene::issue(const Budget limits,const Entry& entry) const noexcept {
         memory=(memory&same)+((loads_stores_>>id)&1U);
         heavy=(heavy&same)+((heavy_>>id)&1U);
         now=t;
+        if constexpr (drains) {
+            if ((drains_&bit)!=0U) {
+                now=done;
+                issued=0U;
+                memory=0U;
+                heavy=0U;
+            }
+        }
         result.sites[step]=Site{id};
         result.finish=std::max(result.finish,Tick{done});
         pending^=bit;

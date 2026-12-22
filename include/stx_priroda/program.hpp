@@ -55,6 +55,9 @@ public:
     const Encoder& body(Function) const && = delete;
     [[nodiscard]] const Tape& trace(Function target) const &;
     const Tape& trace(Function) const && = delete;
+    [[nodiscard]] std::span<const Binding> bindings(Function target) const &;
+    std::span<const Binding> bindings(Function) const && = delete;
+    [[nodiscard]] Contract contract(Function target) const;
     [[nodiscard]] Architecture architecture() const noexcept { return architecture_; }
     [[nodiscard]] Count size() const noexcept;
     [[nodiscard]] Count shapes() const noexcept { return shapes_; }

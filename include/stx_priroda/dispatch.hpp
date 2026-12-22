@@ -27,6 +27,14 @@ struct Entry {
     Pressure carried{};
 };
 
+// Additional precedence edges consume no value storage. Each bit names
+// an earlier site. Demand is the delay beyond an operation's result,
+// used only for priority. A scope can include draining calls and groups.
+struct Interface {
+    std::array<std::uint32_t,capacity> predecessors{};
+    std::array<Count,capacity> demand{};
+};
+
 struct Order {
     std::array<Site,capacity> sites{};
     Count length{};
@@ -43,6 +51,7 @@ using Validation = std::variant<std::monostate,Failure>;
 class Scene final {
 public:
     [[nodiscard]] Validation prepare(const Tape& input) noexcept;
+    [[nodiscard]] Validation prepare_scope(const Tape& input,const Interface& boundary) noexcept;
     [[nodiscard]] Result schedule(Architecture architecture, Policy policy,
                                   const Entry& entry = {}) const noexcept;
 private:
@@ -69,13 +78,18 @@ private:
     Values vector_values_{};
     Mask loads_stores_{};
     Mask heavy_{};
+    Mask drains_{};
     Mask initial_{};
     Storage storage_{};
     Count parameters_{};
     Count length_{};
     Count horizon_{};
-    template<Policy rule,bool vectors>
+    template<bool scope>
+    [[nodiscard]] Validation index(const Tape& input,const Interface* boundary) noexcept;
+    template<Policy rule,bool vectors,bool drains>
     [[nodiscard]] Result issue(Budget limits, const Entry& entry) const noexcept;
+    template<Policy rule>
+    [[nodiscard]] Result select(Budget limits,const Entry& entry) const noexcept;
 };
 
 [[nodiscard]] const char* reason(Failure failure) noexcept;

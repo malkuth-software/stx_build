@@ -291,6 +291,17 @@ Function Program::representative(const Function target) const {
     return bodies_.at(target.index).representative;
 }
 
+std::span<const Binding> Program::bindings(const Function target) const & {
+    const Body& node=bodies_.at(target.index);
+    const std::span<const Binding> links(node.references);
+    return links;
+}
+
+Contract Program::contract(const Function target) const {
+    const Contract value=bodies_.at(target.index).contract;
+    return value;
+}
+
 Count Program::size() const noexcept {
     const Count count = static_cast<Count>(bodies_.size());
     return count;

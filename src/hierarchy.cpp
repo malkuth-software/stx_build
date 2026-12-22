@@ -1,0 +1,232 @@
+#include "regions.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+
+namespace stx_priroda::hierarchy {
+namespace detail {
+namespace {
+[[nodiscard]] Count& column(Pressure& state,const Bank type) {
+    switch (type) {
+    case Bank::integer: return state.integer;
+    case Bank::vector: return state.vector;
+    case Bank::unknown: return state.unresolved;
+    default: throw std::logic_error("missing storage class");
+    }
+}
+}
+
+void increment(Pressure& state,const Bank type) {
+    if (type==Bank::none) return;
+    Count& count=column(state,type);
+    if (count==std::numeric_limits<Count>::max()) throw std::overflow_error("live count");
+    ++count;
+}
+
+void decrement(Pressure& state,const Bank type) {
+    if (type==Bank::none) return;
+    Count& count=column(state,type);
+    if (!count) throw std::logic_error("storage underflow");
+    --count;
+}
+
+Pressure add(const Pressure a,const Pressure b) {
+    constexpr Count max=std::numeric_limits<Count>::max();
+    if (a.integer>max-b.integer || a.vector>max-b.vector || a.unresolved>max-b.unresolved)
+        throw std::overflow_error("nested live count");
+    return Pressure{a.integer+b.integer,a.vector+b.vector,a.unresolved+b.unresolved};
+}
+
+Pressure peak(const Pressure a,const Pressure b) noexcept {
+    return Pressure{std::max(a.integer,b.integer),std::max(a.vector,b.vector),
+                    std::max(a.unresolved,b.unresolved)};
+}
+}
+
+namespace {
+using detail::Layout;
+using detail::Phase;
+
+[[nodiscard]] Price measure(const Tape& tape,const Encoder& model,const std::span<const Binding> calls,
+                            const std::vector<Record>& children,const bool prior) {
+    const Summary summary=model.summary();
+    Price result{summary.finish,summary.peak};
+    if (calls.empty()) return result;
+    const Count args=static_cast<Count>(tape.parameters.size());
+    std::vector<unsigned char> used(tape.code.size(),0U);
+    for (const Value v : tape.operands) {
+        if (v.id!=constant.id && v.id>=args) used[v.id-args]=1U;
+    }
+    for (const Value v : tape.exports) {
+        if (v.id>=args) used[v.id-args]=1U;
+    }
+    for (const Binding binding : calls) {
+        const Count i=binding.call.index;
+        Pressure carried=model.live(Gap{i+1U});
+        // The returned value does not yet exist inside the child. Arguments
+        // with future uses retain a parent slot for the entire invocation.
+        if (used[i]) detail::decrement(carried,tape.code[i].bank);
+        const Record& callee=children.at(binding.callee.index);
+        const Price& p=prior?callee.original:callee.selected;
+        result.peak=detail::peak(result.peak,detail::add(carried,p.peak));
+    }
+    return result;
+}
+
+[[nodiscard]] bool accept(const Price before,const Price after,const Budget model) noexcept {
+    if (after.peak.unresolved || after.peak.integer>model.integer_values || after.peak.vector>model.vector_values)
+        return false;
+    if (after.elapsed>before.elapsed || after.peak.integer>before.peak.integer ||
+        after.peak.vector>before.peak.vector) return false;
+    const bool better=after.elapsed<before.elapsed || after.peak.integer<before.peak.integer ||
+                      after.peak.vector<before.peak.vector;
+    return better;
+}
+
+struct Plan {
+    const Program& source;
+    Solution& result;
+    Architecture arch;
+    Budget limits;
+};
+
+// Reuse the source model until a phase actually changes its prices or
+// order. Then retain the successful expanded replay for the next level.
+struct Pricing {
+    const Encoder& original;
+    std::optional<Encoder> revised{};
+};
+
+void attempt(const Plan& plan,const Phase phase,Layout& current,Pricing& models,
+             Price& price,Level& counters) {
+    Layout alternative{};
+    const Encoder& initial=models.revised?*models.revised:models.original;
+    detail::propose(current,initial,plan.arch,phase,counters,alternative);
+    if (!counters.reordered) return;
+    Encoder expanded(alternative.tape,plan.arch);
+    const Price candidate=measure(alternative.tape,expanded,alternative.links,plan.result.records,false);
+    if (!accept(price,candidate,plan.limits)) return;
+    models.revised=std::move(expanded);
+    current=std::move(alternative);
+    price=candidate;
+    counters.committed=counters.reordered;
+}
+
+[[nodiscard]] Tick waits(const Summary& cost) noexcept {
+    const Tick delay=cost.exposed_wait+cost.terminal_wait;
+    return delay;
+}
+
+void visit(const Plan& plan,const Function id,const std::span<const Hint> hints) {
+    const Tape& original=plan.source.trace(id);
+    const std::span<const Binding> links=plan.source.bindings(id);
+    const Encoder& initial=plan.source.body(id);
+    Record record{};
+    record.original=measure(original,initial,links,plan.result.records,true);
+    record.minimum=detail::bound(plan.source,id,plan.result.records);
+    record.opaque=plan.source.cost(id).expanded.unknown_calls;
+    record.waits_before=waits(initial.summary());
+    record.depth=1U;
+    Layout layout{};
+    layout.tape=original;
+    layout.links.assign(links.begin(),links.end());
+    if (!hints.empty()) {
+        layout.estimates.resize(original.code.size(),0U);
+        for (const Hint& h : hints) {
+            const Count k=h.call.index;
+            if (k>=original.code.size() || original.code[k].kind!=Kind::external_call ||
+                !h.delay || h.delay>dispatch::maximum_delay || layout.estimates[k])
+                throw std::invalid_argument("invalid external call estimate");
+            layout.estimates[k]=h.delay;
+            ++record.guided;
+        }
+    }
+    for (const Binding link : links) {
+        const Record& child=plan.result.records.at(link.callee.index);
+        Operation& op=layout.tape.code[link.call.index];
+        if (op.charge<child.original.elapsed || child.selected.elapsed>child.original.elapsed)
+            throw std::logic_error("bad child price");
+        op.charge-=child.original.elapsed-child.selected.elapsed;
+        record.child_before+=child.original.elapsed;
+        record.child_after+=child.selected.elapsed;
+        record.depth=std::max(record.depth,child.depth+1U);
+        record.waits_before+=child.waits_before;
+        record.waits_after+=child.waits_after;
+    }
+    Price price=record.original;
+    Pricing models{initial};
+    if (!links.empty()) {
+        if (record.child_before!=record.child_after) models.revised.emplace(layout.tape,plan.arch);
+        const Encoder& inherited=models.revised?*models.revised:initial;
+        price=measure(layout.tape,inherited,layout.links,plan.result.records,false);
+        if (price.elapsed!=record.original.elapsed-record.child_before+record.child_after)
+            throw std::logic_error("non-additive drain");
+    }
+    record.inherited=price;
+    const Count n=static_cast<Count>(original.code.size());
+    Count movable=0;
+    Count calls=0;
+    for (const Operation& op : original.code) {
+        movable+=static_cast<Count>(detail::movable(op.kind));
+        calls+=static_cast<Count>(detail::call(op.kind));
+    }
+    if (movable>1U) {
+        layout.positions.resize(n);
+        for (Count i=0;i<n;++i) layout.positions[i]=Site{i};
+        attempt(plan,Phase::leaf,layout,models,price,record.leaves);
+        record.micro=price;
+        attempt(plan,Phase::group,layout,models,price,record.groups);
+        record.regions=price;
+        if (calls) attempt(plan,Phase::invocation,layout,models,price,record.calls);
+        if (record.leaves.committed || record.groups.committed || record.calls.committed) {
+            for (Count i=0;i<n;++i) {
+                if (layout.positions[i].index!=i && detail::call(layout.tape.code[i].kind))
+                    ++record.call_moves;
+            }
+            record.order=std::move(layout.positions);
+        }
+    } else {
+        record.micro=price;
+        record.regions=price;
+    }
+    record.selected=price;
+    if (price.elapsed<record.minimum.elapsed || price.peak.integer<record.minimum.peak.integer ||
+        price.peak.vector<record.minimum.peak.vector || price.peak.unresolved<record.minimum.peak.unresolved)
+        throw std::logic_error("violated a compositional lower bound");
+
+    // Program::add expects unexpanded call overhead and applies each bound
+    // price once. This also revalidates every remapped ABI at the boundary.
+    for (const Binding b : layout.links) {
+        const Tick child=plan.result.records[b.callee.index].selected.elapsed;
+        layout.tape.code[b.call.index].charge-=child;
+    }
+    const Contract contract=plan.source.contract(id);
+    const Function actual=plan.result.program.add(contract,std::move(layout.tape),layout.links);
+    const FunctionCost saved=plan.result.program.cost(actual);
+    if (actual.index!=id.index || saved.local.finish!=price.elapsed ||
+        saved.expanded.unknown_calls!=record.opaque || saved.invocations!=plan.source.cost(id).invocations)
+        throw std::logic_error("changed function contract");
+    record.waits_after+=waits(saved.local);
+    plan.result.records.push_back(std::move(record));
+}
+}
+
+Solution solve(const Program& source,const std::span<const Hint> hints) {
+    const Architecture arch=source.architecture();
+    Solution answer(arch);
+    const Plan plan{source,answer,arch,budget(arch)};
+    const Count n=source.size();
+    answer.records.reserve(n);
+    std::size_t cursor=0;
+    for (Count id=0;id<n;++id) {
+        const std::size_t first=cursor;
+        while (cursor<hints.size() && hints[cursor].function.index==id) ++cursor;
+        visit(plan,Function{id},hints.subspan(first,cursor-first));
+    }
+    if (cursor!=hints.size()) throw std::invalid_argument("unsorted or unbound estimates");
+    return answer;
+}
+} // namespace stx_priroda::hierarchy
