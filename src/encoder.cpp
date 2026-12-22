@@ -283,6 +283,8 @@ Value Tape::append(const Kind kind, const Bank result, const Tick duration, cons
         operands.size() > maximum_operands || inputs.size() > maximum_operands - operands.size()) {
         throw std::length_error("tape capacity");
     }
+    if (kind > Kind::external_call || result > Bank::unknown)
+        throw std::invalid_argument("unknown operation or bank");
     if (duration > maximum_charge) throw std::invalid_argument("charge exceeds limit");
     const Count id = static_cast<Count>(parameters.size()+code.size());
     for (const Value value : inputs) {
@@ -316,8 +318,12 @@ Encoder::Encoder(const Tape& tape, const Architecture architecture) {
         throw std::length_error("trace exceeds limits");
     }
     aggregate_.sites = static_cast<Count>(size);
+    for (const Bank bank : tape.parameters) {
+        if (bank > Bank::unknown) throw std::invalid_argument("unknown parameter bank");
+    }
     Count offset = 0;
     for (const Operation& op : tape.code) {
+        if (op.bank > Bank::unknown) throw std::invalid_argument("unknown operation bank");
         if (op.inputs_end < offset || op.inputs_end > tape.operands.size() || op.charge > maximum_charge)
             throw std::invalid_argument("invalid operation");
         if (op.kind != Kind::marker && op.kind != Kind::cut && op.charge == 0)

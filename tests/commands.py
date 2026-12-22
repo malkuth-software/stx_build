@@ -65,5 +65,6 @@ def main(out):
 
 
 if __name__=='__main__':
+    if not __debug__: raise RuntimeError("test assertions disabled")
     with tempfile.TemporaryDirectory() as directory:
         main(Path(directory))

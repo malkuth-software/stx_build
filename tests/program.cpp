@@ -107,6 +107,24 @@ void limits() {
         rejected=true;
     }
     require(rejected,"malformed operand");
+    Tape invalid{};
+    rejected=false;
+    try {
+        const Value unusable=invalid.append(Kind::call,static_cast<Bank>(240U),1U,{});
+        static_cast<void>(unusable);
+    } catch (const std::invalid_argument&) {
+        rejected=true;
+    }
+    require(rejected && invalid.code.empty(),"bank rejected before mutation");
+    invalid.code.push_back(Operation{Kind::compute,static_cast<Bank>(5U),0U,1U});
+    rejected=false;
+    try {
+        const Encoder invalid_index(invalid,Architecture::arm64);
+        static_cast<void>(invalid_index);
+    } catch (const std::invalid_argument&) {
+        rejected=true;
+    }
+    require(rejected,"unknown bank in unreferenced result");
 }
 }
 
