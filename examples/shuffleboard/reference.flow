@@ -1,0 +1,22 @@
+stx.flow.1
+body shuffleboard 19001 ordered i iiiii
+load i 8 1
+load i 8 4
+load i 8 3
+load i 8 2
+load i 8 0
+compute i 1 5 6
+compute i 1 7 6
+mul i 3 6 10
+load i 8 9
+mul i 3 12 11
+mul i 3 12 10
+compute i 1 8 10
+compute i 1 8 14
+mul i 3 16 17
+compute i 1 17 15
+compute i 1 15
+div i 12 18 20
+mul i 3 13 21
+compute i 1 22 19
+end 23
