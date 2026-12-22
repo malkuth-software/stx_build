@@ -1,6 +1,8 @@
 # stx_priroda
 
-Turn a fixed instruction stream into a reusable cost model. Ask what changes if a call moves, a load arrives earlier, an ordering dependency is added, or a helper is replaced. Priroda returns a price and leaves the order and source alone.
+Turn a fixed instruction stream into a reusable cost model. Ask what changes if a call moves, a load arrives earlier, an ordering dependency is added, or a helper is replaced. The encoder returns a price and leaves the order and source alone.
+
+The optional [dispatch component](docs/dispatch.md) proposes an issue order for a branchless scene of up to 29 operations. It uses a reverse pass over dependencies and one forward dispatch under either of the two fixed machine budgets. [The paired study](docs/dispatch-results.md) covers a million graphs with certified optima and another million with unrestricted costs. It includes misses, independent replay and timings on two physical hosts.
 
 [How it works](DESIGN.md) · [Input and queries](docs/format.md) · [Clang study](docs/clang.md) · [C++ API](include/stx_priroda/program.hpp) · [Companion inspector](https://github.com/malkuth-software/stx_analysis)
 
@@ -13,6 +15,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 2
 ctest --test-dir build --output-on-failure
 cmake --install build --prefix "$PWD/out"
+out/bin/stx-dispatch arm64 examples/shuffleboard/shuffled.flow
+out/bin/stx-dispatch x86_64 examples/shuffleboard/shuffled.flow
 out/bin/stx-priroda encode arm64 examples/anchors.flow out/calls.dna
 out/bin/stx-priroda inspect out/calls.dna
 out/bin/stx-priroda ticker out/calls.dna 2

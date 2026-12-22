@@ -1,0 +1,31 @@
+stx.flow.1
+body case18 19 ordered i iiiii
+div i 12 4
+load i 8 0
+compute i 1 2
+mul i 3 1
+load i 8 7
+load i 8 3
+compute i 1 9 8
+mul i 3 5 6
+mul i 3 11
+compute i 1 11 10
+mul i 3 14
+compute i 1 8
+compute i 1 10 5
+compute i 1 12 16
+mul i 3 15
+compute i 1 18 11
+compute i 1 16 11
+compute i 1 17 21
+load i 8 21 13
+div i 12 16 20
+mul i 3 20 22
+div i 12 24 19
+div i 12 24
+mul i 3 27 26
+mul i 3 25 19
+div i 12 29 23
+div i 12 28 22
+mul i 3 31 30
+end 32

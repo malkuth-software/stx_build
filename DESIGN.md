@@ -1,6 +1,6 @@
 # The cost carried between calls
 
-Priroda is a cost encoder for an existing order. The user moves an anchor. Priroda answers what the move costs. It never chooses an order, rewrites source or runs during an ordinary compilation.
+The Priroda cost encoder prices an existing order. The user moves an anchor. The encoder answers what the move costs. An optional, separately linked [dispatch component](docs/dispatch.md) can propose a permutation inside one branchless scene. It keeps the source and input tape intact. Neither runs during ordinary compilation.
 
 ## What gets encoded
 

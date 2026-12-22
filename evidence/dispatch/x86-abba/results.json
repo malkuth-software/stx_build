@@ -1,0 +1,82 @@
+{
+  "development_graphs": 60000,
+  "seed": 11799,
+  "identical_non_timing_fields": true,
+  "units": "ns per graph at median 200-graph batch",
+  "rounds": [
+    {
+      "kernel": "general",
+      "measurements": {
+        "arm64": {
+          "full": 995.32,
+          "warm": 530.2
+        },
+        "x86_64": {
+          "full": 987.69,
+          "warm": 526.04
+        }
+      }
+    },
+    {
+      "kernel": "specialized",
+      "measurements": {
+        "arm64": {
+          "full": 1068.42,
+          "warm": 550.8
+        },
+        "x86_64": {
+          "full": 1056.27,
+          "warm": 547.15
+        }
+      }
+    },
+    {
+      "kernel": "specialized",
+      "measurements": {
+        "arm64": {
+          "full": 1160.96,
+          "warm": 610.22
+        },
+        "x86_64": {
+          "full": 1154.97,
+          "warm": 605.62
+        }
+      }
+    },
+    {
+      "kernel": "general",
+      "measurements": {
+        "arm64": {
+          "full": 1225.09,
+          "warm": 650.12
+        },
+        "x86_64": {
+          "full": 1215.24,
+          "warm": 640.34
+        }
+      }
+    }
+  ],
+  "median_of_medians": {
+    "general": {
+      "arm64": {
+        "full": 1110.205,
+        "warm": 590.1600000000001
+      },
+      "x86_64": {
+        "full": 1101.4650000000001,
+        "warm": 583.19
+      }
+    },
+    "specialized": {
+      "arm64": {
+        "full": 1114.69,
+        "warm": 580.51
+      },
+      "x86_64": {
+        "full": 1105.62,
+        "warm": 576.385
+      }
+    }
+  }
+}
