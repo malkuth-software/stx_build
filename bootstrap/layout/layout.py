@@ -9,6 +9,7 @@ edges STOCK INSTR OUT F.. call counts per (caller, callee) of stock functions, s
 order STOCK EDGES NAME    write NAME.order (ld64 -order_file) and NAME.ids for one rule
 starts STOCK MAP OUT      start of each stock function in a linked binary's map, in stock id order
 honoured STOCK IDS MAP    how much of the requested order the linker kept
+coverage STOCK EDGES ORDER MAP  order-file lines present in a linked binary, and their share of entries
 summary NAME...           far touches per order over eval/NAME.parts, against the first NAME
 
 Rules (deterministic: ties go to the stock address):
@@ -248,6 +249,25 @@ def honoured(a):
     print(json.dumps(dict(requested=len(ids),found=len(found),consecutive_in_order=inorder,
                           within_front=front,front_bytes=span)))
 
+def coverage(a):
+    """coverage STOCK EDGES ORDER MAP: how many order-file lines name a function of MAP's binary,
+    and the share of recorded entries (stock's call counts) they carry."""
+    st=load(a[0])['functions']; e=load(a[1]); lines=open(a[2]).read().split('\n')
+    objects,syms,text=read_map(a[3])
+    have={(n,objects.get(o,'').split('/')[-1]) for _,_,o,n in syms}; names={n for _,_,_,n in syms}
+    def present(line):
+        if ':' in line and '(' in line.split(':',1)[0]+')':
+            obj,n=line.split(':',1)
+            return (n,obj) in have
+        return line in names
+    want=[l for l in lines if l]; found=sum(present(l) for l in want)
+    byid={r['id']:r for r in st}; ent=dict((f,n) for f,n in e['entries']); tot=sum(ent.values())
+    got=0
+    for f,n in ent.items():
+        r=byid[f]; line=(ordername(r['obj'])+':' if r['local'] else '')+r['name']
+        got+=n if present(line) else 0
+    print(json.dumps(dict(lines=len(want),found=found,entries_share=round(got/tot,6))))
+
 COLUMNS=[('64','768','A72 L1I 48K'),('64','a72_l1i_3way','A72 L1I 3-way'),('64','16384','A72 L2 1M'),
          ('128','1024','M4 E L1I 128K'),('128','1536','M4 P L1I 192K'),('4096','48','4K pages, 48'),('16384','32','16K pages, 32')]
 
@@ -277,4 +297,4 @@ def summary(a):
 
 if __name__=='__main__':
     cmd=sys.argv[1]; args=sys.argv[2:]
-    dict(table=table,match=match,edges=edges,order=order,starts=starts,honoured=honoured,summary=summary)[cmd](args)
+    dict(table=table,match=match,edges=edges,order=order,starts=starts,honoured=honoured,summary=summary,coverage=coverage)[cmd](args)
