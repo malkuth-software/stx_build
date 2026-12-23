@@ -6,6 +6,7 @@ class MachineFunction;
 class MachineInstr;
 class ScheduleDAGMILive;
 class SUnit;
+class raw_ostream;
 }
 
 namespace stx_llvm {
@@ -35,4 +36,7 @@ void release(llvm::MachineFunction& function);
 // Only an instruction LLVM has released, with no hazard left, is taken.
 [[nodiscard]] llvm::SUnit* pick(llvm::ScheduleDAGMILive& dag,llvm::SchedBoundary& top);
 void generic(const llvm::ScheduleDAGMILive& dag);
+// Study output: winning plans refused because they cost the allocator more
+// moves than LLVM's order would, and the moves counted. Resets the counts.
+void moves_line(llvm::raw_ostream& out);
 } // namespace stx_llvm

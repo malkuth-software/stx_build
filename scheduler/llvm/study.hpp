@@ -28,6 +28,9 @@ struct Study {
     // off: rule 1's "unchanged" is what LLVM would have done. The name
     // "llvm-unless-won" is still accepted and asks for that default.
     bool keep_incoming{};
+    // "moves-free": a winning plan is not refused for the moves it costs
+    // the register allocator, as before 2026-12-23.
+    bool moves_free{};
 };
 [[nodiscard]] const Study& study();
 

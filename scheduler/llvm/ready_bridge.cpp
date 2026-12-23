@@ -665,6 +665,208 @@ void describe_weak(const Dag& dag,const std::span<const Position> table) {
     llvm::errs()<<text;
 }
 
+// What an order costs the register allocator in moves (rule 13). A weak
+// edge of LLVM's copy constraint that the order breaks leaves the copy's
+// two sides overlapping with different values: one move. A copy between a
+// virtual and a physical register costs one move where the virtual value
+// is live while the physical register holds something else, or holds the
+// copy while the virtual value is still read: the two cannot share the
+// register. The physical register's live ranges are read from the
+// region's own operands, calls clobbering what they do not preserve, and
+// the instruction that ends the region.
+struct Physical {
+    Count site{};
+    llvm::Register value{};
+    llvm::MCRegister reg{};
+    bool from{};
+};
+
+// Positions along an order: -1 is before the region, n its end.
+struct Span {
+    std::int64_t first{};
+    std::int64_t last{};
+};
+
+[[nodiscard]] Count broken_weak(const Dag& dag,const std::vector<Count>& at) {
+    Count broken=0U;
+    for (const SUnit& su : dag.SUnits) {
+        for (const SDep& e : su.Preds) {
+            if (!e.isWeak() || e.isCluster() || !member(dag,e.getSUnit())) continue;
+            broken+=static_cast<Count>(at[(*e.getSUnit()).NodeNum]>at[su.NodeNum]);
+        }
+    }
+    return broken;
+}
+
+void physical_copies(const Dag& dag,std::vector<Physical>& out) {
+    out.clear();
+    for (const SUnit& su : dag.SUnits) {
+        const MachineInstr& mi=*su.getInstr();
+        if (!mi.isCopy()) continue;
+        const llvm::Register into=mi.getOperand(0U).getReg();
+        const llvm::Register from=mi.getOperand(1U).getReg();
+        Physical copy{};
+        copy.site=su.NodeNum;
+        if (into.isPhysical() && from.isVirtual()) {
+            copy.reg=into.asMCReg();
+            copy.value=from;
+        } else if (from.isPhysical() && into.isVirtual()) {
+            copy.reg=from.asMCReg();
+            copy.value=into;
+            copy.from=true;
+        } else {
+            continue;
+        }
+        if (dag.MRI.isReserved(copy.reg)) continue;
+        out.push_back(copy);
+    }
+}
+
+[[nodiscard]] bool reads_physical(const Dag& dag,const MachineInstr& mi,const llvm::MCRegister reg) {
+    for (const llvm::MachineOperand& op : mi.operands()) {
+        if (op.isReg() && op.readsReg() && op.getReg().isPhysical() && (*dag.TRI).regsOverlap(op.getReg(),reg))
+            return true;
+    }
+    return false;
+}
+
+[[nodiscard]] bool writes_physical(const Dag& dag,const MachineInstr& mi,const llvm::MCRegister reg) {
+    for (const llvm::MachineOperand& op : mi.operands()) {
+        if (op.isRegMask() && op.clobbersPhysReg(reg)) return true;
+        if (op.isReg() && op.isDef() && op.getReg().isPhysical() && (*dag.TRI).regsOverlap(op.getReg(),reg))
+            return true;
+    }
+    return false;
+}
+
+// Where the physical register is live along the order: from a write, or
+// from before the region, to its last read before the next write. A write
+// nothing reads, such as a call's clobber, is live at that place alone.
+void physical_spans(const Dag& dag,const std::vector<Count>& order,const llvm::MCRegister reg,std::vector<Span>& out) {
+    out.clear();
+    const std::int64_t n=static_cast<std::int64_t>(order.size());
+    std::int64_t start=-1;
+    std::int64_t read=-2;
+    for (std::int64_t k=0;k<n;++k) {
+        const MachineInstr& mi=*dag.SUnits[order[static_cast<std::size_t>(k)]].getInstr();
+        if (reads_physical(dag,mi,reg)) read=k;
+        if (!writes_physical(dag,mi,reg)) continue;
+        if (read!=-2) out.push_back(Span{start,read});
+        start=k;
+        read=k;
+    }
+    const llvm::MachineBasicBlock& block=*(*dag.SUnits.front().getInstr()).getParent();
+    if (dag.end()!=block.end() && reads_physical(dag,*dag.end(),reg)) read=n;
+    if (read!=-2) out.push_back(Span{start,read});
+}
+
+// From the value's first definition in the region, or from before it, to
+// its last read, or to the end if it leaves the region.
+[[nodiscard]] Span value_span(const Dag& dag,const std::vector<Count>& at,const llvm::Register value) {
+    const std::int64_t n=static_cast<std::int64_t>(at.size());
+    std::int64_t def=n;
+    std::int64_t first_read=n;
+    std::int64_t last_read=-1;
+    for (const SUnit& su : dag.SUnits) {
+        const std::int64_t k=static_cast<std::int64_t>(at[su.NodeNum]);
+        for (const llvm::MachineOperand& op : (*su.getInstr()).operands()) {
+            if (!op.isReg() || op.getReg()!=value) continue;
+            if (op.isDef()) def=std::min(def,k);
+            if (op.readsReg()) {
+                first_read=std::min(first_read,k);
+                last_read=std::max(last_read,k);
+            }
+        }
+    }
+    Span span{def,last_read};
+    if (first_read<=def) span.first=-1;
+    const llvm::LiveIntervals* intervals=dag.getLIS();
+    if (intervals && (*intervals).hasInterval(value)) {
+        const MachineInstr& last=*dag.SUnits.back().getInstr();
+        const llvm::SlotIndex exit=(*intervals).getInstructionIndex(last).getDeadSlot();
+        if ((*intervals).getInterval(value).liveAt(exit)) span.last=n;
+    } else {
+        span.last=n;
+    }
+    if (span.last<span.first) span.last=span.first;
+    return span;
+}
+
+[[nodiscard]] Count overlaps(const Dag& dag,const std::vector<Physical>& copies,const std::vector<Count>& order,
+                             const std::vector<Count>& at,std::vector<Span>& spans) {
+    Count moves=0U;
+    for (const Physical& copy : copies) {
+        const Span value=value_span(dag,at,copy.value);
+        physical_spans(dag,order,copy.reg,spans);
+        bool apart=true;
+        for (const Span& held : spans) {
+            if (held.first<value.last && value.first<held.last) apart=false;
+        }
+        moves+=static_cast<Count>(!apart);
+    }
+    return moves;
+}
+
+// The incoming order with LLVM's bias for physical copies: each copy from
+// a physical register as early as its edges allow, each copy into one as
+// late. What LLVM's own order would leave the allocator, as far as these
+// copies go. LLVM keeps its weak edges, so none is broken there.
+void biased(const Dag& dag,const std::vector<Physical>& copies,std::vector<Count>& order) {
+    const Count n=static_cast<Count>(dag.SUnits.size());
+    order.resize(n);
+    for (Count k=0U;k<n;++k) order[k]=k;
+    for (const Physical& copy : copies) {
+        const std::vector<Count>::iterator here=std::find(order.begin(),order.end(),copy.site);
+        order.erase(here);
+        const SUnit& su=dag.SUnits[copy.site];
+        std::size_t place=copy.from?0U:order.size();
+        if (copy.from) {
+            for (std::size_t k=0U;k<order.size();++k) {
+                for (const SDep& e : su.Preds) {
+                    if (!e.isWeak() && member(dag,e.getSUnit()) && (*e.getSUnit()).NodeNum==order[k]) place=k+1U;
+                }
+            }
+        } else {
+            for (std::size_t k=order.size();k!=0U;--k) {
+                for (const SDep& e : su.Succs) {
+                    if (!e.isWeak() && member(dag,e.getSUnit()) && (*e.getSUnit()).NodeNum==order[k-1U]) place=k-1U;
+                }
+            }
+        }
+        order.insert(order.begin()+static_cast<std::ptrdiff_t>(place),copy.site);
+    }
+}
+
+struct Moves {
+    unsigned long long regions{};
+    unsigned long long refused{};
+    unsigned long long planned{};
+    unsigned long long reference{};
+};
+thread_local Moves moves_tally{};
+
+// A winning plan may not cost the allocator more moves than LLVM's order
+// would. Each move is an instruction, and an order that runs more
+// instructions is refused whatever it gains.
+[[nodiscard]] bool costs_moves(const Dag& dag) {
+    std::vector<Physical> copies{};
+    physical_copies(dag,copies);
+    const Count n=static_cast<Count>(dag.SUnits.size());
+    std::vector<Span> spans{};
+    const Count planned=broken_weak(dag,state.rank)+overlaps(dag,copies,state.route,state.rank,spans);
+    std::vector<Count> reference{};
+    biased(dag,copies,reference);
+    std::vector<Count> at(n);
+    for (Count k=0U;k<n;++k) at[reference[k]]=k;
+    const Count expected=overlaps(dag,copies,reference,at,spans);
+    ++moves_tally.regions;
+    moves_tally.planned+=planned;
+    moves_tally.reference+=expected;
+    const bool refused=planned>expected;
+    moves_tally.refused+=static_cast<unsigned long long>(refused);
+    return refused;
+}
+
 // A region without a price, or whose plan does not beat its incoming
 // order, is LLVM's to order (keep-incoming keeps the incoming order). The
 // route is then the incoming order, for the price and the study logs.
@@ -755,6 +957,14 @@ Region::Region(Dag& dag) : owner_(dag) {
     state.registers.enter(dag);
     state.input=describe(dag,arch,target.isAArch64());
     choose_route(n);
+    if (state.decision.verdict==stx_gate::Verdict::improved && !stx_gate::study().moves_free && costs_moves(dag)) {
+        state.decision.verdict=stx_gate::Verdict::rejected;
+        state.decision.proposed=state.decision.before;
+        for (Count k=0U;k<n;++k) {
+            state.route[k]=k;
+            state.rank[k]=k;
+        }
+    }
     state.registers.settle(dag,state.input==Input::priced);
     const bool won=state.decision.verdict==stx_gate::Verdict::improved;
     state.follows=state.guide && (won || !state.keeps_llvm);
@@ -780,6 +990,12 @@ void release(llvm::MachineFunction& function) {
             if (raised(instruction)) instruction.setPCSections(function,nullptr);
         }
     }
+}
+
+void moves_line(llvm::raw_ostream& out) {
+    out<<"STX-MOVES regions "<<moves_tally.regions<<" refused "<<moves_tally.refused<<" planned "
+       <<moves_tally.planned<<" reference "<<moves_tally.reference<<'\n';
+    moves_tally=Moves{};
 }
 
 bool suppliesPressure(const llvm::MachineFunction& function) noexcept {
