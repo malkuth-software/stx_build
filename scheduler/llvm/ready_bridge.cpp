@@ -29,8 +29,6 @@ using llvm::SUnit;
 using llvm::MachineInstr;
 using Dag=llvm::ScheduleDAGMILive;
 
-static_assert(llvm::InvalidClusterId==stx_gate::absent);
-
 enum class Mode { off, observe, live, audit };
 enum class Input { priced, opaque, size, order };
 [[nodiscard]] Mode configuration() noexcept {
@@ -54,6 +52,7 @@ struct Totals {
     Count signals{};
     Count open_signals{};
     Count strays{};
+    Count links{};
 };
 
 // The two permutations live in one reusable array. Only the active
@@ -224,6 +223,26 @@ struct RegisterStream {
     void settle(const Dag& dag,bool priced);
 };
 
+// An access LLVM can describe by one base and an offset.
+struct Access {
+    const llvm::MachineOperand* base{};
+    std::int64_t offset{};
+    std::uint64_t bytes{};
+    Count site{};
+    bool store{};
+    bool frame{};
+    unsigned id{};
+};
+struct ByPlace {
+    [[nodiscard]] bool operator()(const Access& a,const Access& b) const noexcept {
+        if (a.store!=b.store) return b.store;
+        if (a.frame!=b.frame) return b.frame;
+        if (a.id!=b.id) return a.id<b.id;
+        if (a.offset!=b.offset) return a.offset<b.offset;
+        return a.site<b.site;
+    }
+};
+
 // A route that breaks an edge stops the compiler.
 [[noreturn]] void illegal_route(const char* reason) {
     llvm::report_fatal_error(reason);
@@ -248,6 +267,7 @@ struct State {
     // follows the incoming order.
     bool abandoned{};
     RegisterStream registers{};
+    std::vector<Access> accesses{};
     Input input{Input::opaque};
     Totals count{};
 };
@@ -477,9 +497,48 @@ void describe_lines(const Dag& dag) {
     }
 }
 
+// Accesses that the load and store optimizer could pair but LLVM did not
+// cluster, because some other access lies between them in its graph. Its
+// own test decides which pairs qualify. Each site is linked once at most,
+// and LLVM's clusters were linked first.
+void describe_pairs(const Dag& dag,std::vector<Access>& found) {
+    found.clear();
+    llvm::SmallVector<const llvm::MachineOperand*,4> bases{};
+    for (const SUnit& su : dag.SUnits) {
+        const MachineInstr& mi=*su.getInstr();
+        if (mi.mayLoad()==mi.mayStore()) continue;
+        bases.clear();
+        std::int64_t offset=0;
+        bool scalable=false;
+        llvm::LocationSize width=llvm::LocationSize::precise(0);
+        if (!(*dag.TII).getMemOperandsWithOffsetWidth(mi,bases,offset,scalable,width,dag.TRI)) continue;
+        if (bases.size()!=1U || scalable || !width.hasValue() || width.isScalable()) continue;
+        const llvm::MachineOperand& base=*bases.front();
+        if (!base.isReg() && !base.isFI()) continue;
+        const unsigned id=base.isReg()?base.getReg().id():static_cast<unsigned>(base.getIndex());
+        found.push_back(Access{&base,offset,width.getValue().getFixedValue(),su.NodeNum,mi.mayStore(),
+                               base.isFI(),id});
+    }
+    std::sort(found.begin(),found.end(),ByPlace{});
+    for (std::size_t k=1U;k<found.size();++k) {
+        const Access& a=found[k-1U];
+        const Access& b=found[k];
+        if (a.store!=b.store || a.frame!=b.frame || a.id!=b.id) continue;
+        const std::uint64_t bytes=a.bytes+b.bytes;
+        if (bytes>64U) continue;
+        const llvm::MachineOperand* first[1]={a.base};
+        const llvm::MachineOperand* second[1]={b.base};
+        if (!(*dag.TII).shouldClusterMemOps(first,a.offset,false,second,b.offset,false,2U,
+                                            static_cast<unsigned>(bytes))) continue;
+        const Count early=std::min(a.site,b.site);
+        const Count late=std::max(a.site,b.site);
+        state.count.links+=static_cast<Count>(state.planner.link(Site{early},Site{late},true));
+    }
+}
+
 // Every strong edge inside the region binds the plan. LLVM's weak edges
 // are its own preferences and are left out.
-[[nodiscard]] Input describe(const Dag& dag,const Architecture arch) {
+[[nodiscard]] Input describe(const Dag& dag,const Architecture arch,const bool pairs) {
     const Count n=static_cast<Count>(dag.SUnits.size());
     if (dag.MRI.getNumVirtRegs()>maximum_sites) return Input::size;
     Tick operands=0U;
@@ -495,8 +554,13 @@ void describe_lines(const Dag& dag) {
         const Input status=service(dag,*su.getInstr(),cost);
         if (status!=Input::priced) return status;
         state.count.memory+=static_cast<Count>(cost.lane==Lane::memory);
-        state.planner.group(site,su.ParentClusterIdx);
         for (const SDep& e : su.Succs) {
+            // LLVM clusters accesses that its load and store optimizer can
+            // pair. On Arm64 a cluster is one such pair, which then is one
+            // instruction. The order of the edge is the order of the pair.
+            const SUnit* other=e.getSUnit();
+            if (e.isCluster() && other!=&dag.ExitSU && member(dag,other))
+                state.count.links+=static_cast<Count>(state.planner.link(site,Site{(*other).NodeNum},pairs));
             if (e.isNormalMemory() && !e.isMustAlias()) {
                 // Keep the alias edge intact. An exposed write gets the
                 // same one-tick hint as an uncertain single-line read.
@@ -512,6 +576,7 @@ void describe_lines(const Dag& dag) {
     describe_exit(dag);
     describe_call(dag);
     describe_lines(dag);
+    if (pairs) describe_pairs(dag,state.accesses);
     state.registers.prepare(dag,state.planner,static_cast<Count>(operands));
     return Input::priced;
 }
@@ -603,7 +668,7 @@ Region::Region(Dag& dag) : owner_(dag) {
     const Count n=static_cast<Count>(dag.SUnits.size());
     if (state.log && state.positions.size()<n) state.positions.resize(n);
     state.registers.enter(dag);
-    state.input=describe(dag,arch);
+    state.input=describe(dag,arch,target.isAArch64());
     choose_route(n);
     state.registers.settle(dag,state.input==Input::priced);
     state.owner=&owner_;

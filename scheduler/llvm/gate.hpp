@@ -109,6 +109,11 @@ struct Decision {
     // The order kept was found by bringing accesses to one line together.
     bool gathered{};
     Count choices{};
+    // Links given, and of them those apart in the incoming order and in
+    // the order kept.
+    Count links{};
+    Count apart_before{};
+    Count apart_kept{};
 };
 
 // The headroom measurement of one phase. Every window with at least two
@@ -147,6 +152,9 @@ struct Record {
     Dates committed{};
     Tick singles{};
     Dates single{};
+    Tick links{};
+    Tick apart_before{};
+    Tick apart_kept{};
 
     void note(const Decision& decision) noexcept;
     void note_single(Dates cost) noexcept;
@@ -213,7 +221,14 @@ public:
     void want(Site site,Count exit,Count demand);
     // A site with no known upper cost. Its row gives the known part.
     void unbounded(Site site) noexcept;
-    void group(Site site,Count cluster) noexcept { nodes_[site.index].cluster=cluster; }
+    // Second belongs directly after first, as two accesses that LLVM
+    // clusters to become one paired access. Where the edges allow it the
+    // engine keeps them adjacent, in this order. merges says the pair is
+    // then one instruction: the second takes no place on the line and no
+    // work. A site is first of one link at most and second of one at most.
+    // Returns false, and records nothing, for a link that breaks that or
+    // links a site to itself.
+    [[nodiscard]] bool link(Site first,Site second,bool merges);
     // The access touches this line of memory. Lines are numbered by the
     // caller, and only accesses known to share one share a number.
     // Numbers count up from zero.
@@ -250,7 +265,12 @@ private:
         Count head{absent};
         Count dependencies{};
         Count waiting{};
-        Count cluster{absent};
+        // The site this one belongs directly after, and whether the two
+        // are then one instruction.
+        Count follows{absent};
+        bool joins{};
+        // The site that belongs directly after this one.
+        Count next{absent};
         Count line{absent};
         Count home{};
         Count wants{absent};
@@ -295,6 +315,7 @@ private:
     std::vector<stx_priroda::stalls::Row> plan_rows_{};
     std::vector<stx_priroda::stalls::LiveIn> live_in_{};
     std::vector<stx_priroda::stalls::LiveOut> live_out_{};
+    std::vector<stx_priroda::stalls::Link> links_{};
     std::vector<ReadyRow> rows_{};
     std::vector<Node> nodes_{};
     std::vector<Edge> edges_{};
@@ -312,6 +333,8 @@ private:
     Tick evicted_{};
     Tick returns_{};
     Count line_{absent};
+    // The site issued last, which a joining site needs beside it.
+    Count last_{absent};
     std::vector<unsigned char> touched_{};
     Count operands_{};
     Pressure through_{};
@@ -343,6 +366,11 @@ private:
     // Tries to move an access up beside the last one to the same line.
     [[nodiscard]] bool gather(Price& best);
     [[nodiscard]] bool passes(Count site,std::size_t from,std::size_t to) const noexcept;
+    // Linked sites apart in an order.
+    [[nodiscard]] Count apart(std::span<const Count> order);
+    [[nodiscard]] Count apart_incoming() const noexcept;
+    // Whether the trial order's places k and k+1 hold a linked pair.
+    [[nodiscard]] bool bound(std::size_t k) const noexcept;
     void use(Version value);
     // Asks the engine. Leaves the incoming order if it finds nothing. With
     // relief it may offer an order that fits the budget and takes longer.

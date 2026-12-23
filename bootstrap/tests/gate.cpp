@@ -436,9 +436,45 @@ void bad_routes() {
     check(thrown,"the default refusal did not throw");
 }
 
+// A pair that merges costs one place and one piece of work once adjacent,
+// and the planner brings it together where the edges allow.
+void pairs() {
+    for (const Source source : {Source::picker,Source::planner}) {
+        Planner planner(source);
+        planner.begin(machine,3U,6U);
+        for (Count k=0U;k<3U;++k) planner.service(Site{k})=Service{Lane::memory,4U,1U,0U};
+        check(planner.link(Site{0U},Site{2U},true),"link refused");
+        check(!planner.link(Site{0U},Site{1U},true),"second link from one site");
+        check(!planner.link(Site{1U},Site{1U},true),"link to itself");
+        const std::array<Count,3> apart{0U,1U,2U};
+        const std::array<Count,3> together{0U,2U,1U};
+        const Price open=planner.price(apart);
+        const Price joined=planner.price(together);
+        check(joined.work+1U==open.work,"a merged pair is one instruction");
+        check(joined.finish.minimum<=open.finish.minimum,"a merged pair takes longer");
+        const Decision decision=planner.settle();
+        const std::span<const Count> route=planner.route();
+        Count first=0U;
+        Count second=0U;
+        for (Count k=0U;k<route.size();++k) {
+            if (route[k]==0U) first=k;
+            if (route[k]==2U) second=k;
+        }
+        check(decision.verdict==Verdict::improved && second==first+1U,"pair left apart");
+        check(decision.links==1U && decision.apart_before==1U && decision.apart_kept==0U,"link counts");
+    }
+    Planner planner(Source::planner);
+    planner.begin(machine,3U,6U);
+    check(planner.require(Site{0U},Site{1U},true) && planner.require(Site{1U},Site{2U},true),"edges");
+    check(planner.link(Site{0U},Site{2U},true),"link refused");
+    const Decision decision=planner.settle();
+    check(decision.apart_kept==1U,"a pair brought together across an edge");
+}
+
 int main() {
     try {
         bad_routes();
+        pairs();
         sequence();
         ties();
         for (const Architecture budget : {Architecture::arm64,Architecture::arm64_line}) {

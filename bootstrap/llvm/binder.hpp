@@ -105,6 +105,14 @@ private:
         Index job{};
         bool writes{};
     };
+    // The access before, for linking the next one to it.
+    struct Neighbour {
+        const llvm::Value* object{};
+        std::int64_t offset{};
+        std::uint64_t bytes{};
+        Index job{absent};
+        Kind kind{};
+    };
     struct Identity {
         Index group{};
         Version value{};
@@ -118,12 +126,20 @@ private:
     llvm::DenseMap<const llvm::Value*,Identity> definitions_{};
     llvm::DenseMap<const llvm::User*,Index> positions_{};
     llvm::DenseMap<std::pair<const llvm::Value*,std::int64_t>,Index> lines_{};
+    // The load and the store before, each for the next of its kind.
+    Neighbour last_load_{};
+    Neighbour last_store_{};
 
     void edge(stx_gate::Planner& planner,Index from,Index to) const;
     void values(std::span<const Op> window,std::span<const Index> owner,const Setting& setting,
                 stx_gate::Planner& planner);
     // Names the line of an access whose object and offset are known.
     void place(const llvm::Instruction& access,Index job,stx_gate::Planner& planner);
+    // Links an access to the access of its kind before it, other kinds
+    // between them aside, if both read, or both write, the same number of
+    // bytes of one object at consecutive offsets. Later passes may pair
+    // them, so the planner keeps them adjacent where the edges allow.
+    void adjoin(const llvm::Instruction& access,Kind kind,Index job,stx_gate::Planner& planner);
     void wall(stx_gate::Planner& planner,Index job,Cost& kept);
     void memory(std::span<const Op> window,std::span<const Index> owner,llvm::AAResults& aliases,
                 Memory& totals,stx_gate::Planner& planner);

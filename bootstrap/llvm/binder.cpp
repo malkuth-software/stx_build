@@ -242,11 +242,33 @@ void Binder::place(const Instruction& access,const Index job,stx_gate::Planner& 
     planner.line(Site{job},number);
 }
 
+void Binder::adjoin(const Instruction& access,const Kind kind,const Index job,stx_gate::Planner& planner) {
+    const Value* pointer=llvm::getLoadStorePointerOperand(&access);
+    const llvm::MemoryLocation where=llvm::MemoryLocation::get(&access);
+    const llvm::LocationSize width=where.Size;
+    Neighbour& last=kind==Kind::store?last_store_:last_load_;
+    if (!pointer || !width.hasValue() || !width.isPrecise() || width.isScalable()) {
+        last=Neighbour{};
+        return;
+    }
+    std::int64_t offset=0;
+    const Value* object=llvm::GetPointerBaseWithConstantOffset(pointer,offset,access.getDataLayout());
+    const std::uint64_t bytes=width.getValue().getFixedValue();
+    const Neighbour here{object,offset,bytes,job,kind};
+    const bool next=last.job!=absent && last.job!=job && last.object==object &&
+                    last.bytes==bytes && bytes<=16U && offset>last.offset &&
+                    static_cast<std::uint64_t>(offset)-static_cast<std::uint64_t>(last.offset)==bytes;
+    if (next) static_cast<void>(planner.link(Site{last.job},Site{job},false));
+    last=here;
+}
+
 // All queries for the window finish here, before anything in it moves.
 void Binder::memory(const std::span<const Op> window,const std::span<const Index> owner,
                     llvm::AAResults& aliases,Memory& totals,stx_gate::Planner& planner) {
     accesses_.clear();
     lines_.clear();
+    last_load_=Neighbour{};
+    last_store_=Neighbour{};
     llvm::BatchAAResults proofs(aliases);
     Index barrier=absent;
     bool called=false;
@@ -261,6 +283,10 @@ void Binder::memory(const std::span<const Op> window,const std::span<const Index
         }
         const bool call=item.kind==Kind::call;
         if (!call) place(*item.instruction,job,planner);
+        if (call) {
+            last_load_=Neighbour{};
+            last_store_=Neighbour{};
+        } else adjoin(*item.instruction,item.kind,job,planner);
         if (call || accesses_.size()==alias_limit) {
             wall(planner,job,call?totals.kept_call:totals.kept_limit);
             barrier=job;

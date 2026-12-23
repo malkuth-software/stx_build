@@ -55,7 +55,7 @@ Two further costs go up from a finished callee. The static cost counts each call
 
 ## The line
 
-Orders are priced as one sequential line of work. Each instruction takes its own tick, and a wait counts only where nothing useful covers it. How much really runs at once is the processor's business and no part of the price. This is a named budget of the engine, `arm64_line` or `x86_64_line`, in stx_priroda since 6e2af3f; the compiler links 5bfe308, where rule 2 charges evictions on these budgets. Its register counts are those a function can allocate on every chip of the platform, because values that only pass through a window are counted too. The published budgets are unchanged, and `STX_STUDY=two-starts` prices with them.
+Orders are priced as one sequential line of work. Each instruction takes its own tick, and a wait counts only where nothing useful covers it. How much really runs at once is the processor's business and no part of the price. This is a named budget of the engine, `arm64_line` or `x86_64_line`, in stx_priroda since 6e2af3f; the compiler links f6ce4f5, where rule 2 charges evictions on these budgets. Its register counts are those a function can allocate on every chip of the platform, because values that only pass through a window are counted too. The published budgets are unchanged, and `STX_STUDY=two-starts` prices with them.
 
 ## Work and registers
 

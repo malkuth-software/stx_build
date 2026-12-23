@@ -114,7 +114,8 @@ void print(llvm::raw_ostream& out,const stx_gate::Record& data) {
        <<",\"rejected_evictions\":"<<data.rejected_evictions<<",\"gathered\":"<<data.gathered
        <<",\"evictions_before\":"<<data.evictions_before<<",\"evictions_committed\":"<<data.evictions_committed
        <<",\"returns_before\":"<<data.returns_before<<",\"returns_committed\":"<<data.returns_committed<<",\"restored\":"<<data.restored
-       <<",\"singles\":"<<data.singles;
+       <<",\"singles\":"<<data.singles<<",\"links\":"<<data.links<<",\"apart_before\":"<<data.apart_before
+       <<",\"apart_kept\":"<<data.apart_kept;
     print(out,"restored_cost",data.restored_cost);
     print(out,"before",data.before);
     print(out,"proposed",data.proposed);

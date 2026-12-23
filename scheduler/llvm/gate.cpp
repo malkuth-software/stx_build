@@ -185,6 +185,9 @@ void Record::note(const Decision& decision) noexcept {
     accumulate(proposed,next);
     accumulate(committed,won?next:old);
     by_picker+=static_cast<Tick>(won && decision.by_picker);
+    links+=decision.links;
+    apart_before+=decision.apart_before;
+    apart_kept+=decision.apart_kept;
     if (!won || (!moved.lower_rose && !moved.upper_rose)) return;
     ++restored;
     accumulate(restored_cost,Dates{std::max(next.minimum,old.minimum)-old.minimum,
@@ -234,6 +237,7 @@ void Planner::begin(const Architecture target,const Count sites,const Count oper
     operands_=operands;
     through_=Pressure{};
     touched_.clear();
+    links_.clear();
     described_.reset(target,sites,operands);
     holds_=false;
     homes_=1U;
@@ -245,6 +249,40 @@ void Planner::line(const Site site,const Count number) {
     if (number>=nodes_.size()) throw std::invalid_argument("window line");
     nodes_[site.index].line=number;
     if (number>=touched_.size()) touched_.resize(number+1U,0U);
+}
+
+bool Planner::link(const Site first,const Site second,const bool merges) {
+    const std::size_t n=nodes_.size();
+    if (first.index>=n || second.index>=n || first.index==second.index) return false;
+    Node& lead=nodes_[first.index];
+    Node& next=nodes_[second.index];
+    if (lead.next!=absent || next.follows!=absent) return false;
+    lead.next=second.index;
+    next.follows=first.index;
+    next.joins=merges;
+    links_.push_back(stx_priroda::stalls::Link{first,second});
+    return true;
+}
+
+Count Planner::apart(const std::span<const Count> order) {
+    places_.assign(nodes_.size(),absent);
+    for (std::size_t k=0U;k<order.size();++k) places_[order[k]]=static_cast<Count>(k);
+    Count result=0U;
+    for (const stx_priroda::stalls::Link& link : links_)
+        result+=static_cast<Count>(places_[link.second.index]!=places_[link.first.index]+1U);
+    return result;
+}
+
+Count Planner::apart_incoming() const noexcept {
+    Count result=0U;
+    for (const stx_priroda::stalls::Link& link : links_)
+        result+=static_cast<Count>(link.second.index!=link.first.index+1U);
+    return result;
+}
+
+bool Planner::bound(const std::size_t k) const noexcept {
+    const bool pair=k+1U<trial_.size() && nodes_[trial_[k+1U]].follows==trial_[k];
+    return pair;
 }
 
 void Planner::carried(const Pressure& through) {
@@ -387,9 +425,12 @@ void Planner::arrive(Ready& clock,const Site site) const noexcept {
 
 void Planner::issue(Ready& clock,const Site site) noexcept {
     arrive(clock,site);
-    const Dates done=clock.issue(site);
-    ledger_.issue(site,clock.launched());
     const Node& node=nodes_[site.index];
+    // A pair that merges is one instruction: one place, one piece of work.
+    const bool joined=node.joins && node.follows==last_;
+    const Dates done=joined?clock.join(site):clock.issue(site);
+    last_=site.index;
+    ledger_.issue(site,clock.launched());
     if (node.drains || node.branches) raise(barrier_,done);
     if (node.drains) {
         // The call's own result arrives after it and is not saved by it.
@@ -407,7 +448,7 @@ void Planner::issue(Ready& clock,const Site site) noexcept {
         line_=node.line;
     }
     raise(exits_[std::max(node.home,passed_)].finish,done);
-    ++exits_[passed_].work;
+    exits_[passed_].work+=static_cast<Tick>(!joined);
     passed_+=static_cast<Count>(node.branches);
     for (Count j=node.wants;j!=absent;j=wants_[j].next) {
         const Want& wanted=wants_[j];
@@ -432,6 +473,7 @@ void Planner::restart() {
     evicted_=0U;
     returns_=0U;
     line_=absent;
+    last_=absent;
     std::fill(touched_.begin(),touched_.end(),static_cast<unsigned char>(0U));
 }
 
@@ -469,7 +511,7 @@ Price Planner::price(const std::span<const Count> order) {
 
 Planner::Offer Planner::offer(const Ready& clock,const Site site,const Count previous) const noexcept {
     const Node& node=nodes_[site.index];
-    const bool adjacent=node.cluster!=absent && node.cluster==previous;
+    const bool adjacent=node.follows!=absent && node.follows==previous;
     const Candidate choice{site,ledger_.opens_excess(site),adjacent};
     return Offer{clock.price(choice),node.home};
 }
@@ -530,15 +572,24 @@ void Planner::ask(const bool own_block_first,Count& choices) {
         if (holds_) {
             for (const Count site : ready_) arrive(clock,Site{site});
         }
-        std::size_t take=choose(clock,own_block_first,previous,ready_.size());
-        if (homes_>1U) take=fill(clock,own_block_first,previous,take,tock);
+        // The site linked to the one just issued goes next if it is ready.
+        // Otherwise the pair would be split by whatever came between.
+        std::size_t take=ready_.size();
+        const Count partner=previous==absent?absent:nodes_[previous].next;
+        for (std::size_t p=0U;p<ready_.size() && partner!=absent;++p) {
+            if (ready_[p]==partner) take=p;
+        }
+        if (take==ready_.size()) {
+            take=choose(clock,own_block_first,previous,ready_.size());
+            if (homes_>1U) take=fill(clock,own_block_first,previous,take,tock);
+        }
         const Site winner{ready_[take]};
         ready_[take]=ready_.back();
         ready_.pop_back();
         route_.push_back(winner.index);
         issue(clock,winner);
         const Node& node=nodes_[winner.index];
-        previous=node.cluster;
+        previous=winner.index;
         for (Count j=node.head;j!=absent;j=edges_[j].next) {
             Node& child=nodes_[edges_[j].target];
             --child.waiting;
@@ -598,6 +649,7 @@ void Planner::plan(const bool relief) {
     graph.edges=reads_;
     graph.live_in=live_in_;
     graph.live_out=live_out_;
+    graph.links=links_;
     graph.exits=exits;
     graph.long_delay=stated;
     graph.relief=relief && homes_==1U;
@@ -662,8 +714,11 @@ bool Planner::gather(Price& best) {
             left=left || nodes_[trial_[next]].line!=absent;
             ++next;
         }
-        // Nothing to gain unless another line comes in between.
+        // Nothing to gain unless another line comes in between. A linked
+        // pair is never split, neither where the access lands nor where it
+        // leaves.
         if (next>=end || !left || !passes(trial_[next],k+1U,next)) continue;
+        if (bound(k) || bound(next-1U) || bound(next)) continue;
         const std::vector<Count>::iterator first=trial_.begin()+static_cast<std::ptrdiff_t>(k+1U);
         const std::vector<Count>::iterator last=trial_.begin()+static_cast<std::ptrdiff_t>(next);
         std::rotate(first,last,last+1);
@@ -684,6 +739,7 @@ bool Planner::gather(Price& best) {
 Decision Planner::settle() {
     Decision result{};
     result.bounded=bounded_;
+    result.links=static_cast<Count>(links_.size());
     result.before=present();
     before_=exits_;
     Price best=result.before;
@@ -738,9 +794,13 @@ Decision Planner::settle() {
         result.movement=against(result.before,before_,best);
         route_=best_;
         check(route_);
+        result.apart_before=apart_incoming();
+        result.apart_kept=apart(route_);
         return result;
     }
     for (Count k=0U;k<route_.size();++k) route_[k]=k;
+    result.apart_before=apart_incoming();
+    result.apart_kept=result.apart_before;
     return result;
 }
 } // namespace stx_gate
