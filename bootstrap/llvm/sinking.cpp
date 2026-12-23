@@ -1,5 +1,7 @@
 #include "sinking.hpp"
 #include <llvm/ADT/PostOrderIterator.h>
+#include <llvm/Analysis/MemoryLocation.h>
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/CFG.h>
 #include <algorithm>
 
@@ -30,6 +32,8 @@ void remain(Sinking& totals,const Sinking& held) {
     totals.held_later+=held.held_later;
     totals.held_price+=held.held_price;
     totals.held_limit+=held.held_limit;
+    totals.held_twin+=held.held_twin;
+    totals.held_pair+=held.held_pair;
 }
 } // namespace
 
@@ -75,6 +79,83 @@ bool Sinker::overwritten(const Instruction& op,llvm::AAResults& aliases) const {
     const llvm::MemoryLocation where=llvm::MemoryLocation::get(&op);
     for (const Instruction* writer : writers_) {
         if (llvm::isModSet(aliases.getModRefInfo(writer,where))) return true;
+    }
+    return false;
+}
+
+Index Sinker::moved_to(const Instruction& op) const noexcept {
+    for (const Move& move : moves_) {
+        if (move.instruction==&op) return move.side;
+    }
+    return absent;
+}
+
+namespace {
+// A subtraction and a comparison of the same two values become one
+// flag-setting subtraction on Arm64 while they share a block.
+[[nodiscard]] bool compares_alike(const Instruction& sub,const Instruction& other) {
+    if (sub.getOpcode()!=Instruction::Sub || !llvm::isa<llvm::ICmpInst>(other)) return false;
+    const llvm::Value* a=sub.getOperand(0U);
+    const llvm::Value* b=sub.getOperand(1U);
+    const bool same=(other.getOperand(0U)==a && other.getOperand(1U)==b) ||
+                    (other.getOperand(0U)==b && other.getOperand(1U)==a);
+    return same;
+}
+} // namespace
+
+bool Sinker::twinned(const Instruction& op,const BasicBlock& block,const Index side) const {
+    if (!op.getNumOperands()) return false;
+    for (const llvm::User* user : op.getOperand(0U)->users()) {
+        const Instruction* other=llvm::dyn_cast<Instruction>(user);
+        if (other && other!=&op && (*other).getParent()==&block && compares_alike(op,*other)) return true;
+        if (!other || other==&op || !(*other).isIdenticalTo(&op)) continue;
+        if ((*other).getParent()==&block) return true;
+        const Index went=moved_to(*other);
+        if (went!=absent && went!=side) return true;
+    }
+    return false;
+}
+
+void Sinker::survey(const BasicBlock& block) {
+    reads_.clear();
+    for (const Instruction& op : block) {
+        const llvm::LoadInst* load=llvm::dyn_cast<llvm::LoadInst>(&op);
+        if (!load || !(*load).isSimple()) continue;
+        const llvm::LocationSize width=llvm::MemoryLocation::get(load).Size;
+        if (!width.hasValue() || !width.isPrecise() || width.isScalable()) continue;
+        std::int64_t offset=0;
+        const llvm::Value* object=llvm::GetPointerBaseWithConstantOffset((*load).getPointerOperand(),offset,
+                                                                         block.getDataLayout());
+        reads_.push_back(Read{load,object,offset,width.getValue().getFixedValue()});
+    }
+}
+
+bool Sinker::partnered(const llvm::LoadInst& load,const BasicBlock& block,const Index side) const {
+    const Read* own=nullptr;
+    for (const Read& read : reads_) {
+        if (read.load==&load) own=&read;
+    }
+    if (!own) return false;
+    for (const Read& read : reads_) {
+        if (read.load==&load || read.object!=(*own).object || read.bytes!=(*own).bytes) continue;
+        const std::uint64_t low=static_cast<std::uint64_t>(std::min(read.offset,(*own).offset));
+        const std::uint64_t high=static_cast<std::uint64_t>(std::max(read.offset,(*own).offset));
+        if (high-low!=(*own).bytes) continue;
+        if ((*read.load).getParent()==&block) return true;
+        const Index went=moved_to(*read.load);
+        if (went!=absent && went!=side) return true;
+    }
+    return false;
+}
+
+bool Sinker::paired(const Instruction& op,const BasicBlock& block,const Index side) const {
+    if (reads_.size()>read_limit) return llvm::isa<llvm::LoadInst>(op);
+    if (const llvm::LoadInst* load=llvm::dyn_cast<llvm::LoadInst>(&op)) return partnered(*load,block,side);
+    // The only reader of such a load leaves it with nothing to do here, and
+    // LLVM's machine sinking then takes the load after it.
+    for (const llvm::Use& use : op.operands()) {
+        const llvm::LoadInst* load=llvm::dyn_cast<llvm::LoadInst>(use.get());
+        if (load && (*load).getParent()==&block && (*load).hasOneUse() && partnered(*load,block,side)) return true;
     }
     return false;
 }
@@ -136,6 +217,7 @@ Sinking Sinker::walk(BasicBlock& block,const stx_gate::Price& old,const llvm::Da
     Sinking held{};
     Index attempts=0U;
     writers_.clear();
+    survey(block);
     // Backward, so a reader has moved before the work it reads is asked.
     Instruction* at=(*block.getTerminator()).getPrevNode();
     while (at) {
@@ -153,6 +235,14 @@ Sinking Sinker::walk(BasicBlock& block,const stx_gate::Price& old,const llvm::Da
         }
         if (overwritten(op,aliases)) {
             ++held.held_memory;
+            continue;
+        }
+        if (twinned(op,block,side)) {
+            ++held.held_twin;
+            continue;
+        }
+        if (paired(op,block,side)) {
+            ++held.held_pair;
             continue;
         }
         const BasicBlock::iterator place=(*sides_[side].block).getFirstInsertionPt();

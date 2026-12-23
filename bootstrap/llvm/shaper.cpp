@@ -144,6 +144,7 @@ void print(llvm::raw_ostream& out,const Sinking& data) {
        <<",\"renamed\":"<<data.renamed<<",\"held_effect\":"<<data.held_effect
        <<",\"held_needed\":"<<data.held_needed<<",\"held_memory\":"<<data.held_memory
        <<",\"held_later\":"<<data.held_later<<",\"held_price\":"<<data.held_price<<",\"held_limit\":"<<data.held_limit
+       <<",\"held_twin\":"<<data.held_twin<<",\"held_pair\":"<<data.held_pair
        <<",\"work_removed_x256\":"<<data.work_removed<<",\"gate\":";
     print(out,data.gate);
     out<<"}";
