@@ -16,9 +16,8 @@ namespace {
 } // namespace
 
 bool Priority::before(const Priority& other) const noexcept {
-    // Guard actual pressure excess and an available adjacent group.
-    // The incoming ID is the only tie break, even for two unknowns.
-    if (raises_excess!=other.raises_excess) return !raises_excess;
+    // Storage and transport hints cost at most the available slack.
+    // An exact tie keeps incoming order even if the queue is reversed.
     if (launch!=other.launch) return launch<other.launch;
     if (continues_group!=other.continues_group) return continues_group;
     if (protected_launch!=other.protected_launch) return protected_launch<other.protected_launch;
@@ -78,7 +77,8 @@ Priority Ready::price(const Candidate candidate) const noexcept {
     // A past stall that shifted the whole clock is already paid.
     const Tick exposed=difference(late-padded_.now,early-minimum_.now);
     const Tick slack=difference(horizon_,early+row.tail.minimum);
-    const Tick wait=std::min(slack,exposed);
+    const Tick exposure=exposed+static_cast<Tick>(candidate.raises_excess);
+    const Tick wait=std::min(slack,exposure);
     const Tick tail=std::min(row.tail.padded,row.tail.minimum+slack);
     const Priority result{early,early+wait,tail,candidate.site,candidate.raises_excess,
                           candidate.continues_group};

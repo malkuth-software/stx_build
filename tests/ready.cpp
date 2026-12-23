@@ -1,4 +1,4 @@
-#include <stx_priroda/ready.hpp>
+#include <stx_priroda/residency.hpp>
 #include <array>
 #include <cstdio>
 #include <stdexcept>
@@ -43,6 +43,38 @@ void check_machine(const Architecture arch) {
     check(ready.floor()==12U,"floor");
 }
 
+void holding(const Architecture arch) {
+    const Budget limit=budget(arch);
+    for (Count first=0U;first<2U;++first) {
+        Residency ledger{};
+        ledger.reset(arch,3U,8U,Pressure{limit.integer_values-1U,limit.vector_values,0U});
+        const Version shared=ledger.incoming(Bank::integer);
+        ledger.read(Site{0},shared);
+        ledger.read(Site{0},shared);
+        const Version one=ledger.define(Site{0},Bank::integer);
+        ledger.read(Site{1},shared);
+        const Version two=ledger.define(Site{1},Bank::integer);
+        ledger.read(Site{2},one);
+        ledger.read(Site{2},two);
+        const Version out=ledger.define(Site{2},Bank::vector);
+        ledger.retain(out);
+        ledger.start();
+        const Site a{first};
+        const Site b{1U-first};
+        check(ledger.opens_excess(a) && ledger.opens_excess(b),"early last-use credit");
+        ledger.issue(a,Dates{0,0});
+        check(!ledger.opens_excess(b),"missing last-use credit");
+        check(ledger.opens_excess(Site{2}),"wrong pressure bank");
+        ledger.issue(b,Dates{1,2});
+        ledger.issue(Site{2},Dates{3,6});
+        check(ledger.live().integer==limit.integer_values-1U,"retained local value");
+        check(ledger.live().vector==limit.vector_values+1U,"lost export");
+        const Holding cost=ledger.cost();
+        check(cost.integer.minimum==(limit.integer_values+1U)*3U,"fast holding time");
+        check(cost.integer.padded==cost.integer.minimum*2U,"padded holding time");
+    }
+}
+
 void independent() {
     std::array<ReadyRow,5> rows{};
     rows[0].service=Service{Lane::memory,4,1,0};
@@ -79,6 +111,8 @@ int main() {
         check_machine(Architecture::arm64);
         check_machine(Architecture::x86_64);
         independent();
+        holding(Architecture::arm64);
+        holding(Architecture::x86_64);
         std::puts("live source ties, pressure, launch slots, predicates, padding and slack checked");
         return 0;
     } catch (const std::exception& error) {

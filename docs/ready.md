@@ -10,9 +10,19 @@ Each row has a minimum service, optional extra transport time and optional deman
 
 The initial minimum finish bound is the largest of the minimum critical path and the issue, memory and product capacities expressed in ticks. Each committed prefix may raise that bound. A candidate's slack is the positive difference between the bound and its earliest launch plus its minimum remaining chain. Both its extra priority and the penalty for depending on a late input are capped by that slack. A stall already absorbed by the whole stream does not penalize the next consumer again.
 
-The caller can indicate a concrete increase in register pressure beyond the available set and adjacency to the previous member of a machine cluster. Among otherwise comparable choices the order favors the earlier feasible launch, less uncovered delay and the longer remaining chain. An exact tie retains the lower **incoming instruction index**. This is independent of the order in which the compiler happens to store its queue.
+A new allocation above the common register budget adds a single tick of pressure to the hint, capped by the same slack. This cannot force an idle cycle. Priority follows earliest feasible launch, adjacency to an available machine group, less uncovered delay and longer remaining work. An exact tie retains the lower **incoming instruction index**. This is independent of the order in which the compiler happens to store its queue.
 
 The bound describes an optimistic machine under the declared budget. It prevents padding from becoming a mandatory service charge. It gives no guarantee about the final schedule's speed, physical cache latency or global optimality.
+
+## Register accounting
+
+[Residency](../include/stx_priroda/residency.hpp) maintains separate integer and vector counts. The interface takes incoming values, a definition for each new value, the readers of each version, exports, and any known live-through count. An exported value keeps an outside reader. Values without a known class are tracked separately. The same information is already present in Priroda's smaller tape dispatcher. Its reader masks are bounded by tape width.
+
+Here, each value stores how many distinct readers are left and the XOR of their incoming indices. When one reader remains, that XOR is its index. Credit it immediately with freeing the value. If A and B both read the same input, the one that actually issues first gives the credit to the other. There is no need to predict a final reader from source order. Multiple reads by the same instruction count once.
+
+Every candidate has a small signed net change in each bank. Looking up that change is constant work. Committing one instruction updates only the values it reads. Total holding cost is measured in register-ticks on both clocks. Six occupied slots during two more ticks cost twelve more register-ticks. Slot count is still six. Accounting ends at the final launch, before any time spent outside this region.
+
+Use one ledger per cursor. Call `reset` with the region size, an upper bound on both version count and use count, and any independent carried pressure. Describe the incoming order once, with each instruction's reads before its definitions. Call `retain` once per exported version, then `start` once. Use `opens_excess` to fill the candidate's pressure hint. After issuing the winner, call the ledger's `issue` with the same site and the cursor's `launched()` dates. IDs belong to one region, and only the owner of the legal queue may supply the issue sequence. Holding totals saturate if the storage-time product is too large.
 
 ## Calling contract
 

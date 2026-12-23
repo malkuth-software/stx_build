@@ -52,6 +52,7 @@ public:
     [[nodiscard]] Priority price(Candidate candidate) const noexcept;
     [[nodiscard]] Dates issue(Site site) noexcept;
     void release(Site consumer,Dates completion) noexcept;
+    [[nodiscard]] Dates launched() const noexcept { return Dates{minimum_.now,padded_.now}; }
     [[nodiscard]] Dates finish() const noexcept { return finish_; }
     [[nodiscard]] Tick floor() const noexcept { return horizon_; }
 private:
