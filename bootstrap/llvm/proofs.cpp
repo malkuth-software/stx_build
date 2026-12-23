@@ -1,0 +1,49 @@
+#include "proofs.hpp"
+#include <llvm/Analysis/AssumptionCache.h>
+#include <llvm/Analysis/BasicAliasAnalysis.h>
+#include <llvm/Analysis/ScopedNoAliasAA.h>
+#include <llvm/Analysis/TargetLibraryInfo.h>
+#include <llvm/Analysis/TargetTransformInfo.h>
+#include <llvm/Analysis/TypeBasedAliasAnalysis.h>
+#include <llvm/IR/Dominators.h>
+#include <llvm/IR/PassInstrumentation.h>
+
+namespace stx_boot {
+namespace {
+template<typename Pass>
+struct Default {
+    [[nodiscard]] Pass operator()() const { return Pass(); }
+};
+
+// The order decides only which proof answers first.
+struct Aliases {
+    [[nodiscard]] llvm::AAManager operator()() const {
+        llvm::AAManager result{};
+        result.registerFunctionAnalysis<llvm::BasicAA>();
+        result.registerFunctionAnalysis<llvm::ScopedNoAliasAA>();
+        result.registerFunctionAnalysis<llvm::TypeBasedAA>();
+        return result;
+    }
+};
+} // namespace
+
+Proofs::Proofs() {
+    manager_.registerPass(Default<llvm::PassInstrumentationAnalysis>{});
+    manager_.registerPass(Default<llvm::TargetIRAnalysis>{});
+    manager_.registerPass(Default<llvm::TargetLibraryAnalysis>{});
+    manager_.registerPass(Default<llvm::AssumptionAnalysis>{});
+    manager_.registerPass(Default<llvm::DominatorTreeAnalysis>{});
+    manager_.registerPass(Default<llvm::BasicAA>{});
+    manager_.registerPass(Default<llvm::ScopedNoAliasAA>{});
+    manager_.registerPass(Default<llvm::TypeBasedAA>{});
+    manager_.registerPass(Aliases{});
+}
+
+llvm::AAResults& Proofs::aliases(llvm::Function& function) {
+    return manager_.getResult<llvm::AAManager>(function);
+}
+
+void Proofs::retire(llvm::Function& function) {
+    manager_.clear(function,function.getName());
+}
+} // namespace stx_boot

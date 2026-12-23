@@ -65,6 +65,8 @@ Round three runs first, using the compiler built in the existing round two. The 
 python3 -B tests/run.py "$CORE" private/checks --include "$(llvm-config --includedir)" --link /path/to/libLLVM.so
 ```
 
+The runner also generates 400 straight-line functions with [memory.py](tests/memory.py), schedules them, checks that each is a permutation of the original with every volatile, atomic, fence and call in its original sequence, and runs both versions on 1,280,000 inputs: every overlap from 0 to 15 bytes for pointers without a promise, and disjoint memory for functions that promise it.
+
 Add `--sanitize` in another fresh directory for ASan and UBSan with leak detection, and `--resources` when the sanitizer runtimes are not in the compiler's own resource directory. Repeat `--include` where the C headers live apart from the C++ ones.
 
 Use a fresh scratch prefix for test runs on different hosts. Keep raw indexes, compiler binaries, traces, paths and upstream sources private. The published results use only aggregate counters, the tool versions, relative product names and digests.

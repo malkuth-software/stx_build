@@ -1,0 +1,25 @@
+#pragma once
+#include <llvm/Analysis/AliasAnalysis.h>
+#include <llvm/IR/PassManager.h>
+
+namespace stx_boot {
+// LLVM's own function analyses, computed again after its optimization
+// pipeline has finished, because that pipeline's managers are gone by then.
+//
+// Lifetime. Results are computed on first use and belong to one function.
+// Call retire before turning to the next function. In between, this
+// scheduler moves instructions but never adds, removes or retargets a
+// block. The CFG analyses (dominators, loops) therefore stay correct. The
+// alias results hold no answer from one query to the next. A caller that
+// batches queries must drop the batch before it moves anything.
+class Proofs final {
+public:
+    Proofs();
+    Proofs(const Proofs&)=delete;
+    Proofs& operator=(const Proofs&)=delete;
+    [[nodiscard]] llvm::AAResults& aliases(llvm::Function& function);
+    void retire(llvm::Function& function);
+private:
+    llvm::FunctionAnalysisManager manager_{};
+};
+} // namespace stx_boot

@@ -116,7 +116,7 @@ def build(a):
     linked=[]
     adapter=private/'bridge.cpp'
     adapter.write_text(connect((a.adapter/'llvm/ready_bridge.cpp').read_text()))
-    for file in (adapter,a.adapter/'llvm/gate.cpp',src/'network.cpp',src/'windows.cpp',src/'shaper.cpp'):
+    for file in (adapter,a.adapter/'llvm/gate.cpp',src/'network.cpp',src/'proofs.cpp',src/'windows.cpp',src/'shaper.cpp'):
         flags=list(common)
         obj=work/(file.stem+'.o')
         flags[flags.index(source)]=str(file)

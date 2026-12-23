@@ -1,5 +1,6 @@
 #include "shaper.hpp"
 #include "index.hpp"
+#include "proofs.hpp"
 #include "windows.hpp"
 #include <llvm/CodeGen/MachineBasicBlock.h>
 #include <llvm/IR/CFG.h>
@@ -73,6 +74,14 @@ void print(llvm::raw_ostream& out,const stx_gate::Record& data) {
     out<<"}";
 }
 
+void print(llvm::raw_ostream& out,const Memory& data) {
+    out<<"{\"cleared\":"<<data.cleared<<",\"cleared_by_type\":"<<data.cleared_by_type
+       <<",\"kept_may\":"<<data.kept_may<<",\"kept_must\":"<<data.kept_must
+       <<",\"kept_call\":"<<data.kept_call<<",\"kept_limit\":"<<data.kept_limit
+       <<",\"fence_ordered\":"<<data.fence_ordered<<",\"fence_unsized\":"<<data.fence_unsized
+       <<",\"fence_call\":"<<data.fence_call<<",\"fence_effect\":"<<data.fence_effect<<"}";
+}
+
 void print(llvm::raw_ostream& out,const Metrics& data) {
     out<<"{\"regions\":"<<data.gate.windows<<",\"sites\":"<<data.sites<<",\"groups\":"<<data.groups
        <<",\"changed\":"<<data.changed<<",\"displaced\":"<<data.displaced
@@ -80,6 +89,8 @@ void print(llvm::raw_ostream& out,const Metrics& data) {
        <<",\"choices\":"<<data.choices<<",\"constrained\":"<<data.constrained
        <<",\"capped\":"<<data.capped<<",\"gate\":";
     print(out,data.gate);
+    out<<",\"memory\":";
+    print(out,data.memory);
     out<<"}";
 }
 
@@ -157,6 +168,7 @@ struct Engine {
     std::vector<Link> arcs{};
     std::vector<Op> ops{};
     Windows windows{};
+    Proofs proofs{};
 
     void load() {
         const char* path=std::getenv("STX_NESTED");
@@ -316,7 +328,8 @@ struct Engine {
         const Cost moves=report.macro.changed+report.stall.changed+report.branches.delayed;
         const bool skip=body.hasFnAttribute(llvm::Attribute::OptimizeNone) ||
                         body.hasFnAttribute(llvm::Attribute::Naked);
-        if (!skip) windows.sink(body,layout,report.branches);
+        llvm::AAResults& aliases=proofs.aliases(body);
+        if (!skip) windows.sink(body,layout,aliases,report.branches);
         paths_in(body);
         const Index incoming=initial[node.id].incoming;
         report.reverse_context+=static_cast<Cost>(incoming!=0U);
@@ -351,8 +364,8 @@ struct Engine {
                 }
                 ops.push_back(item);
             }
-            const Exposure outer=windows.run(ops,Phase::anchors,report.macro);
-            const Exposure inner=windows.run(ops,Phase::stalls,report.stall);
+            const Exposure outer=windows.run(ops,Phase::anchors,aliases,report.macro);
+            const Exposure inner=windows.run(ops,Phase::stalls,aliases,report.stall);
             const Cost elapsed=inner.fast+fixed;
             add(result.local.work,elapsed,result.local.flags);
             add(result.local_time,elapsed,result.local.flags);
@@ -360,6 +373,7 @@ struct Engine {
             const Index tail=std::max(boundary,std::min(3U,inner.downstream));
             if (local) mark(block,Hints{static_cast<Index>(delay),tail});
         }
+        proofs.retire(body);
         const Cost after=report.macro.changed+report.stall.changed+report.branches.delayed;
         result.changed=after!=moves;
         report.scheduled+=static_cast<Cost>(result.changed);

@@ -66,6 +66,23 @@ void join(stx_gate::Price& total,const stx_gate::Price& next) {
     total.peak.unresolved=std::max(total.peak.unresolved,next.peak.unresolved);
 }
 
+// Whether the proof of independence rests on the access types alone.
+[[nodiscard]] bool typed(llvm::BatchAAResults& proofs,llvm::MemoryLocation first,llvm::MemoryLocation second) {
+    if (!first.AATags.TBAA || !second.AATags.TBAA) return false;
+    first.AATags.TBAA=nullptr;
+    second.AATags.TBAA=nullptr;
+    const bool needed=proofs.alias(first,second)!=llvm::AliasResult::NoAlias;
+    return needed;
+}
+
+void classify(const Instruction& op,Memory& totals) {
+    if (!op.mayReadOrWriteMemory()) return;
+    if (llvm::isa<llvm::CallBase>(op) && !llvm::isa<llvm::IntrinsicInst>(op)) ++totals.fence_call;
+    else if (op.isVolatile() || op.isAtomic()) ++totals.fence_ordered;
+    else if (llvm::isa<llvm::LoadInst,llvm::StoreInst>(op)) ++totals.fence_unsized;
+    else ++totals.fence_effect;
+}
+
 [[nodiscard]] bool chain(const Op& first,const Op& next) {
     if (first.kind!=Kind::arithmetic || next.kind!=Kind::arithmetic) return false;
     const Instruction& op=*first.instruction;
@@ -132,7 +149,8 @@ void Windows::restore() {
     }
 }
 
-void Windows::sink(llvm::Function& function,const llvm::DataLayout& layout,Sinking& totals) {
+void Windows::sink(llvm::Function& function,const llvm::DataLayout& layout,llvm::AAResults& aliases,
+                   Sinking& totals) {
     const Budget limits=stx_priroda::budget(target);
     for (llvm::BasicBlock& block : function) {
         if (block.isEHPad() || block.hasAddressTaken()) continue;
@@ -154,15 +172,15 @@ void Windows::sink(llvm::Function& function,const llvm::DataLayout& layout,Sinki
             for (Index side=0U;side<next.size();++side)
                 touched[side]=touched[side] || (*item.instruction).getParent()==next[side];
         }
-        const stx_gate::Price shorter=measure(block,layout);
+        const stx_gate::Price shorter=measure(block,layout,aliases);
         std::array<stx_gate::Price,2> longer{};
         for (Index side=0U;side<next.size();++side) {
-            if (touched[side]) longer[side]=measure(*next[side],layout);
+            if (touched[side]) longer[side]=measure(*next[side],layout,aliases);
         }
         restore();
         stx_gate::Decision decision{};
         decision.same_order=false;
-        decision.before=measure(block,layout);
+        decision.before=measure(block,layout,aliases);
         decision.proposed=shorter;
         // The path that skips the work sees the first block alone. Each
         // path that reaches it pays for both blocks, one after the other.
@@ -170,7 +188,7 @@ void Windows::sink(llvm::Function& function,const llvm::DataLayout& layout,Sinki
         const stx_gate::Price intact=decision.before;
         for (Index side=0U;side<next.size();++side) {
             if (!touched[side]) continue;
-            const stx_gate::Price old=measure(*next[side],layout);
+            const stx_gate::Price old=measure(*next[side],layout,aliases);
             stx_gate::Price path=intact;
             join(path,old);
             stx_gate::Price changed=shorter;
@@ -274,36 +292,67 @@ void Windows::values(const std::span<Op> block,const Index operands) {
     }
 }
 
-void Windows::index(const std::span<Op> block,const Index operands,const Phase phase) {
+// Everything so far stays before this access, and everything later stays
+// after it.
+void Windows::wall(const Index job,Cost& kept) {
+    for (const Access& earlier : accesses_) edge(earlier.job,job);
+    kept+=accesses_.size();
+    accesses_.clear();
+}
+
+// All queries for the window finish here, before anything in it moves.
+void Windows::index(const std::span<Op> block,const Index operands,llvm::AAResults& aliases,Memory& totals) {
     values(block,operands);
-    loads_.clear();
-    Index last_write=absent;
+    accesses_.clear();
+    llvm::BatchAAResults proofs(aliases);
+    Index barrier=absent;
+    bool called=false;
     for (Index i=0;i<block.size();++i) {
         const Op& item=block[i];
         const Index job=owner_[i];
         if (item.kind==Kind::arithmetic) continue;
-        // The outer level preserves the whole order of effects. Inside
-        // a call-free interval only ordinary reads may pass each other.
-        edge(last_write,job);
-        if (phase==Phase::stalls && item.kind==Kind::load) {
-            loads_.push_back(job);
-        } else {
-            for (const Index load : loads_) edge(load,job);
-            loads_.clear();
-            last_write=job;
+        if (barrier!=absent) {
+            edge(barrier,job);
+            totals.kept_call+=static_cast<Cost>(called);
+            totals.kept_limit+=static_cast<Cost>(!called);
         }
+        const bool call=item.kind==Kind::call;
+        if (call || accesses_.size()==alias_limit) {
+            wall(job,call?totals.kept_call:totals.kept_limit);
+            barrier=job;
+            called=call;
+            continue;
+        }
+        const Access here{llvm::MemoryLocation::get(item.instruction),job,item.kind==Kind::store};
+        for (const Access& earlier : accesses_) {
+            // Two ordinary reads never constrain each other.
+            if (!earlier.writes && !here.writes) continue;
+            const llvm::AliasResult answer=proofs.alias(earlier.where,here.where);
+            if (answer==llvm::AliasResult::NoAlias) {
+                ++totals.cleared;
+                totals.cleared_by_type+=static_cast<Cost>(typed(proofs,earlier.where,here.where));
+                continue;
+            }
+            const bool must=answer==llvm::AliasResult::MustAlias;
+            totals.kept_must+=static_cast<Cost>(must);
+            totals.kept_may+=static_cast<Cost>(!must);
+            edge(earlier.job,job);
+        }
+        accesses_.push_back(here);
     }
 }
 
 // What the block costs in its present order. Fixed operations and calls
 // are the same before and after, so only the windows between them count.
-stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout& layout) {
+stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout& layout,
+                                 llvm::AAResults& aliases) {
     scratch_.clear();
     for (Instruction& op : block) scratch_.push_back(describe(op,layout));
     stx_gate::Price total{};
     const std::span<Op> items=scratch_;
     Index left=0U;
     Cost operands=0U;
+    Memory unused{};
     for (Index i=0U;i<items.size();++i) {
         const Kind kind=items[i].kind;
         if (kind!=Kind::fixed && kind!=Kind::call) {
@@ -318,7 +367,7 @@ stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout&
         if (!length || !admissible(length,names)) continue;
         const std::span<Op> window=items.subspan(first,length);
         partition(window,Phase::stalls);
-        index(window,static_cast<Index>(names),Phase::stalls);
+        index(window,static_cast<Index>(names),aliases,unused);
         join(total,planner_.incoming());
     }
     return total;
@@ -353,12 +402,13 @@ void Windows::commit(const std::span<Op> block,Instruction& end,Metrics& totals)
     std::copy(sorted_.begin(),sorted_.end(),block.begin());
 }
 
-Exposure Windows::run(const std::span<Op> block,const Phase phase,Metrics& totals) {
+Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResults& aliases,Metrics& totals) {
     Exposure result{};
     Index left=0U;
     for (Index i=0;i<block.size();++i) {
         const Kind kind=block[i].kind;
         if (kind!=Kind::fixed && !(phase==Phase::stalls && kind==Kind::call)) continue;
+        classify(*block[i].instruction,totals.memory);
         const Index length=i-left;
         const std::span<Op> window=block.subspan(left,length);
         left=i+1U;
@@ -383,7 +433,7 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,Metrics& total
             continue;
         }
         partition(window,phase);
-        index(window,static_cast<Index>(operands),phase);
+        index(window,static_cast<Index>(operands),aliases,totals.memory);
         const stx_gate::Decision decision=planner_.settle();
         const bool won=decision.verdict==stx_gate::Verdict::improved;
         const stx_gate::Price& kept=won?decision.proposed:decision.before;

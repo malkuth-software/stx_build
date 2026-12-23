@@ -9,8 +9,13 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
+import sys
+
+sys.dont_write_bytecode=True
+import memory
 
 ROOT=Path(__file__).resolve().parents[1]
 ADAPTER=ROOT.parent/'scheduler/llvm'
@@ -57,14 +62,15 @@ class Bench:
         run([self.cxx,*self.sanitize,*self.runtime,*objects,*(self.link if llvm else []),'-o',out])
         return out
 
-    def shape(self,tool,module,tag,extra=()):
+    def shape(self,tool,module,tag,extra=(),shaping=True):
         folder=self.work/('records-'+tag)
         folder.mkdir()
-        env=dict(os.environ,STX_SHAPING='on',STX_NESTED=str(self.work/'empty.bin'),STX_SHAPE_STATS=str(folder),
+        env=dict(os.environ,STX_SHAPING='on' if shaping else 'off',STX_NESTED=str(self.work/'empty.bin'),STX_SHAPE_STATS=str(folder),
                  STX_READY='live')
         text=run([tool,*extra,module],env=env)
         out=self.work/(tag+'.ll')
         out.write_bytes(text)
+        if not shaping: return out,None
         record,=folder.glob('unit-*.json')
         return out,json.loads(record.read_bytes())
 
@@ -78,10 +84,71 @@ def ledger(data,name):
         require(g['committed'][clock]<=g['before'][clock],name+' '+clock+' cost rose')
 
 
+    m=data['memory']
+    require(m['cleared_by_type']<=m['cleared'],name+' proofs')
+
+
+ORDERED=re.compile(r'\b(?:volatile|atomic|fence|call)\b')
+
+
+def bodies(text):
+    out={}
+    for m in re.finditer(r'^define [^\n]*@([\w.]+)\([^\n]*\{\n(.*?)^\}',text,re.M|re.S):
+        # The advisory mark is the only text the scheduler may add. The
+        # printer numbers metadata by first use, so those numbers can shift.
+        lines=[re.sub(r', !stx\.ready ![0-9]+','',line) for line in m[2].splitlines()]
+        out[m[1]]=[re.sub(r'(!\w+) ![0-9]+',r'\1',line) for line in lines]
+    return out
+
+
+def same_work(before,after):
+    # The scheduler may only reorder. Ordered effects may not even do that.
+    first=bodies(before.read_text())
+    last=bodies(after.read_text())
+    require(first.keys()==last.keys() and first,'functions changed')
+    moved=0
+    for name,lines in first.items():
+        require(sorted(lines)==sorted(last[name]),name+' work changed')
+        require([x for x in lines if ORDERED.search(x)]==[x for x in last[name] if ORDERED.search(x)],
+                name+' ordered effects moved')
+        moved+=int(lines!=last[name])
+    return moved
+
+
+def overlap(bench,ir):
+    names,text=memory.module(20261222,400)
+    source=bench.work/'memory.ll'
+    source.write_text(text)
+    plain,_=bench.shape(ir,source,'memory-plain',shaping=False)
+    first,record=bench.shape(ir,source,'memory-shaped')
+    again,other=bench.shape(ir,source,'memory-again')
+    require(first.read_bytes()==again.read_bytes() and record==other,'memory two runs differ')
+    moved=same_work(plain,first)
+    require(moved>len(names)//2,'memory test moved almost nothing')
+    for phase in ('macro','stall'): ledger(record[phase],'memory '+phase)
+    proofs=record['stall']['memory']
+    require(proofs['cleared_by_type'] and proofs['kept_may'] and proofs['kept_must'],'memory proof classes')
+    shaped=bench.work/'memory-renamed.ll'
+    shaped.write_text(re.sub(r'@(open|closed)(\d+)\(',r'@shaped_\1\2(',first.read_text()).replace('@touch(','@shaped_touch('))
+    code=bench.work/'memory-driver.cpp'
+    code.write_text(memory.driver(names))
+    target=['--target=x86_64-unknown-linux-gnu','-Wno-override-module','-O1']
+    def one(path):
+        obj=path.with_suffix('.o')
+        run([bench.cxx,*target,*(['-std=c++20'] if path.suffix=='.cpp' else []),'-c',path,'-o',obj])
+        return obj
+    objects=list(bench.pool.map(one,(plain,shaped,code)))
+    program=bench.work/'memory-answers'
+    run([bench.cxx,*objects,'-o',program])
+    print(run([program]).decode(),end='')
+    print('memory',moved,'of',len(names),'functions reordered',
+          json.dumps({k:record[k] for k in ('macro','stall')}))
+
+
 def main(a):
     bench=Bench(a)
     core=[bench.core/'src'/f for f in ('encoder.cpp','ready.cpp','residency.cpp')]
-    boot=[ROOT/'llvm'/f for f in ('network.cpp','windows.cpp','shaper.cpp')]
+    boot=[ROOT/'llvm'/f for f in ('network.cpp','proofs.cpp','windows.cpp','shaper.cpp')]
     tests=ROOT/'tests'
     made=bench.compile([*core,ADAPTER/'gate.cpp',*boot,*[tests/f for f in ('network.cpp','gate.cpp','ir.cpp')]])
     engine=[made[f] for f in core]+[made[ADAPTER/'gate.cpp']]
@@ -103,6 +170,7 @@ def main(a):
         run([bench.cxx,'-std=c++20','-O2',tests/reference,obj,'-o',answers])
         print(run([answers]).decode(),end='')
         print(name,json.dumps({k:record[k] for k in ('sink','macro','stall')}))
+    overlap(bench,ir)
     print('all checks passed')
 
 
