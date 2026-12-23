@@ -8,7 +8,7 @@ want=['Sema/SemaExpr.cpp','Lex/Lexer.cpp','Lex/PPExpressions.cpp','AST/ExprConst
 # The shaping settings by name. 'new' is the one under test; its first run
 # also verifies the machine code. Extra settings: SMOKE_MODES=name,name.
 SET={'new':dict(STX_READY='live',STX_SHAPING='on'),'machine':dict(STX_READY='live',STX_SHAPING='demands'),
-     'ir':dict(STX_SHAPING='on'),'sinking':dict(STX_SHAPING='sinking'),'windows':dict(STX_SHAPING='windows'),
+     'ir':dict(STX_SHAPING='reorder'),'all':dict(STX_READY='live',STX_SHAPING='reorder'),'sinking':dict(STX_SHAPING='sinking'),'windows':dict(STX_SHAPING='windows'),
      'branches':dict(STX_SHAPING='branches')}
 if os.environ.get('SMOKE_NEW'): SET['new']=dict(x.split('=') for x in os.environ['SMOKE_NEW'].split(','))
 extra=[m for m in os.environ.get('SMOKE_MODES','').split(',') if m]

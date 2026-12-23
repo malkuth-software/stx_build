@@ -71,7 +71,7 @@ Coming back to a line after another was touched costs less than any tick, so it 
 
 ## Studying one stage
 
-`STX_SHAPING=on` lets every IR stage move work. `sinking`, `windows` and `branches` let only that one, and `demands` none. Prices and demands are taken in every case. `STX_READY=live` turns the machine stage on, and leaving it out turns it off.
+`STX_SHAPING=on` proves aliases, takes bounds and demands, and sinks work, but reorders nothing in IR: Priroda orders the machine code. `reorder` lets every IR stage move work, as `on` did before. `sinking`, `windows` and `branches` let only that one, and `demands` none. Prices and demands are taken in every case. `STX_READY=live` turns the machine stage on, and leaving it out turns it off.
 
 ## What equivalence means here
 

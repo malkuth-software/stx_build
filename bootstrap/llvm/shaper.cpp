@@ -274,7 +274,13 @@ struct Child {
     return llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(llvm::Type::getInt64Ty(context),*value));
 }
 
-// Which IR stages may move work. All of them, unless a study asks for less.
+// Which IR stages may move work. Priroda orders the machine code. In IR the
+// parent proves aliases, takes bounds and demands, and sinks work to the
+// only way out that needs it, but does not reorder: with "on" neither the
+// windows nor the paths through branches move anything. Ordering them
+// changed real instruction and cycle counts by about nothing, and LLVM's
+// later passes mostly undo it. "reorder" turns both back on beside the
+// sinking, as "on" did before; "windows" and "branches" turn on one alone.
 // The machine stage has its own switch. Prices and demands are always
 // taken, so that it sees the same inputs in every case.
 struct Stages {
@@ -287,7 +293,8 @@ struct Stages {
     const char* setting=std::getenv("STX_SHAPING");
     if (!setting) return std::nullopt;
     const std::string_view name(setting);
-    if (name=="on") return Stages{true,true,true};
+    if (name=="on") return Stages{false,false,true};
+    if (name=="reorder") return Stages{true,true,true};
     if (name=="windows") return Stages{true,false,false};
     if (name=="branches") return Stages{false,true,false};
     if (name=="sinking") return Stages{false,false,true};

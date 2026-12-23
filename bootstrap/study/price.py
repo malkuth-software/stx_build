@@ -10,7 +10,7 @@ base=[str(CC),'--driver-mode=g++','-resource-dir',str(S/'lib/clang/23'),'-isysro
 # C sources need the C driver; the C++ one rejects their atomics.
 def driver(f): return [base[0],'--driver-mode=gcc',*base[2:]] if str(f).endswith('.c') else base
 clean={k:v for k,v in os.environ.items() if not k.startswith('STX_')}
-VERS={'stock':{},'all':dict(STX_SHAPING='on',STX_READY='live'),'sinking':dict(STX_SHAPING='sinking'),'windows':dict(STX_SHAPING='windows'),'branches':dict(STX_SHAPING='branches'),'machine':dict(STX_SHAPING='demands',STX_READY='live')}
+VERS={'stock':{},'default':dict(STX_SHAPING='on',STX_READY='live'),'all':dict(STX_SHAPING='reorder',STX_READY='live'),'sinking':dict(STX_SHAPING='sinking'),'windows':dict(STX_SHAPING='windows'),'branches':dict(STX_SHAPING='branches'),'machine':dict(STX_SHAPING='demands',STX_READY='live')}
 C=W/'core'; T=W/'tree'
 eng=[C/'src'/f for f in('encoder.cpp','program.cpp','image.cpp','flow.cpp','dispatch.cpp','ready.cpp','residency.cpp','bound.cpp','window.cpp','blocks.cpp','reserve.cpp','order.cpp','stalls.cpp','regions.cpp','hierarchy.cpp','expand.cpp','bounds.cpp','validate.cpp')]
 ef=['-std=c++20','-O3','-DNDEBUG','-w','-I',C/'include','-I',C/'src','-I',T/'scheduler/llvm','-I',T/'bootstrap/llvm']

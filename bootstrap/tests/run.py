@@ -71,7 +71,7 @@ class Bench:
     def shape(self,tool,module,tag,shaping=True,study=''):
         folder=self.work/('records-'+tag)
         folder.mkdir()
-        env=dict(os.environ,STX_STUDY=study,STX_SHAPING='on' if shaping else 'off',STX_NESTED=str(self.work/'empty.bin'),STX_SHAPE_STATS=str(folder))
+        env=dict(os.environ,STX_STUDY=study,STX_SHAPING='reorder' if shaping else 'off',STX_NESTED=str(self.work/'empty.bin'),STX_SHAPE_STATS=str(folder))
         text=run([tool,module],env=env)
         out=self.work/(tag+'.ll')
         out.write_bytes(text)
