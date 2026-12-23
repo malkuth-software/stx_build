@@ -164,10 +164,10 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
             }
         }
         llvm::Function& function=*end.getFunction();
-        const BasicBlock& head=*(*ops_.front().instruction).getParent();
+        const Instruction& opening=*ops_.front().instruction;
+        const BasicBlock& head=*opening.getParent();
         (*lives_).scan(head);
-        const Index at=static_cast<Index>(
-            std::distance(head.begin(),(*ops_.front().instruction).getIterator()));
+        const Index at=static_cast<Index>(std::distance(head.begin(),opening.getIterator()));
         binder_.bind(ops_,owner_,Setting{*lives_,*folds_,at,at,true},proofs.aliases(function),totals.memory,planner_);
         control(proofs,totals);
         const stx_gate::Decision decision=planner_.settle();
@@ -231,6 +231,9 @@ bool Branches::stays(const Instruction& op) {
     for (std::size_t k=0U;k<names_.size();++k) {
         for (const llvm::User* user : (*names_[k]).users()) {
             if (llvm::isa<llvm::PHINode>(user)) return true;
+            // A folded reader elsewhere keeps its place, even one that
+            // nobody reads in turn and that no liveness knows about.
+            if ((*folds_).has(*user) && !weaver_.contains(*user)) return true;
             if ((*folds_).has(*user) && std::find(names_.begin(),names_.end(),user)==names_.end())
                 names_.push_back(user);
         }

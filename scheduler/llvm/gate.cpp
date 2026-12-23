@@ -108,8 +108,11 @@ Verdict judge(const Price& before,const Price& after,const Budget& limits,const 
     }
     if ((later && (priced || !relief)) || stx_priroda::worsens(old,now,limits)) return Verdict::rejected;
     if (stx_priroda::improves(old,now,limits) || after.work<before.work) return Verdict::improved;
-    // Nothing rose and nothing fell. Only here does a return count.
-    const bool nearer=priced && after.returns<before.returns;
+    // Only between orders that are otherwise equal does a return count. A
+    // peak that rose within the budget is no loss, but it is a difference.
+    // Without this two orders could each improve on the other.
+    const bool level=after.peak.integer<=before.peak.integer && after.peak.vector<=before.peak.vector;
+    const bool nearer=priced && level && after.returns<before.returns;
     return nearer?Verdict::improved:Verdict::equal;
 }
 

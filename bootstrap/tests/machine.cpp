@@ -1,8 +1,8 @@
 // Shape a test module and generate its code in the same process, as the
 // private compiler does, so the levels above really reach the machine
-// stage. LLVM 23 brings the hooks in its own patched MachineScheduler. For
-// earlier releases the same three hooks are made here by deriving from
-// LLVM's scheduler, and selected with -misched.
+// stage. An installed LLVM has none of the private compiler's hooks, so the
+// same hooks are made here by deriving from LLVM's scheduler, and selected
+// with -misched.
 #include "ready_bridge.hpp"
 #include "shaper.hpp"
 #include <llvm/AsmParser/Parser.h>
@@ -20,7 +20,7 @@
 #include <memory>
 #include <string>
 
-#if LLVM_VERSION_MAJOR < 23
+#ifndef STX_PATCHED_LLVM
 namespace {
 class Strategy final : public llvm::GenericScheduler {
 public:

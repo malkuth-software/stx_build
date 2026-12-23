@@ -81,6 +81,8 @@ struct Report {
     Cost open_demands{};
     // Functions too large to count what is live in them.
     Cost uncounted_lives{};
+    // Operations that are part of whatever reads them.
+    Cost folded{};
     // One entry to every function, by estimated visits, in 1/256ths.
     Toll before{};
     Toll after{};
@@ -201,7 +203,7 @@ void deliver(const Report& report) {
        <<",\"guided_regions\":"<<report.guided_regions<<",\"guided_decisions\":"<<report.guided_decisions
        <<",\"open_signals\":"<<report.open_signals
        <<",\"bounded_functions\":"<<report.bounded_functions<<",\"bounded_calls\":"<<report.bounded_calls
-       <<",\"open_demands\":"<<report.open_demands<<",\"uncounted_lives\":"<<report.uncounted_lives<<",\"stable\":"<<report.stable<<",\"conditions\":"<<report.sinking.branches
+       <<",\"open_demands\":"<<report.open_demands<<",\"uncounted_lives\":"<<report.uncounted_lives<<",\"folded\":"<<report.folded<<",\"stable\":"<<report.stable<<",\"conditions\":"<<report.sinking.branches
        <<",\"sunk\":"<<report.sinking.sunk<<",\"sunk_blocks\":"<<report.sinking.blocks
        <<",\"toll_x256\":{\"before\":{\"instructions\":"<<report.before.instructions
        <<",\"saves\":"<<report.before.evictions<<",\"reloads\":"<<report.before.evictions
@@ -632,6 +634,7 @@ struct Engine {
                         body.hasFnAttribute(llvm::Attribute::Naked);
         llvm::AAResults& aliases=(*proofs).aliases(body);
         folds.build(body,(*proofs).costs(body));
+        report.folded+=folds.size();
         lives.build(body,folds);
         take_toll(body,(*proofs).frequencies(body),report.before);
         report.uncounted_lives+=static_cast<Cost>(!lives.known());

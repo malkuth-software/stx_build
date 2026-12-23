@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode=True
+import folds
 import memory
 import paths
 
@@ -41,6 +42,7 @@ class Bench:
         self.llvm=[w for path in a.include for w in ('-isystem',path.resolve(strict=True))]
         self.link=a.link
         self.cxx=a.cxx
+        self.triple,self.cpu=a.native
         self.flags=['-std=c++20','-O1' if a.sanitize else '-O2','-Wall','-Wextra','-Wshadow','-Wconversion','-pedantic','-Werror',
                     '-fno-rtti','-D_GNU_SOURCE','-D__STDC_CONSTANT_MACROS','-D__STDC_FORMAT_MACROS',
                     '-D__STDC_LIMIT_MACROS','-I',ROOT/'llvm','-I',ADAPTER,'-I',self.core/'include','-I',self.core/'src',
@@ -151,7 +153,7 @@ def overlap(bench,ir):
     shaped.write_text(re.sub(r'@(open|closed)(\d+)\(',r'@shaped_\1\2(',first.read_text()).replace('@touch(','@shaped_touch('))
     code=bench.work/'memory-driver.cpp'
     code.write_text(memory.driver(names))
-    target=['--target=x86_64-unknown-linux-gnu','-Wno-override-module','-O1']
+    target=['--target='+bench.triple,'-Wno-override-module','-O1']
     def one(path):
         obj=path.with_suffix('.o')
         run([bench.cxx,*target,*(['-std=c++20'] if path.suffix=='.cpp' else []),'-c',path,'-o',obj])
@@ -175,6 +177,33 @@ def placed(path):
             made=re.match(r'\s+(%[\w.]+) = ',line)
             if made: out[name,made[1]]=(block,line)
     return out
+
+
+def answers(bench,tool,tag,names,plain,first):
+    # The module as written against the shaped one, and then against the
+    # shaped one once more through the machine stage.
+    code=bench.work/(tag+'-driver.cpp')
+    code.write_text(paths.driver(names))
+    def rename(path):
+        out=path.with_name(path.stem+'-renamed.ll')
+        # Only the private compiler removes the marks on raised work.
+        text=re.sub(r', !pcsections ![0-9]+','',path.read_text())
+        out.write_text(re.sub(r'@(path\d+|touch)\(',r'@shaped_\1(',text))
+        return out
+    def one(path):
+        obj=path.with_suffix('.o')
+        run([bench.cxx,'--target='+bench.triple,'-Wno-override-module','-O1',
+             *(['-std=c++20'] if path.suffix=='.cpp' else []),'-c',path,'-o',obj])
+        return obj
+    base,moved,main_object=bench.pool.map(one,(plain,rename(first),code))
+    program=bench.work/(tag+'-answers')
+    run([bench.cxx,base,moved,main_object,'-o',program])
+    print(run([program]).decode(),end='')
+    # The same shaped module again, through the machine stage.
+    live,_,_=bench.generate(tool,bench.triple,bench.cpu,rename(first),tag+'-machine','live')
+    program=bench.work/(tag+'-machine-answers')
+    run([bench.cxx,base,live,main_object,'-o',program])
+    print(bench.cpu,run([program]).decode(),end='')
 
 
 def branches(bench,ir,tool,study):
@@ -220,7 +249,9 @@ def branches(bench,ir,tool,study):
     before,after=placed(plain),placed(first)
     # Every block here is written after the one that leads to it. Work can
     # sink and rise again, so the counts agree only within what sank.
-    stayed=[k for k in before if k in after]
+    # Addresses fold into their readers and follow them. Those moves are not
+    # counted as work, so only the others are compared with the counters.
+    stayed=[k for k in before if k in after and ' = getelementptr ' not in before[k][1]]
     require(all(name_only.search(before[k][1]) for k in before if k not in after),'an operation vanished')
     rose=[k for k in stayed if after[k][0]<before[k][0]]
     sank=[k for k in stayed if after[k][0]>before[k][0]]
@@ -229,27 +260,26 @@ def branches(bench,ir,tool,study):
     require(raising or not rose,'work rose above a branch')
     require(not raising or any('!noundef' in before[k][1] for k in rose),'no promise was at stake')
     require(not any('!noundef' in after[k][1] for k in rose),'a promise rose above its branch')
-    code=bench.work/(tag+'-driver.cpp')
-    code.write_text(paths.driver(names))
-    def rename(path):
-        out=path.with_name(path.stem+'-renamed.ll')
-        out.write_text(re.sub(r'@(path\d+|touch)\(',r'@shaped_\1(',path.read_text()))
-        return out
-    def one(path):
-        obj=path.with_suffix('.o')
-        run([bench.cxx,'--target=x86_64-unknown-linux-gnu','-Wno-override-module','-O1',
-             *(['-std=c++20'] if path.suffix=='.cpp' else []),'-c',path,'-o',obj])
-        return obj
-    base,moved,main_object=bench.pool.map(one,(plain,rename(first),code))
-    program=bench.work/(tag+'-answers')
-    run([bench.cxx,base,moved,main_object,'-o',program])
-    print(run([program]).decode(),end='')
-    # The same shaped module again, through the machine stage.
-    live,_,_=bench.generate(tool,'x86_64-unknown-linux-gnu','x86-64',rename(first),tag+'-machine','live')
-    program=bench.work/(tag+'-machine-answers')
-    run([bench.cxx,base,live,main_object,'-o',program])
-    print('x86-64',run([program]).decode(),end='')
+    answers(bench,tool,tag,names,plain,first)
     print('branches',study or 'default',json.dumps(dict(b,sink=record['sink'],toll=record['toll_x256'])))
+
+
+def folding(bench,ir,tool):
+    names,text=folds.module(20261224,500)
+    source=bench.work/'folds.ll'
+    source.write_text(text)
+    plain,_=bench.shape(ir,source,'folds-plain',shaping=False)
+    first,record=bench.shape(ir,source,'folds-shaped')
+    again,other=bench.shape(ir,source,'folds-again')
+    require(first.read_bytes()==again.read_bytes() and record==other,'folds two runs differ')
+    require(record['folded']>len(names) and record['stall']['gate']['improved']>len(names)//4,'nothing folded or moved')
+    for phase in ('macro','stall'): ledger(record[phase],'folds '+phase)
+    # Folded operations move with their readers, but none is copied or lost.
+    def work(path):
+        return {n:sorted(re.sub(r'%[\w.]+','%',x) for x in lines) for n,lines in bodies(path.read_text()).items()}
+    require(work(plain)==work(first),'a folded operation was copied or lost')
+    answers(bench,tool,'folds',names,plain,first)
+    print('folds',json.dumps(dict(folded=record['folded'],toll=record['toll_x256'],stall=record['stall']['gate'])))
 
 
 FREQUENCY='''target triple = "aarch64-unknown-linux-gnu"
@@ -386,10 +416,10 @@ def machine(bench,tool,names):
     renamed=bench.work/'memory-source-renamed.ll'
     renamed.write_text(re.sub(r'@(open|closed)(\d+)\(',r'@shaped_\1\2(',plain.read_text()).replace('@touch(','@shaped_touch('))
     jobs=[(triple,cpu,mode) for triple,cpu in (('aarch64-unknown-linux-gnu','apple-m1'),
-          ('aarch64-unknown-linux-gnu','cortex-a53'),('x86_64-unknown-linux-gnu','x86-64')) for mode in ('live','again','audit')]
+          ('aarch64-unknown-linux-gnu','cortex-a53'),(bench.triple,bench.cpu)) for mode in ('live','again','audit')]
     def one(job):
         triple,cpu,mode=job
-        tag='-'.join(('machine',cpu,mode))
+        tag='-'.join(('machine',triple.split('-')[0]+triple.split('-')[1],cpu,mode))
         return job,bench.generate(tool,triple,cpu,renamed,tag,'live' if mode=='again' else mode)
     done=dict(bench.pool.map(one,jobs))
     for triple,cpu in dict.fromkeys(job[:2] for job in jobs):
@@ -403,10 +433,10 @@ def machine(bench,tool,names):
             require(m['strayed_broke_rule']==0,cpu+' a strayed region broke the rule')
             print(cpu,json.dumps(dict(m,macro=record['macro']['gate'],stall=record['stall']['gate'])))
     # The machine stage alone, executed on this host against stock LLVM.
-    base,_,_=bench.generate(tool,'x86_64-unknown-linux-gnu','x86-64',plain,'machine-stock','off')
+    base,_,_=bench.generate(tool,bench.triple,bench.cpu,plain,'machine-stock','off')
     program=bench.work/'machine-answers'
-    run([bench.cxx,base,done['x86_64-unknown-linux-gnu','x86-64','live'][0],bench.work/'memory-driver.o','-o',program])
-    print('x86-64',run([program]).decode(),end='')
+    run([bench.cxx,base,done[bench.triple,bench.cpu,'live'][0],bench.work/'memory-driver.o','-o',program])
+    print(bench.cpu,run([program]).decode(),end='')
 
 
 def main(a):
@@ -431,7 +461,7 @@ def main(a):
         require(first.read_bytes()==again.read_bytes() and record==other,name+' two runs differ')
         for phase in ('macro','stall'): ledger(record[phase],name+' '+phase)
         obj=bench.work/(name+'-shaped.o')
-        run([bench.cxx,'--target=x86_64-unknown-linux-gnu','-O2','-Wno-override-module','-c',first,'-o',obj])
+        run([bench.cxx,'--target='+bench.triple,'-O2','-Wno-override-module','-c',first,'-o',obj])
         answers=bench.work/(name+'-answers')
         run([bench.cxx,'-std=c++20','-O2',tests/reference,obj,'-o',answers])
         print(run([answers]).decode(),end='')
@@ -440,6 +470,7 @@ def main(a):
     bounds(bench,ir)
     names=overlap(bench,ir)
     machine(bench,program,names)
+    folding(bench,ir,program)
     for study in ('','raise'): branches(bench,ir,program,study)
     print('all checks passed')
 
@@ -450,6 +481,8 @@ if __name__=='__main__':
     p.add_argument('work',type=Path,help='output directory that does not exist yet')
     p.add_argument('--include',type=Path,action='append',required=True,help='LLVM headers, repeatable')
     p.add_argument('--link',action='append',required=True,help='LLVM library to link, repeatable')
+    p.add_argument('--native',nargs=2,metavar=('TRIPLE','CPU'),default=('x86_64-unknown-linux-gnu','x86-64'),
+                   help='what this host runs, for the programs that are executed')
     p.add_argument('--cxx',default='clang++')
     p.add_argument('--sanitize',action='store_true')
     p.add_argument('--resources',type=Path,help='Clang resource directory with the sanitizer runtimes')

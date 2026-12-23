@@ -19,6 +19,7 @@ class Folds final {
 public:
     void build(const llvm::Function& function,const llvm::TargetTransformInfo& costs);
     [[nodiscard]] bool has(const llvm::Value& value) const;
+    [[nodiscard]] std::size_t size() const noexcept { return folded_.size(); }
     // What a reader of this value reads: through folded operations and
     // through single-entry PHIs, which are only names. Constants are left
     // out. Each value is listed once, in the order the operands name them.
@@ -35,6 +36,7 @@ public:
     void clear();
     void add(llvm::Instruction& op,unsigned home,bool pinned);
     [[nodiscard]] std::size_t size() const noexcept { return items_.size(); }
+    [[nodiscard]] bool contains(const llvm::Value& op) const { return numbers_.contains(&op); }
     struct Item {
         llvm::Instruction* instruction{};
         unsigned home{};
