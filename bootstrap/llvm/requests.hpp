@@ -133,6 +133,8 @@ private:
         Cost stores_cleared{};
         Cost unequal{};
         Cost lines{};
+        // The most values of the load's bank live where it would be held.
+        Cost peak{};
         bool through_call{};
         bool speculative{};
         llvm::Instruction* place{};
@@ -154,6 +156,8 @@ private:
     // Values live across each call, and the most across any call.
     llvm::DenseMap<const llvm::Instruction*,stx_priroda::Pressure> across_{};
     stx_priroda::Pressure most_across_{};
+    // Places a committed move already holds a value over. Membership only.
+    llvm::DenseSet<const llvm::Instruction*> staged_{};
 
     // The address and what it is made of, while walking. Membership only.
     llvm::DenseSet<const llvm::Value*> needs_{};
@@ -177,7 +181,7 @@ private:
                                              const llvm::Instruction& op,Walk& state,bool legal);
     [[nodiscard]] std::optional<Stop> step(const llvm::LoadInst& load,const llvm::MemoryLocation& where,
                                            const llvm::BasicBlock& from,const llvm::BasicBlock& to,Walk& state);
-    [[nodiscard]] std::optional<Stop> hold_over(const llvm::LoadInst& load,const llvm::Instruction& op);
+    [[nodiscard]] std::optional<Stop> hold_over(const llvm::LoadInst& load,const llvm::Instruction& op,Walk& state);
     [[nodiscard]] Cost lines_of(const llvm::Instruction& op) const;
     void commit(llvm::LoadInst& load,const Walk& state);
 };

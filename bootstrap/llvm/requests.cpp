@@ -38,7 +38,8 @@ constexpr std::array<const char*,static_cast<std::size_t>(Stop::count)> stop_nam
     return llvm::isa<llvm::CallBase>(op) && !llvm::isa<llvm::IntrinsicInst>(op);
 }
 
-// The platform's register budget (rule 9). Inside it a held value is free;
+// The platform's register budget under the pricing in force (rule 9): 28
+// integer and 32 vector on Arm64 by line. Inside it a held value is free;
 // beyond it every value that does not fit is an eviction (rules 2 and 12),
 // which is added work, so the hold is refused.
 [[nodiscard]] Cost room(const Bank bank) {
@@ -59,6 +60,7 @@ void raise(Pressure& live,const Bank bank) noexcept {
 void Requester::prepare(llvm::Function& function,Lives& lives) {
     pressure_.clear();
     across_.clear();
+    staged_.clear();
     most_across_=Pressure{};
     if (!lives.known()) return;
     for (const BasicBlock& block : function) {
@@ -141,11 +143,15 @@ Cost Requester::lines_of(const Instruction& op) const {
 // The value would be live just before op. A call it crosses must keep it in
 // a register the call preserves, and the function may not need more of
 // those than it already does, so that no save is added to its entry.
-std::optional<Stop> Requester::hold_over(const llvm::LoadInst& load,const Instruction& op) {
+std::optional<Stop> Requester::hold_over(const llvm::LoadInst& load,const Instruction& op,Walk& state) {
     const Bank kind=bank(load);
     if (pressure_.empty() || (kind!=Bank::integer && kind!=Bank::vector)) return Stop::registers;
     const llvm::DenseMap<const Instruction*,Pressure>::const_iterator live=pressure_.find(&op);
-    if (live==pressure_.end() || live_in((*live).second,kind)+1U>room(kind)) return Stop::registers;
+    if (live==pressure_.end()) return Stop::registers;
+    state.peak=std::max<Cost>(state.peak,live_in((*live).second,kind));
+    if (live_in((*live).second,kind)+1U>room(kind)) return Stop::registers;
+    // One announcement in flight at a place: holds do not stack.
+    if (staged_.contains(&op)) return Stop::registers;
     const llvm::DenseMap<const Instruction*,Pressure>::const_iterator through=across_.find(&op);
     if (through!=across_.end()) {
         const llvm::DataLayout& layout=load.getDataLayout();
@@ -185,7 +191,7 @@ std::optional<Stop> Requester::passes(const llvm::LoadInst& load,const llvm::Mem
     if (!returns && !(*proofs_).speculates(load,op)) return Stop::unsafe;
     state.lines+=lines_of(op);
     if (state.lines>line_budget) return Stop::cache;
-    if (std::optional<Stop> stop=hold_over(load,op)) return stop;
+    if (std::optional<Stop> stop=hold_over(load,op,state)) return stop;
     state.speculative=state.speculative || !returns;
     state.through_call=state.through_call || is_call(op);
     return std::nullopt;
@@ -242,7 +248,7 @@ Requester::Walk Requester::walk(llvm::LoadInst& load,const bool legal) {
     Instruction* op=load.getPrevNode();
     state.place=&load;
     if (legal) {
-        if (std::optional<Stop> stop=hold_over(load,load)) {
+        if (std::optional<Stop> stop=hold_over(load,load,state)) {
             state.stop=*stop;
             return state;
         }
@@ -319,7 +325,7 @@ Requester::Walk Requester::walk(llvm::LoadInst& load,const bool legal) {
                 return state;
             }
         } else if (legal) {
-            if (std::optional<Stop> stop=hold_over(load,*op)) {
+            if (std::optional<Stop> stop=hold_over(load,*op,state)) {
                 state.stop=*stop;
                 return state;
             }
@@ -355,6 +361,7 @@ void Requester::commit(llvm::LoadInst& load,const Walk& state) {
     for (const Instruction* op : held_) {
         const llvm::DenseMap<const Instruction*,Pressure>::iterator live=pressure_.find(op);
         if (live!=pressure_.end()) raise((*live).second,kind);
+        staged_.insert(op);
     }
     for (const Instruction* op : crossed_) {
         const llvm::DenseMap<const Instruction*,Pressure>::iterator live=across_.find(op);
@@ -431,7 +438,7 @@ void Requester::run(llvm::Function& function,Proofs& proofs,Lives& lives,const F
                     <<stop_names[at(whole.stop)]<<'\t'<<legal.lead<<'\t'<<stop_names[at(legal.stop)]<<'\t'
                     <<legal.placed<<'\t'<<static_cast<unsigned>(legal.through_call)<<'\t'<<whole.calls_passed<<'\t'
                     <<whole.calls_cleared<<'\t'<<whole.stores_passed<<'\t'<<whole.stores_cleared<<'\t'
-                    <<whole.blocks<<'\t'<<whole.unequal<<'\t'<<static_cast<unsigned>(committed)<<'\n';
+                    <<whole.blocks<<'\t'<<whole.unequal<<'\t'<<static_cast<unsigned>(committed)<<'\t'<<legal.peak<<'\n';
         }
         if (!committed) continue;
         ++totals.moved;
