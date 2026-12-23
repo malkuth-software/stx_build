@@ -38,6 +38,10 @@ struct Exposure {
     bool capped{};
 };
 
+// Values that a call standing at this position of the block last scanned
+// evicts. Nothing for any other operation.
+[[nodiscard]] Cost across(const llvm::Instruction& op,Index position,const Lives& lives);
+
 class Windows final {
 public:
     // Price every window but leave its order, for a run that studies the

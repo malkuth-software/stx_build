@@ -18,8 +18,15 @@ void weigh(Dates& total,const Dates& cost,const Visits visits) {
     add(total.padded,scale(cost.padded*unit,visits),ignored);
 }
 
-// Values that a call standing at this position evicts.
-[[nodiscard]] Cost across(const Instruction& op,const Index position,const Lives& lives) {
+[[nodiscard]] bool chain(const Op& first,const Op& next) {
+    if (first.kind!=Kind::arithmetic || next.kind!=Kind::arithmetic) return false;
+    const Instruction& op=*first.instruction;
+    const bool private_value=op.hasOneUse() && *op.user_begin()==next.instruction;
+    return private_value;
+}
+} // namespace
+
+Cost across(const Instruction& op,const Index position,const Lives& lives) {
     if (!llvm::isa<llvm::CallBase>(op) || !emits(op) || !lives.known()) return 0U;
     if (llvm::isa<llvm::IntrinsicInst>(op) && !op.mayReadOrWriteMemory()) return 0U;
     stx_priroda::Pressure live=lives.before(position+1U);
@@ -29,14 +36,6 @@ void weigh(Dates& total,const Dates& cost,const Visits visits) {
     }
     return stx_gate::evicted_by_call(target(),live);
 }
-
-[[nodiscard]] bool chain(const Op& first,const Op& next) {
-    if (first.kind!=Kind::arithmetic || next.kind!=Kind::arithmetic) return false;
-    const Instruction& op=*first.instruction;
-    const bool private_value=op.hasOneUse() && *op.user_begin()==next.instruction;
-    return private_value;
-}
-} // namespace
 
 void Windows::partition(const std::span<Op> block,const Index operands,const Phase phase) {
     jobs_.clear();

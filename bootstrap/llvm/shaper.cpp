@@ -39,6 +39,13 @@ struct Strays {
     Cost broke_rule{};
 };
 
+// What it takes to run a function once: its instructions, and the values
+// that find no register, each with one save and one reload.
+struct Toll {
+    Cost instructions{};
+    Cost evictions{};
+};
+
 struct Report {
     Cost modules{};
     Cost functions{};
@@ -75,6 +82,9 @@ struct Report {
     Cost open_demands{};
     // Functions too large to count what is live in them.
     Cost uncounted_lives{};
+    // One entry to every function, by estimated visits, in 1/256ths.
+    Toll before{};
+    Toll after{};
     Cost stable{};
     Metrics macro{};
     Metrics stall{};
@@ -194,6 +204,10 @@ void deliver(const Report& report) {
        <<",\"bounded_functions\":"<<report.bounded_functions<<",\"bounded_calls\":"<<report.bounded_calls
        <<",\"open_demands\":"<<report.open_demands<<",\"uncounted_lives\":"<<report.uncounted_lives<<",\"stable\":"<<report.stable<<",\"conditions\":"<<report.sinking.branches
        <<",\"sunk\":"<<report.sinking.sunk<<",\"sunk_blocks\":"<<report.sinking.blocks
+       <<",\"toll_x256\":{\"before\":{\"instructions\":"<<report.before.instructions
+       <<",\"saves\":"<<report.before.evictions<<",\"reloads\":"<<report.before.evictions
+       <<"},\"after\":{\"instructions\":"<<report.after.instructions
+       <<",\"saves\":"<<report.after.evictions<<",\"reloads\":"<<report.after.evictions<<"}}"
        <<",\"sink\":";
     print(out,report.sinking);
     out<<",\"macro\":";
@@ -411,6 +425,32 @@ struct Engine {
         report.cfg_depth=std::max<Cost>(report.cfg_depth,data.depth);
     }
 
+    // The whole function as it stands, moved or not.
+    void take_toll(const Function& body,const llvm::BlockFrequencyInfo& frequencies,Toll& total) {
+        const stx_priroda::Budget limits=stx_priroda::budget(target());
+        for (const BasicBlock& block : body) {
+            Cost count=0U;
+            Cost lost=0U;
+            stx_priroda::Pressure peak{};
+            Index position=0U;
+            lives.scan(block);
+            for (const Instruction& op : block) {
+                const stx_priroda::Pressure live=lives.before(position);
+                peak.integer=std::max(peak.integer,live.integer);
+                peak.vector=std::max(peak.vector,live.vector);
+                lost+=across(op,position,lives);
+                count+=static_cast<Cost>(emits(op));
+                ++position;
+            }
+            lost+=std::max(peak.integer,limits.integer_values)-limits.integer_values;
+            lost+=std::max(peak.vector,limits.vector_values)-limits.vector_values;
+            const Visits visit=visits_of(block,frequencies);
+            Index unused=0U;
+            add(total.instructions,scale(count*256U,visit),unused);
+            add(total.evictions,scale(lost*256U,visit),unused);
+        }
+    }
+
     // Written on the terminator, which stays with the block's code through
     // LLVM's later block surgery. A missing number is an unknown one.
     void mark(BasicBlock& block,const Bound& leaving,const Bound& calls) {
@@ -586,6 +626,7 @@ struct Engine {
                         body.hasFnAttribute(llvm::Attribute::Naked);
         llvm::AAResults& aliases=proofs.aliases(body);
         lives.build(body);
+        take_toll(body,proofs.frequencies(body),report.before);
         report.uncounted_lives+=static_cast<Cost>(!lives.known());
         if (!skip && active.sinking) sinker.run(body,layout,proofs,windows,lives,report.sinking);
         const llvm::BlockFrequencyInfo& frequencies=proofs.frequencies(body);
@@ -602,6 +643,9 @@ struct Engine {
         result.cost=traverse(cfg,passages,stx_priroda::budget(target()).issue);
         report.bounded_functions+=static_cast<Cost>(result.cost.upper.has_value());
         if (!skip && active.branches) paths_beyond.run(body,layout,proofs,tails,lives,report.paths);
+        // Counted again from the finished code, not from what was moved.
+        lives.build(body);
+        take_toll(body,proofs.frequencies(body),report.after);
         proofs.retire(body);
         const Cost now=report.macro.changed+report.stall.changed+report.sinking.sunk+report.paths.changed;
         result.changed=now!=moves;
