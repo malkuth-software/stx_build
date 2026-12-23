@@ -17,7 +17,7 @@ add_library(stx_priroda STATIC src/encoder.cpp src/program.cpp src/image.cpp src
 target_compile_features(stx_priroda PUBLIC cxx_std_20)
 add_library(stx_priroda_dispatch STATIC src/dispatch.cpp src/ready.cpp src/residency.cpp)
 target_link_libraries(stx_priroda_dispatch PUBLIC stx_priroda)
-add_library(stx_priroda_stalls STATIC src/bound.cpp src/window.cpp src/blocks.cpp)
+add_library(stx_priroda_stalls STATIC src/bound.cpp src/window.cpp src/blocks.cpp src/reserve.cpp src/stalls.cpp)
 target_link_libraries(stx_priroda_stalls PUBLIC stx_priroda_dispatch)
 add_library(stx_priroda_hierarchy STATIC src/regions.cpp src/hierarchy.cpp src/expand.cpp src/bounds.cpp
             src/validate.cpp)
