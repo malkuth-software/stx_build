@@ -66,8 +66,8 @@ M4, 2026-12-23, compiler at 1bfbbab (the private clang's SHA-256 f51f3eb3…). W
 
 | Origin | Loads | Weighted | Structural lead ≥ 4 (weighted) | Legal lead that lasts (weighted) |
 |---|---|---|---|---|
-| computed | 48.9% | 4.8% | 3.8% | |
-| carried | 16.0% | 36.9% | 34.6% | |
+| computed | 48.9% | 4.8% | 2.8% | 0.1% (377 loads) |
+| carried | 16.0% | 36.9% | 35.6% | 9.3% (109 loads) |
 | enclosed | 35.1% | 58.3% | 0 | 0 |
 | computed and carried | | | 38.4% (31,474 loads) | 9.3% (486 loads) |
 
