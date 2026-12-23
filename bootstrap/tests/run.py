@@ -115,7 +115,7 @@ def bodies(text):
     for m in re.finditer(r'^define [^\n]*@([\w.]+)\([^\n]*\{\n(.*?)^\}',text,re.M|re.S):
         # The advisory mark is the only text the scheduler may add. The
         # printer numbers metadata by first use, so those numbers can shift.
-        lines=[re.sub(r', !stx\.ready ![0-9]+','',line) for line in m[2].splitlines()]
+        lines=[re.sub(r', !stx\.(?:ready|settled) ![0-9]+','',line) for line in m[2].splitlines()]
         out[m[1]]=[re.sub(r'(!\w+) ![0-9]+',r'\1',line) for line in lines]
     return out
 

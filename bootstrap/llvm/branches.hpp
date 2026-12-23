@@ -36,6 +36,8 @@ struct Paths {
     Cost changed{};
     Cost risen{};
     Cost risen_loads{};
+    // Blocks that received raised work and are marked for the back end.
+    Cost settled{};
     // Work in a later block that may not rise, by reason.
     Cost held_loads{};
     Cost held_stores{};
@@ -77,6 +79,6 @@ private:
     [[nodiscard]] Index rise(Index site,Proofs& proofs,Paths& totals) const;
     void control(Proofs& proofs,Paths& totals);
     void weigh(stx_gate::Dates& total,std::span<const stx_gate::Dates> exits) const;
-    void commit(Paths& totals);
+    void commit(unsigned settled,Paths& totals);
 };
 } // namespace stx_boot

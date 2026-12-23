@@ -1,6 +1,7 @@
 #include "shaper.hpp"
 #include "index.hpp"
 #include <boundary.hpp>
+#include <ready_bridge.hpp>
 #include "branches.hpp"
 #include "windows.hpp"
 #include <llvm/CodeGen/MachineBasicBlock.h>
@@ -105,7 +106,7 @@ void print(llvm::raw_ostream& out,const Paths& data) {
     out<<"{\"paths\":"<<data.paths<<",\"blocks\":"<<data.blocks<<",\"passed_over\":"<<data.passed_over
        <<",\"sites\":"<<data.sites<<",\"exits\":"<<data.exits<<",\"exits_earlier\":"<<data.exits_earlier
        <<",\"changed\":"<<data.changed<<",\"risen\":"<<data.risen<<",\"risen_loads\":"<<data.risen_loads
-       <<",\"held_loads\":"<<data.held_loads<<",\"held_stores\":"<<data.held_stores
+       <<",\"settled\":"<<data.settled<<",\"held_loads\":"<<data.held_loads<<",\"held_stores\":"<<data.held_stores
        <<",\"constrained\":"<<data.constrained
        <<",\"ends\":{\"call\":"<<ends.call<<",\"ordered\":"<<ends.ordered<<",\"effect\":"<<ends.effect
        <<",\"marker\":"<<ends.marker<<",\"opaque\":"<<ends.opaque<<",\"join\":"<<ends.join
@@ -536,6 +537,13 @@ Hints hints(const llvm::Function& function,const llvm::MachineBasicBlock* block)
     if (!value) return Hints{};
     const Index mask=static_cast<Index>((*value).getLimitedValue(15U));
     return Hints{mask%4U,mask/4U};
+}
+
+bool settled(const llvm::MachineBasicBlock& block) noexcept {
+    const llvm::BasicBlock* ir=block.getBasicBlock();
+    if (!stx_boot::current || !ir || !(*ir).getTerminator()) return false;
+    const bool marked=(*(*ir).getTerminator()).hasMetadata("stx.settled");
+    return marked;
 }
 
 void report(const Outcome& outcome) noexcept {

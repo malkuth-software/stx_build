@@ -29,6 +29,13 @@ def ir_overlay(text):
     stx_boot::reshape(*TheModule);''')
 
 
+def keep_raised(text):
+    # LLVM's sinking pass would undo every raise that a price allowed.
+    text=replace(text,'using namespace llvm;','#include "ready_bridge.hpp"\nusing namespace llvm;')
+    head='bool MachineSinking::ProcessBlock(MachineBasicBlock &MBB) {\n'
+    return replace(text,head,head+'  if (stx_llvm::settled(MBB))\n    return false;\n')
+
+
 def build(a):
     for key in ('stock','adapter','engine','libraries','output'):
         setattr(a,key,getattr(a,key).resolve())
@@ -44,6 +51,7 @@ def build(a):
     db=json.loads((stock/'compile_commands.json').read_bytes())
     changes=(
         ('llvm/lib/CodeGen/MachineScheduler.cpp','lib/libLLVMCodeGen.a',modify),
+        ('llvm/lib/CodeGen/MachineSink.cpp','lib/libLLVMCodeGen.a',keep_raised),
         ('clang/lib/CodeGen/BackendUtil.cpp','lib/libclangCodeGen.a',ir_overlay),
     )
     libs={}
@@ -72,7 +80,7 @@ def build(a):
                    stock,work/(original.stem+'.log'))
             marker.write_text(key)
         archive=work/Path(lib).name
-        shutil.copyfile(stock/lib,archive)
+        if lib not in libs: shutil.copyfile(stock/lib,archive)
         invoke(['llvm-ar','rcs',archive,obj],work,work/('archive-'+original.stem+'.log'))
         if subprocess.check_output(['llvm-ar','t',archive])!=subprocess.check_output(['llvm-ar','t',stock/lib]):
             raise RuntimeError('archive order changed')

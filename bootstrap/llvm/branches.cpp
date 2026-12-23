@@ -185,7 +185,7 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
             totals.exits_earlier+=static_cast<Cost>(after[k].minimum<before[k].minimum ||
                                                     after[k].padded<before[k].padded);
         }
-        if (won) commit(totals);
+        if (won) commit(function.getContext().getMDKindID("stx.settled"),totals);
     }
     ops_.clear();
     stretches_.clear();
@@ -244,7 +244,7 @@ void Branches::weigh(Dates& total,const std::span<const Dates> exits) const {
     }
 }
 
-void Branches::commit(Paths& totals) {
+void Branches::commit(const unsigned settled,Paths& totals) {
     ++totals.changed;
     const std::span<const Index> route=planner_.route();
     Index block=static_cast<Index>(stretches_.size()-1U);
@@ -268,6 +268,11 @@ void Branches::commit(Paths& totals) {
         op.dropUBImplyingAttrsAndMetadata();
         op.updateLocationAfterHoist();
         ++totals.risen;
+        Instruction& end=*(*op.getParent()).getTerminator();
+        if (!end.getMetadata(settled)) {
+            end.setMetadata(settled,llvm::MDNode::get(end.getContext(),{}));
+            ++totals.settled;
+        }
         totals.risen_loads+=static_cast<Cost>(ops_[site].kind==Kind::load);
         // A single-entry PHI of a block now below is no name to use here.
         for (llvm::Use& operand : op.operands()) {

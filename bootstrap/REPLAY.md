@@ -25,7 +25,7 @@ clang++ -std=c++20 -O3 -DNDEBUG -Wall -Wextra -Wshadow -Wconversion -pedantic -f
 python3 -B tools/compiler.py "$STOCK" "$PWD/../scheduler" "$CORE" private/engine private/shaper
 ```
 
-The builder derives temporary versions of two compiler files in its own workspace. The optimization-pipeline hook runs after the ordinary IR optimizations. The pre-allocation hook connects block demand to the live ready queue. These temporary versions are used to construct the private round-two driver only. All three rounds use the same unmodified input source tree.
+The builder derives temporary versions of three compiler files in its own workspace. The optimization-pipeline hook runs after the ordinary IR optimizations. The pre-allocation hook connects block demand to the live ready queue. The hook in LLVM's machine sinking pass keeps it away from blocks that received raised work. These temporary versions are used to construct the private round-two driver only. All three rounds use the same unmodified input source tree.
 
 ## Timed work
 
