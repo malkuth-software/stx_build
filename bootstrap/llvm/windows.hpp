@@ -44,6 +44,9 @@ struct Exposure {
 
 class Windows final {
 public:
+    // Price every window but leave its order, for a run that studies the
+    // other stages alone.
+    void hold() noexcept { held_=true; }
     // The list contains one complete block, including its terminator.
     // Each pass repacks only that block, keeping all barriers and SSA.
     [[nodiscard]] Exposure run(std::span<Op> block,Phase phase,llvm::AAResults& aliases,Visits visits,
@@ -70,6 +73,7 @@ private:
     std::vector<Delayed> delayed_{};
     Binder binder_{};
     stx_gate::Planner planner_{stx_gate::Source::planner};
+    bool held_{};
 
     void partition(std::span<Op> block,Index operands,Phase phase);
     void commit(std::span<Op> block,llvm::Instruction& end,Metrics& totals);

@@ -251,7 +251,11 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
         }
         partition(window,static_cast<Index>(operands),phase);
         binder_.bind(window,owner_,aliases,totals.memory,planner_);
-        const stx_gate::Decision decision=planner_.settle();
+        stx_gate::Decision decision{};
+        if (held_) {
+            decision.before=planner_.present();
+            decision.proposed=decision.before;
+        } else decision=planner_.settle();
         const bool won=decision.verdict==stx_gate::Verdict::improved;
         const stx_gate::Price& kept=won?decision.proposed:decision.before;
         const Budget limits=stx_priroda::budget(target);

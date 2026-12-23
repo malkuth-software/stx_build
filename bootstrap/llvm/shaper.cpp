@@ -224,7 +224,30 @@ struct Child {
     return llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(llvm::Type::getInt64Ty(context),*value));
 }
 
+// Which IR stages may move work. All of them, unless a study asks for less.
+// The machine stage has its own switch. Prices and demands are always
+// taken, so that it sees the same inputs in every case.
+struct Stages {
+    bool windows{};
+    bool branches{};
+};
+
+[[nodiscard]] std::optional<Stages> stages() {
+    const char* setting=std::getenv("STX_SHAPING");
+    if (!setting) return std::nullopt;
+    const std::string_view name(setting);
+    if (name=="on") return Stages{true,true};
+    if (name=="windows") return Stages{true,false};
+    if (name=="branches") return Stages{false,true};
+    if (name=="demands") return Stages{false,false};
+    return std::nullopt;
+}
+
 struct Engine {
+    explicit Engine(const Stages chosen) : active(chosen) {
+        if (!active.windows) windows.hold();
+    }
+    const Stages active;
     Report report{};
     std::unique_ptr<llvm::MemoryBuffer> image{};
     std::optional<View> index{};
@@ -537,7 +560,7 @@ struct Engine {
         const bool skip=body.hasFnAttribute(llvm::Attribute::OptimizeNone) ||
                         body.hasFnAttribute(llvm::Attribute::Naked);
         llvm::AAResults& aliases=proofs.aliases(body);
-        if (!skip) windows.sink(body,layout,aliases,report.branches);
+        if (!skip && active.windows) windows.sink(body,layout,aliases,report.branches);
         const llvm::BlockFrequencyInfo& frequencies=proofs.frequencies(body);
         const llvm::PostDominatorTree& after=proofs.followers(body);
         paths_in(body);
@@ -551,7 +574,7 @@ struct Engine {
         }
         result.cost=traverse(cfg,passages,stx_priroda::budget(target).issue);
         report.bounded_functions+=static_cast<Cost>(result.cost.upper.has_value());
-        if (!skip) paths_beyond.run(body,layout,proofs,tails,report.paths);
+        if (!skip && active.branches) paths_beyond.run(body,layout,proofs,tails,report.paths);
         proofs.retire(body);
         const Cost now=report.macro.changed+report.stall.changed+report.branches.delayed+report.paths.changed;
         result.changed=now!=moves;
@@ -606,9 +629,9 @@ thread_local std::unique_ptr<Engine> current{};
 } // namespace
 
 Scope::Scope() {
-    const char* setting=std::getenv("STX_SHAPING");
-    if (!setting || std::string_view(setting)!="on" || current) return;
-    current=std::make_unique<Engine>();
+    const std::optional<Stages> chosen=stages();
+    if (!chosen || current) return;
+    current=std::make_unique<Engine>(*chosen);
     active_=true;
 }
 
