@@ -94,6 +94,15 @@ constexpr unsigned most_values=65536U;
 }
 thread_local bool tracing=false;
 
+// Study only, off by default: STX_REGISTERS_REGION splits values around
+// loops (hot_loop, quiet_loop, carve). On the twelve Clang files it moved
+// the weighted reloads from 21,616 to 21,160 and the weighted spills from
+// 7,378 to 8,619 (greedy: 9,261 and 2,685), so it is not the default.
+[[nodiscard]] bool region_split() {
+    static const bool on=flag("STX_REGISTERS_REGION");
+    return on;
+}
+
 [[nodiscard]] bool verifying() {
     static const bool wanted=flag("STX_REGISTERS_VERIFY");
     return wanted;
@@ -123,6 +132,9 @@ struct Totals {
     std::uint64_t split{};
     std::uint64_t spilled{};
     std::uint64_t recolored{};
+    std::uint64_t carved{};
+    std::uint64_t regions{};
+    std::uint64_t overran{};
 };
 thread_local Totals totals{};
 
@@ -292,9 +304,16 @@ private:
     [[nodiscard]] std::uint64_t partner_weight(MCRegister physical) const;
     void find_partners(Register reg);
     [[nodiscard]] Distance next_use(Register reg,SlotIndex point) const;
-    [[nodiscard]] std::uint64_t cost(Register reg,MCRegister taken);
+    [[nodiscard]] std::uint64_t cost(Register reg,MCRegister taken,SlotIndex point);
+    [[nodiscard]] const llvm::MachineLoop* quiet_loop(Register reg,SlotIndex point) const;
+    [[nodiscard]] std::uint64_t visits(const MachineBasicBlock* block) const;
+    [[nodiscard]] bool carve(Register reg,const llvm::MachineLoop& loop,llvm::SmallVectorImpl<Register>& made,bool inside_keeps);
+    [[nodiscard]] const llvm::MachineLoop* hot_loop(Register reg) const;
+    [[nodiscard]] const llvm::MachineLoop* home(Register reg) const;
+    [[nodiscard]] unsigned depth(Register reg) const;
+    [[nodiscard]] bool fits_region(const LiveInterval& interval,const llvm::MachineLoop& loop) const;
     void collect(const LiveInterval& value,MCRegister physical,llvm::SmallVectorImpl<Register>& blocking,bool& spillable);
-    void give_up(Register reg,llvm::SmallVectorImpl<Register>& made,MCRegister taken);
+    void give_up(Register reg,llvm::SmallVectorImpl<Register>& made,MCRegister taken,SlotIndex point);
     [[nodiscard]] bool split(Register reg,llvm::SmallVectorImpl<Register>& made);
     [[nodiscard]] MCRegister recolor(const LiveInterval& value);
     [[nodiscard]] Stage stage(Register reg) const;
@@ -310,6 +329,12 @@ private:
     std::unique_ptr<llvm::SplitEditor> editor_{};
     std::priority_queue<Waiting,std::vector<Waiting>,Later> queue_{};
     std::vector<Stage> stages_{};
+    // The loop a value was split to live inside, which it is never split
+    // around again; looked up by register, never iterated.
+    std::vector<const llvm::MachineLoop*> homes_{};
+    // How many region splits made the value, from the value it began as;
+    // at most four, which bounds the walk.
+    std::vector<unsigned char> depths_{};
     std::vector<Partner> partners_{};
     llvm::DenseMap<const llvm::MachineLoop*,Window> windows_{};
     Window line_{};
@@ -373,6 +398,8 @@ void Assignment::releaseMemory() {
     windows_.clear();
     partners_.clear();
     stages_.clear();
+    homes_.clear();
+    depths_.clear();
     while (!queue_.empty()) queue_.pop();
 }
 
@@ -409,6 +436,11 @@ void Assignment::LRE_WillShrinkVirtReg(const Register reg) {
 
 void Assignment::LRE_DidCloneVirtReg(const Register made,const Register from) {
     set_stage(made,stage(from));
+    const unsigned at=made.virtRegIndex();
+    if (at>=homes_.size()) homes_.resize(at+1U,nullptr);
+    homes_[at]=home(from);
+    if (at>=depths_.size()) depths_.resize(at+1U,0U);
+    depths_[at]=static_cast<unsigned char>(depth(from));
 }
 
 void Assignment::enqueueImpl(const LiveInterval* const interval) {
@@ -650,7 +682,162 @@ bool Assignment::split(const Register reg,llvm::SmallVectorImpl<Register>& made)
 // else a value over several blocks is split once into its blocks, else it
 // is spilled. taken is the register being freed, absent for the incoming
 // value, which holds none.
-void Assignment::give_up(const Register reg,llvm::SmallVectorImpl<Register>& made,const MCRegister taken) {
+// A block's estimated visits per entry to the function, in 1/256ths, at
+// least one.
+std::uint64_t Assignment::visits(const MachineBasicBlock* block) const {
+    const double relative=(*frequencies_).getBlockFreqRelativeToEntryBlock(block);
+    return std::max<std::uint64_t>(1U,static_cast<std::uint64_t>(relative*256.0+0.5));
+}
+
+unsigned Assignment::depth(const Register reg) const {
+    const unsigned at=reg.virtRegIndex();
+    return at<depths_.size()?depths_[at]:0U;
+}
+
+const llvm::MachineLoop* Assignment::home(const Register reg) const {
+    const unsigned at=reg.virtRegIndex();
+    return at<homes_.size()?homes_[at]:nullptr;
+}
+
+// A loop a value may be split around: one way in from a preheader where it
+// is live into the header, and every exit it is live into reached only
+// from the loop.
+bool Assignment::fits_region(const LiveInterval& interval,const llvm::MachineLoop& loop) const {
+    // Only a value with one definition: where several meet, the copies at
+    // the loop's edges can be read where the value has none.
+    if (interval.getNumValNums()!=1U) return false;
+    // The value comes into the loop from outside only through a preheader.
+    const MachineBasicBlock* preheader=loop.getLoopPreheader();
+    for (const MachineBasicBlock* from : (*loop.getHeader()).predecessors()) {
+        if (loop.contains(from) || !(*LIS).isLiveOutOfMBB(interval,from)) continue;
+        if (from!=preheader) return false;
+    }
+    llvm::SmallVector<MachineBasicBlock*,8> exits{};
+    loop.getExitBlocks(exits);
+    for (const MachineBasicBlock* exit : exits) {
+        if (!(*LIS).isLiveInToMBB(interval,exit)) continue;
+        for (const MachineBasicBlock* from : (*exit).predecessors()) {
+            if (!loop.contains(from) || !(*LIS).isLiveOutOfMBB(interval,from)) return false;
+        }
+    }
+    // A value undefined on some way into a block it is live into (LLVM
+    // allows that for undefined reads) is left whole: the copies at the
+    // loop's edges would read it where it has no value.
+    for (const MachineBasicBlock* block : loop.blocks()) {
+        if (!(*LIS).isLiveInToMBB(interval,block)) continue;
+        for (const MachineBasicBlock* from : (*block).predecessors()) {
+            if (!(*LIS).isLiveOutOfMBB(interval,from)) return false;
+        }
+    }
+    return true;
+}
+
+// The loop the value should keep a register in when it cannot keep one
+// everywhere: of the outermost loops around its reads and writes, inside
+// the loop it was split to live in if any, the one whose header runs most,
+// provided the value also lives outside it.
+const llvm::MachineLoop* Assignment::hot_loop(const Register reg) const {
+    const LiveInterval& interval=(*LIS).getInterval(reg);
+    const llvm::MachineLoop* within=home(reg);
+    const llvm::MachineLoop* best=nullptr;
+    std::uint64_t best_visits=0U;
+    for (const llvm::MachineOperand& operand : (*MRI).reg_nodbg_operands(reg)) {
+        const MachineBasicBlock* block=(*operand.getParent()).getParent();
+        const llvm::MachineLoop* loop=(*loops_).getLoopFor(block);
+        if (!loop) continue;
+        // The outermost loop around the block, below the value's home.
+        while ((*loop).getParentLoop() && (*loop).getParentLoop()!=within) loop=(*loop).getParentLoop();
+        if (loop==within || (within && !(*within).contains(loop))) continue;
+        const std::uint64_t runs=visits((*loop).getHeader());
+        if (best && runs<=best_visits) continue;
+        // It must live outside the loop too, or there is nothing to split.
+        bool outside=false;
+        for (const llvm::MachineOperand& other : (*MRI).reg_nodbg_operands(reg)) {
+            if (!(*loop).contains((*other.getParent()).getParent())) outside=true;
+        }
+        if (!outside || !fits_region(interval,*loop)) continue;
+        best=loop;
+        best_visits=runs;
+    }
+    return best;
+}
+
+// The outermost loop around the point that the value is live into and
+// never reads or writes inside, with a preheader and with every exit the
+// value is live into reached only from the loop. Giving up its register
+// there costs a save before the loop and a reload at those exits, and the
+// value keeps its register everywhere else.
+const llvm::MachineLoop* Assignment::quiet_loop(const Register reg,const SlotIndex point) const {
+    if (!point.isValid()) return nullptr;
+    const MachineBasicBlock* place=(*LIS).getMBBFromIndex(point);
+    const LiveInterval& interval=(*LIS).getInterval(reg);
+    const llvm::MachineLoop* loop=(*loops_).getLoopFor(place);
+    const llvm::MachineLoop* best=nullptr;
+    while (loop) {
+        bool used=false;
+        for (const llvm::MachineOperand& operand : (*MRI).reg_nodbg_operands(reg)) {
+            if ((*loop).contains((*operand.getParent()).getParent())) used=true;
+        }
+        if (used || !(*LIS).isLiveInToMBB(interval,(*loop).getHeader())) break;
+        if (fits_region(interval,*loop)) best=loop;
+        loop=(*loop).getParentLoop();
+    }
+    return best;
+}
+
+// The value's part inside the loop becomes a value of its own, which then
+// competes as any other and is spilled if it finds no register: a save at
+// the end of the preheader and a reload at the top of each exit it is live
+// into. The rest keeps the value's name and stage.
+bool Assignment::carve(const Register reg,const llvm::MachineLoop& loop,llvm::SmallVectorImpl<Register>& made,
+                       const bool inside_keeps) {
+    const LiveInterval& interval=(*LIS).getInterval(reg);
+    (*analysis_).analyze(&interval);
+    llvm::LiveRangeEdit edit(&interval,made,*function_,*LIS,VRM,this,&DeadRemats);
+    (*editor_).reset(edit,llvm::SplitEditor::SM_Speed);
+    (*editor_).openIntv();
+    MachineBasicBlock* preheader=loop.getLoopPreheader();
+    if (preheader && (*LIS).isLiveOutOfMBB(interval,preheader)) (void)(*editor_).enterIntvAtEnd(*preheader);
+    for (MachineBasicBlock* block : loop.blocks()) {
+        const SlotIndex start=(*LIS).getMBBStartIdx(block);
+        const SlotIndex end=(*LIS).getMBBEndIdx(block);
+        if (!(*LIS).isLiveInToMBB(interval,block) && !interval.overlaps(start,end)) continue;
+        (*editor_).useIntv(start,end);
+    }
+    llvm::SmallVector<MachineBasicBlock*,8> exits{};
+    loop.getExitBlocks(exits);
+    for (MachineBasicBlock* exit : exits) {
+        if ((*LIS).isLiveInToMBB(interval,exit)) (void)(*editor_).leaveIntvAtTop(*exit);
+    }
+    llvm::SmallVector<unsigned,8> map{};
+    (*editor_).finish(&map);
+    (*debug_).splitRegister(reg,edit.regs(),*LIS);
+    if (tracing) {
+        llvm::errs()<<"  pieces of "<<llvm::printReg(reg,TRI)<<':';
+        for (unsigned k=0U;k<edit.size();++k) llvm::errs()<<' '<<llvm::printReg(edit.get(k),TRI)<<'/'<<map[k];
+        llvm::errs()<<'\n';
+    }
+    const llvm::MachineLoop* outer=home(reg);
+    const unsigned next=depth(reg)+1U;
+    for (unsigned k=0U;k<edit.size();++k) {
+        const Register piece=edit.get(k);
+        const unsigned at=piece.virtRegIndex();
+        if (at>=homes_.size()) homes_.resize(at+1U,nullptr);
+        if (at>=depths_.size()) depths_.resize(at+1U,0U);
+        depths_[at]=static_cast<unsigned char>(next);
+        if (map[k]==0U) {
+            set_stage(piece,stage(reg));
+            homes_[at]=outer;
+        } else {
+            // Inside: a value that keeps competing there, or one to spill.
+            set_stage(piece,inside_keeps?Stage::fresh:Stage::divided);
+            homes_[at]=&loop;
+        }
+    }
+    return !edit.empty();
+}
+
+void Assignment::give_up(const Register reg,llvm::SmallVectorImpl<Register>& made,const MCRegister taken,const SlotIndex point) {
     if ((*VRM).hasPhys(reg)) {
         const LiveInterval& held=(*LIS).getInterval(reg);
         (*Matrix).unassign(held);
@@ -666,6 +853,15 @@ void Assignment::give_up(const Register reg,llvm::SmallVectorImpl<Register>& mad
         }
     }
     const LiveInterval& interval=(*LIS).getInterval(reg);
+    if (stage(reg)==Stage::fresh && region_split() && depth(reg)<4U) {
+        const llvm::MachineLoop* loop=quiet_loop(reg,point);
+        if (loop && carve(reg,*loop,made,false)) {
+            ++totals.carved;
+            if (tracing) llvm::errs()<<"  carved "<<llvm::printReg(reg,TRI)<<" out of the loop at "<<printMBBReference(*(*loop).getHeader())<<'\n';
+            (*Matrix).invalidateVirtRegs();
+            return;
+        }
+    }
     if (stage(reg)==Stage::fresh && !(*LIS).intervalIsInOneMBB(interval)) {
         if (split(reg,made)) {
             ++totals.split;
@@ -731,7 +927,7 @@ MCRegister Assignment::recolor(const LiveInterval& value) {
 // anything changes: none if it can move to another free register, one
 // reload or save per block it would be split into, else one per read and
 // write of the value. taken is the register being freed.
-std::uint64_t Assignment::cost(const Register reg,const MCRegister taken) {
+std::uint64_t Assignment::cost(const Register reg,const MCRegister taken,const SlotIndex point) {
     const LiveInterval& interval=(*LIS).getInterval(reg);
     if ((*VRM).hasPhys(reg)) {
         const MCRegister current=(*VRM).getPhys(reg);
@@ -739,6 +935,18 @@ std::uint64_t Assignment::cost(const Register reg,const MCRegister taken) {
         for (const MCRegister physical : order) {
             if (physical==current || (taken && (*TRI).regsOverlap(physical,taken))) continue;
             if ((*Matrix).checkInterference(interval,physical)==LiveRegMatrix::IK_Free) return 0U;
+        }
+    }
+    if (stage(reg)==Stage::fresh && region_split() && depth(reg)<4U) {
+        const llvm::MachineLoop* loop=quiet_loop(reg,point);
+        if (loop) {
+            std::uint64_t edges=eviction()==Evict::visits?visits((*loop).getLoopPreheader()):1U;
+            llvm::SmallVector<MachineBasicBlock*,8> exits{};
+            (*loop).getExitBlocks(exits);
+            for (const MachineBasicBlock* exit : exits) {
+                if ((*LIS).isLiveInToMBB(interval,exit)) edges=saturating_sum(edges,eviction()==Evict::visits?visits(exit):1U);
+            }
+            return edges;
         }
     }
     // By default each instruction counts the estimated visits of its block
@@ -787,8 +995,20 @@ Picked Assignment::choose(const LiveInterval& value,llvm::SmallVectorImpl<Regist
         if (best_weight!=0U) ++totals.preferred;
         return Picked{Kind::assign,best};
     }
+    // Before anything is given up, a value that cannot have one register
+    // everywhere is split around the loop it is used in most, so that it
+    // competes for a register there apart from the rest of its life.
+    if (stage(reg)==Stage::fresh && region_split() && depth(reg)<4U && !(*LIS).intervalIsInOneMBB(value)) {
+        const llvm::MachineLoop* loop=hot_loop(reg);
+        if (loop && carve(reg,*loop,made,true)) {
+            ++totals.regions;
+            if (tracing) llvm::errs()<<"  split "<<llvm::printReg(reg,TRI)<<" around the loop at "<<printMBBReference(*(*loop).getHeader())<<'\n';
+            (*Matrix).invalidateVirtRegs();
+            return Picked{Kind::gave_up,MCRegister()};
+        }
+    }
     const SlotIndex point=value.beginIndex();
-    const Price own{cost(reg,MCRegister()),next_use(reg,point)};
+    const Price own{cost(reg,MCRegister(),SlotIndex()),next_use(reg,point)};
     Candidate chosen{};
     bool have=false;
     for (const MCRegister physical : order) {
@@ -802,7 +1022,7 @@ Picked Assignment::choose(const LiveInterval& value,llvm::SmallVectorImpl<Regist
         for (const Register other : candidate.blocking) {
             const Distance distance=next_use(other,point);
             if (first || further(candidate.price.distance,distance)) candidate.price.distance=distance;
-            candidate.price.instructions=saturating_sum(candidate.price.instructions,cost(other,physical));
+            candidate.price.instructions=saturating_sum(candidate.price.instructions,cost(other,physical,point));
             first=false;
         }
         if (!have || sooner(candidate.price,chosen.price)) {
@@ -818,7 +1038,7 @@ Picked Assignment::choose(const LiveInterval& value,llvm::SmallVectorImpl<Regist
         llvm::errs()<<" stage "<<static_cast<unsigned>(stage(reg))<<'\n';
     }
     if (have && (!value.isSpillable() || sooner(chosen.price,own))) {
-        for (const Register other : chosen.blocking) give_up(other,made,chosen.reg);
+        for (const Register other : chosen.blocking) give_up(other,made,chosen.reg,point);
         (*Matrix).invalidateVirtRegs();
         if ((*Matrix).checkInterference(value,chosen.reg)!=LiveRegMatrix::IK_Free)
             llvm::report_fatal_error("a register given up is still taken");
@@ -829,7 +1049,7 @@ Picked Assignment::choose(const LiveInterval& value,llvm::SmallVectorImpl<Regist
         if (moved) return Picked{Kind::assign,moved};
         return Picked{Kind::failed,MCRegister()};
     }
-    give_up(reg,made,MCRegister());
+    give_up(reg,made,MCRegister(),SlotIndex());
     return Picked{Kind::gave_up,MCRegister()};
 }
 
@@ -853,6 +1073,8 @@ bool Assignment::allocate() {
         if ((*MRI).reg_nodbg_empty(reg) || !(*LIS).hasInterval(reg)) continue;
         enqueue(&(*LIS).getInterval(reg));
     }
+    std::uint64_t steps=0U;
+    const std::uint64_t limit=64U*static_cast<std::uint64_t>(count)+4096U;
     for (;;) {
         const LiveInterval* next=dequeue();
         if (!next) return true;
@@ -864,6 +1086,14 @@ bool Assignment::allocate() {
             continue;
         }
         (*Matrix).invalidateVirtRegs();
+        // A bound on the walk: every value is taken a bounded number of
+        // times; past this the function is abandoned to greedy.
+        ++steps;
+        if (steps>limit) {
+            ++totals.overran;
+            return false;
+        }
+        if (tracing) llvm::errs()<<"take "<<llvm::printReg(reg,TRI)<<' '<<value<<" stage "<<static_cast<unsigned>(stage(reg))<<'\n';
         llvm::SmallVector<Register,4> made{};
         const Picked picked=choose(value,made);
         if (picked.kind==Kind::failed) return false;
@@ -938,6 +1168,8 @@ bool Assignment::runOnMachineFunction(llvm::MachineFunction& function) {
     editor_=std::make_unique<llvm::SplitEditor>(*analysis_,*LIS,*VRM,dominators,*frequencies_,*aux_);
     measure_loops(function);
     stages_.assign((*MRI).getNumVirtRegs(),Stage::fresh);
+    homes_.assign((*MRI).getNumVirtRegs(),nullptr);
+    depths_.assign((*MRI).getNumVirtRegs(),0U);
     const std::size_t before=instructions(function);
 
     owner.handled=true;
@@ -963,7 +1195,7 @@ bool Assignment::doFinalization(llvm::Module&) {
                     <<" abandoned_added "<<t.abandoned_added<<" abandoned_merged "<<t.abandoned_merged<<" taken "<<t.taken
                     <<" preferred "<<t.preferred<<" merged "<<t.merged<<" refused_value "<<t.refused_value
                     <<" refused_class "<<t.refused_class<<" refused_lanes "<<t.refused_lanes<<" evicted "<<t.evicted
-                    <<" moved "<<t.moved<<" split "<<t.split<<" spilled "<<t.spilled<<" recolored "<<t.recolored<<'\n';
+                    <<" moved "<<t.moved<<" split "<<t.split<<" spilled "<<t.spilled<<" recolored "<<t.recolored<<" carved "<<t.carved<<" regions "<<t.regions<<" overran "<<t.overran<<'\n';
     }
     totals=Totals{};
     return false;

@@ -185,7 +185,7 @@ def report_static(res):
         t=T[v]; left=t['left_assembly']+t['left_class']+t['left_size']
         print(f"  {v[0]:8} functions {t['functions']} handled {t['handled']} left {left} ({100.0*left/max(1,t['functions']):.2f}%: asm {t['left_assembly']} class {t['left_class']} size {t['left_size']})"
               f" abandoned {t['abandoned']} ({100.0*t['abandoned']/max(1,t['functions']):.2f}%, kept {t['abandoned_added']} instructions, {t['abandoned_merged']} merges)")
-        print('     '+' '.join(f"{k} {t[k]}" for k in('taken','preferred','merged','refused_value','refused_class','refused_lanes','evicted','moved','split','spilled','recolored')))
+        print('     '+' '.join(f"{k} {t[k]}" for k in('taken','preferred','merged','refused_value','refused_class','refused_lanes','evicted','moved','split','spilled','recolored','carved','regions')))
     print('\ncallee-saved registers: functions Priroda allocated that write one greedy did not, same order')
     for o in sorted({v[0] for v in VERSIONS if v[1]=='own'}):
         more=0; fewer=0; regs=0; seen=0
