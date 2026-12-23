@@ -23,6 +23,24 @@ MINOR="""\
 MINOR_WANT={'cycles':16,'working':2,'stalled':14,
             'kinds':{'dependency':9,'drain':4,'front end':1}}
 
+# In order, a store that cannot leave (issued 361, committed 400), a subs
+# done at 365 that commits behind it at 401, and an add that reads the subs.
+# 360 front end, 363-364 the add waits on the subs, 365-399 on the store
+# (full queue), 400 on the subs again (the store has left; the subs commits
+# next), 402-405 drain.
+QUEUE="""\
+ 359000: global: MinorTrace: inputIndex=0 havePC=1 predictionSeqNum=1 insts=(0/1.1/1/1,0/1.1/1/2)
+ 359000: global: MinorTrace: inputIndex=0 havePC=1 predictionSeqNum=1 insts=(0/1.1/1/3,-)
+ 361000: system.measured.execute: MinorInst: id=0/1.1/1/1.1 addr=0x400740 inst="  str   x2, [x1]" class=MemWrite flags="IsInteger IsStore" srcRegs=r1,r2 destRegs= extMachInst=  
+ 362000: system.measured.execute: MinorInst: id=0/1.1/1/2.2 addr=0x400744 inst="  subs   x0, x0, #1" class=IntAlu flags="IsInteger" srcRegs=r0 destRegs=r0 extMachInst=  
+ 400000: system.measured: T0 : 0x400740 @begin+0    :   str   x2, [x1]           : MemWrite :  D=0x0000000000000001 A=0x441000
+ 401000: system.measured: T0 : 0x400744 @begin+4    :   subs   x0, x0, #1        : IntAlu :  D=0x0000000000000002
+ 401000: system.measured.execute: MinorInst: id=0/1.1/1/3.3 addr=0x400748 inst="  add   x1, x0, #1" class=IntAlu flags="IsInteger" srcRegs=r0 destRegs=r1 extMachInst=  
+ 404000: system.measured: T0 : 0x400748 @begin+8    :   add   x1, x0, #1         : IntAlu :  D=0x0000000000000003
+"""
+QUEUE_WANT={'cycles':46,'working':3,'stalled':43,
+            'kinds':{'full queue':35,'drain':4,'dependency':3,'front end':1}}
+
 # Out of order, the same two instructions. With a commit lag of 2, the cycle
 # c without a commit looks at c-2: 360-361 not fetched (front end), 362-364
 # fetched, not dispatched (front end), 365 dispatched, not issued (issue),
@@ -70,5 +88,6 @@ def check(name,got,want):
 
 if __name__=='__main__':
     good=check('in order',run('minor',MINOR,360000,376000,[]),MINOR_WANT)
+    good&=check('in order, full queue',run('minor',QUEUE,360000,406000,[]),QUEUE_WANT)
     good&=check('out of order',run('o3',O3,360000,384000,['--lag','2']),O3_WANT)
     sys.exit(0 if good else 1)

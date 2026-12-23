@@ -52,13 +52,18 @@ PERIOD=1000
 BRANCH=re.compile(r'^(b|b\.\w+|bl|br|blr|ret|cbz|cbnz|tbz|tbnz)$')
 CALL=re.compile(r'^(bl|blr)$')
 REDIRECTS=('UnpredictedBranch','BadlyPredictedBranch','BadlyPredictedBranchTarget')
-EXEC=re.compile(r'^\s*(\d+): \S+: (?:A\d+ )?T\d+ : (0x[0-9a-f]+)(?:\.\s*(\d+))?\s*(?:@(\S+))?\s*:\s+(\S+)\s?([^:]*?)\s*: (\w+)\s*:(.*)$')
+# A micro-op's index follows the symbol when there is one: 0x40 @f+8. 1 :
+EXEC=re.compile(r'^\s*(\d+): \S+: (?:A\d+ )?T\d+ : (0x[0-9a-f]+)(?:\.\s*(\d+))?\s*(?:@(\S+?))?(?:\.\s*(\d+))?\s*:\s+(\S+)\s?([^:]*?)\s*: (\w+)\s*:(.*)$')
 MINOR=re.compile(r'^\s*(\d+): \S+: MinorInst: id=(\S+) addr=(0x[0-9a-f]+) inst="[^"]*" class=(\w+) flags="[^"]*" srcRegs=(\S*) destRegs=(\S*)')
 # Fetch2's output: instructions leave it here, and reach Execute two cycles
 # later (Fetch2 to Decode and Decode to Execute take one cycle each).
 ARRIVED=re.compile(r'^\s*(\d+): global: MinorTrace: inputIndex=\d+ havePC=\d+ predictionSeqNum=\d+ insts=\(([^)]*)\)')
 TO_EXECUTE=2
 REDIRECT=re.compile(r'^\s*(\d+): global: MinorTrace: branch=(\w+);[^,]*;(0x[0-9a-f]+);([^,]*),-')
+# Cycles from issue to the end of Minor's unit pipelines (its defaults). A
+# writer past this waits only to commit, behind something older. A load has
+# no fixed latency.
+MINOR_LATENCY={'pipeline':3,'multiply':3,'divide':9,'float':6,'store':1}
 ADDRESS=re.compile(r'A=(0x[0-9a-f]+)')
 
 
@@ -159,7 +164,8 @@ class Stretch:
 def exec_record(line):
     m=EXEC.match(line)
     if not m: return None
-    tick,pc,upc,where,name,operands,op,rest=m.groups()
+    tick,pc,upc,where,upc_after,name,operands,op,rest=m.groups()
+    upc=upc or upc_after
     a=ADDRESS.search(rest)
     return {'tick':int(tick),'pc':pc,'upc':int(upc or 0),'where':where or '?','text':(name+' '+operands).strip(),
             'op':op,'address':int(a[1],16) if a else None}
@@ -199,10 +205,18 @@ def minor(a,extra):
                         if rt<=t: kind=('mispredict',branch)
                     kind=kind or ('front end','-')
                 if kind is None:
+                    # The oldest instruction still in flight: in order, a
+                    # writer that is done but cannot commit waits on it.
+                    oldest=next((h for h in inflight if h['commit']>t),None)
                     for src in r['srcs']:
                         w=writer.get(src)
                         if w is not None and w['commit']>t:
-                            kind=('dependency',f"{w['pc']} ({w['kind']})"); break
+                            done=w['issue']+MINOR_LATENCY.get(w['kind'],1<<40)*PERIOD
+                            if t>=done and oldest is not None and oldest['order']<w['order'] and oldest['kind']!='pipeline':
+                                kind=('full queue',f"{oldest['pc']} ({oldest['kind']})")
+                            else:
+                                kind=('dependency',f"{w['pc']} ({w['kind']})")
+                            break
                 if kind is None:
                     for h in inflight:
                         if h['commit']>t and h['kind']!='pipeline':
@@ -246,7 +260,7 @@ def minor(a,extra):
             continue
         tick,_,op,srcs,dests,came=issued.popleft()
         registers[f"{r['pc']}/{r['upc']}"]=(srcs,dests)
-        r.update(issue=tick,commit=r['tick'],srcs=srcs,dests=dests,arrived=came)
+        r.update(issue=tick,commit=r['tick'],srcs=srcs,dests=dests,arrived=came,order=s.committed)
         r['forwarded']=s.forwarded(r)
         r['kind']=s.own(r,(r['commit']-tick)//PERIOD)
         s.stored(r)
@@ -268,6 +282,7 @@ def o3(a,extra):
     window=[]                       # committed-path records in program order
     state={'squashed':0,'retire':a.start-PERIOD,'previous':None}
     written={}                      # register -> record of its latest writer
+    writing=deque(maxlen=64)        # recent committed stores, oldest first
 
     def phase(j,t,before):
         """What record j, unfinished at tick t, was waiting for."""
@@ -278,7 +293,12 @@ def o3(a,extra):
             return 'replay','-'
         if t<j['fetch']: return 'front end','-'
         if t<j['dispatch']:
-            return ('front end','-') if t<j['fetch']+a.depth*PERIOD else ('full queue','-')
+            if t<j['fetch']+a.depth*PERIOD: return 'front end','-'
+            # Held from dispatch: the oldest committed store still writing,
+            # if any, holds the store queue.
+            for w in writing:
+                if w['store']>t: return 'full queue',f"{w['pc']} (store)"
+            return 'full queue','-'
         if t<j['issue']:
             for src in j['srcs']:
                 w=j['writers'].get(src)
@@ -335,6 +355,9 @@ def o3(a,extra):
         r['kind']=s.own(r,(r['finish']-r['issue'])//PERIOD)
         s.stored(r)
         for d in dests: written[d]=r
+        if rec.get('store',0)>0:
+            writing.append(r)
+        while writing and writing[0]['store']<=r['retire']-4096*PERIOD: writing.popleft()
         window.append(r)
         # Keep enough younger instructions to find the oldest unfinished one.
         while len(window)>a.lookahead: retire_first()
@@ -348,6 +371,8 @@ def o3(a,extra):
             elif record is not None:
                 record[f[1]]=int(f[2])
                 if f[1]=='retire':
+                    # retire:TICK:store:TICK, the second when a store's write is done
+                    if len(f)>4 and f[3]=='store': record['store']=int(f[4])
                     heapq.heappush(pending,(record['seq'],record))
                     record=None
                     # Records leave the core a little out of order.
