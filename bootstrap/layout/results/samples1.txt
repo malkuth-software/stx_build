@@ -1,0 +1,36 @@
+== IR/Verifier.cpp runs {'d-order': 30, 'base-order': 30, 'd': 30, 'base': 30} clang samples per run {'d-order': 319.3, 'base-order': 320.0, 'd': 330.6, 'base': 334.8}
+(d-order-b   noise  d-order base-ord  function
+     +2.93    0.69     3.57     2.80  llvm::SpillPlacement::update(unsigned int)  (clang)
+     +2.43    0.56     2.80     1.13  llvm::DemandedBits::performAnalysis()  (clang)
+     +1.80    1.20    11.03    10.37  llvm::SmallPtrSetImplBase::doFind(void const*) const  (clang)
+     -1.77    0.47     1.27     2.13  llvm::computeKnownBitsFromContext(llvm::Value const*, llvm::KnownBits&, llvm::SimplifyQuery const&, unsigned i
+     -1.73    0.81     4.27     5.03  clang::Decl::getASTContext() const  (clang)
+     -1.73    0.48     0.87     1.57  clang::FunctionProtoType::Profile(llvm::FoldingSetNodeID&, clang::QualType, clang::QualType const*, unsigned i
+     -1.70    0.70     2.60     3.57  llvm::InlineFunctionImpl(llvm::CallBase&, llvm::InlineFunctionInfo&, bool, llvm::AAResults*, bool, bool, llvm:
+     -1.67    0.44     0.73     2.43  simplifyICmpInst(llvm::CmpPredicate, llvm::Value*, llvm::Value*, llvm::SimplifyQuery const&, unsigned int)  (c
+     +1.63    0.32     1.10     0.37  llvm::SpillPlacement::addLinks(llvm::ArrayRef<unsigned int>)  (clang)
+     +1.57    0.79     4.03     4.40  llvm::SpillPlacement::activate(unsigned int)  (clang)
+     -1.47    0.46     1.10     2.33  llvm::isPotentiallyReachableFromMany(llvm::SmallVectorImpl<llvm::BasicBlock*>&, llvm::BasicBlock const*, llvm:
+     -1.40    0.96     6.97     7.20  llvm::AnalysisManager<llvm::Function>::invalidate(llvm::Function&, llvm::PreservedAnalyses const&)  (clang)
+     -1.33    0.48     1.07     2.60  clang::DiagnosticsEngine::DiagStateMap::getFile(clang::SourceManager&, clang::FileID) const  (clang)
+     -1.33    0.44     1.53     2.03  (anonymous namespace)::BPIConstruction::calculate(llvm::Function const&, llvm::LoopInfo const&, llvm::TargetLi
+     -1.30    0.55     1.53     3.37  updateCGAndAnalysisManagerForPass(llvm::LazyCallGraph&, llvm::LazyCallGraph::SCC&, llvm::LazyCallGraph::Node&,
+sum of differences +3.37 samples per run
+== Parse/ParseExpr.cpp runs {'d-order': 30, 'base-order': 30, 'd': 30, 'base': 30} clang samples per run {'d-order': 490.3, 'base-order': 496.6, 'd': 501.7, 'base': 506.9}
+(d-order-b   noise  d-order base-ord  function
+     +3.53    0.88     6.97     5.70  IsStandardConversion(clang::Sema&, clang::Expr*, clang::QualType, bool, clang::StandardConversionSequence&, bo
+     -3.47    2.48    44.33    46.87  llvm::FoldingSetBase::FindNodeOrInsertPos(llvm::FoldingSetNodeID const&, void*&, llvm::FoldingSetBase::Folding
+     +3.10    0.64     3.60     2.50  clang::Sema::RequireCompleteTypeImpl(clang::SourceLocation, clang::QualType, clang::Sema::CompleteTypeKind, cl
+     +2.70    0.81     6.00     3.57  clang::Preprocessor::Lex(clang::Token&)  (clang)
+     -2.53    0.66     2.30     3.80  clang::Type::isIncompleteType(clang::NamedDecl**) const  (clang)
+     +2.10    0.62     2.63     1.90  clang::TemplateArgument::Profile(llvm::FoldingSetNodeID&, clang::ASTContext const&) const  (clang)
+     -2.10    0.40     0.37     1.67  clang::CXXRecordDecl::addedMember(clang::Decl*)  (clang)
+     -2.07    0.58     2.20     3.80  llvm::SmallPtrSetImplBase::insert_imp_big(void const*)  (clang)
+     +2.00    0.71     3.97     3.10  clang::Stmt::getBeginLoc() const  (clang)
+     -1.83    0.67     2.90     3.27  clang::CXXBasePaths::lookupInBases(clang::ASTContext&, clang::CXXRecordDecl const*, llvm::function_ref<bool (c
+     -1.77    1.02     7.17     7.90  clang::DeclContext::getPrimaryContext()  (clang)
+     +1.70    0.78     4.63     5.40  clang::RecordDecl::field_begin() const  (clang)
+     -1.70    0.71     3.50     4.17  clang::TypeLoc::getFullDataSizeForType(clang::QualType)  (clang)
+     -1.67    1.36    14.03    13.87  clang::DeclContext::lookupImpl(clang::DeclarationName, clang::DeclContext const*) const  (clang)
+     -1.63    1.40    13.50    14.77  llvm::DenseMapBase<llvm::DenseMap<clang::Decl const*, llvm::SmallVector<clang::Attr*, 4u>*, llvm::DenseMapInfo
+sum of differences -1.07 samples per run
