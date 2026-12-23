@@ -1,0 +1,25 @@
+[ADT] SmallVector: read the size once in trivially copyable push_back
+
+The element copy is a memcpy that may alias Size, so the size was loaded
+again after it. Read it once into a local and place the element at
+begin() + Count. Same as records/m4-2026-12-23/SmallVector-push_back.h.
+
+Against LLVM 23.1.7 (stx-analysis-01a2968f/secondsrc). See RESULTS.md for the measurement.
+
+--- a/llvm/include/llvm/ADT/SmallVector.h
++++ b/llvm/include/llvm/ADT/SmallVector.h
+@@ -577,10 +577,11 @@
+ 
+ public:
+   void push_back(ValueParamT Elt) {
+-    if (LLVM_UNLIKELY(this->size() >= this->capacity()))
++    const size_t Count = this->size();
++    if (LLVM_UNLIKELY(Count >= this->capacity()))
+       return growAndPushBack(Elt);
+-    std::memcpy(reinterpret_cast<void *>(this->end()), &Elt, sizeof(T));
+-    this->set_size(this->size() + 1);
++    std::memcpy(reinterpret_cast<void *>(this->begin() + Count), &Elt, sizeof(T));
++    this->set_size(Count + 1);
+   }
+ 
+   void pop_back() { this->set_size(this->size() - 1); }

@@ -1,0 +1,46 @@
+[AST] FunctionDecl::getBuiltinID: fetch the attribute list once
+
+Each getAttr/hasAttr re-tested HasAttrs and called getAttrs(), an
+out-of-line map lookup, up to six times. Return 0 when there are no
+attributes, else fetch the list once and use getSpecificAttr /
+hasSpecificAttr on it.
+
+Against LLVM 23.1.7 (stx-analysis-01a2968f/secondsrc). See RESULTS.md for the measurement.
+
+--- a/clang/lib/AST/Decl.cpp
++++ b/clang/lib/AST/Decl.cpp
+@@ -3740,13 +3740,19 @@
+ /// functions as their wrapped builtins. This shouldn't be done in general, but
+ /// it's useful in Sema to diagnose calls to wrappers based on their semantics.
+ unsigned FunctionDecl::getBuiltinID(bool ConsiderWrapperFunctions) const {
++  // A builtin carries one of the attributes below. Fetch the attribute list
++  // once: nothing between here and its last use changes it.
++  if (!hasAttrs())
++    return 0;
++  const AttrVec &Attrs = getAttrs();
++
+   unsigned BuiltinID = 0;
+ 
+-  if (const auto *ABAA = getAttr<ArmBuiltinAliasAttr>()) {
++  if (const auto *ABAA = getSpecificAttr<ArmBuiltinAliasAttr>(Attrs)) {
+     BuiltinID = ABAA->getBuiltinName()->getBuiltinID();
+-  } else if (const auto *BAA = getAttr<BuiltinAliasAttr>()) {
++  } else if (const auto *BAA = getSpecificAttr<BuiltinAliasAttr>(Attrs)) {
+     BuiltinID = BAA->getBuiltinName()->getBuiltinID();
+-  } else if (const auto *A = getAttr<BuiltinAttr>()) {
++  } else if (const auto *A = getSpecificAttr<BuiltinAttr>(Attrs)) {
+     BuiltinID = A->getID();
+   }
+ 
+@@ -3755,8 +3761,9 @@
+ 
+   // If the function is marked "overloadable", it has a different mangled name
+   // and is not the C library function.
+-  if (!ConsiderWrapperFunctions && hasAttr<OverloadableAttr>() &&
+-      (!hasAttr<ArmBuiltinAliasAttr>() && !hasAttr<BuiltinAliasAttr>()))
++  if (!ConsiderWrapperFunctions && hasSpecificAttr<OverloadableAttr>(Attrs) &&
++      (!hasSpecificAttr<ArmBuiltinAliasAttr>(Attrs) &&
++       !hasSpecificAttr<BuiltinAliasAttr>(Attrs)))
+     return 0;
+ 
+   if (getASTContext().getLangOpts().CPlusPlus &&

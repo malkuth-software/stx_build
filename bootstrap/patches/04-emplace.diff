@@ -1,0 +1,53 @@
+[ADT] SmallVector: read the size once in emplace_back and non-trivial push_back
+
+Constructing the new element may store anywhere, so Size and BeginX were
+loaded again for set_size() and back(). Read the size once, construct at
+begin() + Count, return that slot. reserve/grow keep the size, so reading
+it after reserveForParamAndGetAddress is unchanged.
+
+Against LLVM 23.1.7 (stx-analysis-01a2968f/secondsrc). See RESULTS.md for the measurement.
+
+--- a/llvm/include/llvm/ADT/SmallVector.h
++++ b/llvm/include/llvm/ADT/SmallVector.h
+@@ -422,14 +422,17 @@
+ public:
+   void push_back(const T &Elt) {
+     const T *EltPtr = reserveForParamAndGetAddress(Elt);
+-    ::new ((void *)this->end()) T(*EltPtr);
+-    this->set_size(this->size() + 1);
++    // Read the size once: constructing the element does not change it.
++    const size_t Count = this->size();
++    ::new ((void *)(this->begin() + Count)) T(*EltPtr);
++    this->set_size(Count + 1);
+   }
+ 
+   void push_back(T &&Elt) {
+     T *EltPtr = reserveForParamAndGetAddress(Elt);
+-    ::new ((void *)this->end()) T(::std::move(*EltPtr));
+-    this->set_size(this->size() + 1);
++    const size_t Count = this->size();
++    ::new ((void *)(this->begin() + Count)) T(::std::move(*EltPtr));
++    this->set_size(Count + 1);
+   }
+ 
+   void pop_back() {
+@@ -975,12 +978,15 @@
+   }
+ 
+   template <typename... ArgTypes> reference emplace_back(ArgTypes &&... Args) {
+-    if (LLVM_UNLIKELY(this->size() >= this->capacity()))
++    // Read the size once: constructing the element does not change it.
++    const size_t Count = this->size();
++    if (LLVM_UNLIKELY(Count >= this->capacity()))
+       return this->growAndEmplaceBack(std::forward<ArgTypes>(Args)...);
+ 
+-    ::new ((void *)this->end()) T(std::forward<ArgTypes>(Args)...);
+-    this->set_size(this->size() + 1);
+-    return this->back();
++    T *Slot = this->begin() + Count;
++    ::new ((void *)Slot) T(std::forward<ArgTypes>(Args)...);
++    this->set_size(Count + 1);
++    return *Slot;
+   }
+ 
+   SmallVectorImpl &operator=(const SmallVectorImpl &RHS);

@@ -100,7 +100,7 @@ def main(a):
         stats=saved/'configure-counters'
         stats.mkdir()
         env.update(STX_READY='live',STX_NESTED=str(root/'feedback/index.bin'),
-                   STX_SHAPING='on',STX_SHAPE_STATS=str(stats))
+                   STX_SHAPING=a.shaping,STX_SHAPE_STATS=str(stats))
     config=['cmake','-G','Ninja','-S',src/'llvm','-B',build,*OPTIONS]
     begin=time.monotonic_ns()
     with (saved/'configure.log').open('wb') as log:
@@ -155,4 +155,6 @@ if __name__=='__main__':
     p.add_argument('stage',type=int,choices=(1,2,3))
     for k in ('source','seed','work'): p.add_argument(k,type=Path)
     p.add_argument('--candidate',type=Path)
+    p.add_argument('--shaping',default='on',choices=('on','reorder','sinking','windows','branches','demands'),
+                   help='STX_SHAPING for the second round (METHOD.md); d is demands')
     main(p.parse_args())
