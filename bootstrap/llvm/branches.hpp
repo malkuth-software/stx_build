@@ -69,7 +69,7 @@ struct Paths {
 class Branches final {
 public:
     void run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,
-             const Tails& tails,Lives& lives,Paths& totals);
+             const Tails& tails,Lives& lives,const Folds& folds,Paths& totals);
 private:
     static constexpr std::size_t block_limit=64U;
     static constexpr std::size_t site_limit=4096U;
@@ -86,10 +86,21 @@ private:
     std::vector<Index> owner_{};
     std::vector<Index> home_{};
     std::vector<Stretch> stretches_{};
-    Cost operands_{};
+    // Folded operations of the window, and the finished order with them.
+    struct Placed {
+        llvm::Instruction* instruction{};
+        Index home{};
+        Index block{};
+        Kind kind{};
+    };
+    Weaver weaver_{};
+    std::vector<Weaver::Item> woven_{};
+    std::vector<Placed> sequence_{};
+    std::vector<const llvm::Value*> names_{};
     // Borrowed for the length of one run.
     const Tails* tails_{};
     Lives* lives_{};
+    const Folds* folds_{};
     // Looked up by address and never iterated.
     llvm::DenseMap<const llvm::BasicBlock*,llvm::BasicBlock*> next_{};
     Binder binder_{};
@@ -103,7 +114,12 @@ private:
     // Demand on a result beyond the window, at the exits that want it.
     void deliver(Index site,const llvm::DominatorTree& dominators);
     [[nodiscard]] Index exit_of(const llvm::BasicBlock& reader,Index home,const llvm::DominatorTree& dominators) const;
-    [[nodiscard]] bool stays(Index site);
+    // Whether an operation has to stay above the branch that ends its block.
+    // Someone on the way out may want it, or a PHI below names it.
+    [[nodiscard]] bool stays(const llvm::Instruction& op);
+    void weave(Index block);
+    void arrange();
+    void lift(llvm::Instruction& op) const;
     void weigh(stx_gate::Dates& total,Cost& work,std::span<const stx_gate::Exit> exits) const;
     void commit(Paths& totals);
 };

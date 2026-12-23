@@ -112,7 +112,7 @@ int main(const int argc,char** argv) {
     llvm::raw_fd_ostream out(argv[4],failure);
     if (failure) return 5;
     stx_boot::Scope owner{};
-    if (triple.isAArch64()) stx_boot::reshape(*module);
+    if (triple.isAArch64()) stx_boot::reshape(*module,*machine);
     llvm::legacy::PassManager passes{};
     if ((*machine).addPassesToEmitFile(passes,out,nullptr,llvm::CodeGenFileType::ObjectFile)) return 6;
     passes.run(*module);

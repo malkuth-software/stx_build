@@ -3,8 +3,13 @@
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/Analysis/BlockFrequencyInfo.h>
 #include <llvm/Analysis/PostDominators.h>
+#include <llvm/Analysis/TargetTransformInfo.h>
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/PassManager.h>
+
+namespace llvm {
+class TargetMachine;
+}
 
 namespace stx_boot {
 [[nodiscard]] Visits visits_of(const llvm::BasicBlock& block,const llvm::BlockFrequencyInfo& frequencies);
@@ -20,7 +25,9 @@ namespace stx_boot {
 // batches queries must drop the batch before it moves anything.
 class Proofs final {
 public:
-    Proofs();
+    // The machine answers what an operation costs. It is the one LLVM will
+    // generate code with, and has to outlive this object.
+    explicit Proofs(const llvm::TargetMachine& machine);
     Proofs(const Proofs&)=delete;
     Proofs& operator=(const Proofs&)=delete;
     [[nodiscard]] llvm::AAResults& aliases(llvm::Function& function);
@@ -35,6 +42,7 @@ public:
     [[nodiscard]] const llvm::BlockFrequencyInfo& frequencies(llvm::Function& function);
     [[nodiscard]] const llvm::DominatorTree& dominators(llvm::Function& function);
     [[nodiscard]] const llvm::PostDominatorTree& followers(llvm::Function& function);
+    [[nodiscard]] const llvm::TargetTransformInfo& costs(llvm::Function& function);
     void retire(llvm::Function& function);
 private:
     llvm::FunctionAnalysisManager manager_{};

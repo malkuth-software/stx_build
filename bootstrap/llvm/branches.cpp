@@ -62,7 +62,8 @@ void Branches::link(llvm::Function& function,const llvm::BlockFrequencyInfo& fre
 }
 
 void Branches::run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,
-                   const Tails& tails,Lives& lives,Paths& totals) {
+                   const Tails& tails,Lives& lives,const Folds& folds,Paths& totals) {
+    folds_=&folds;
     tails_=&tails;
     lives_=&lives;
     link(function,proofs.frequencies(function),totals);
@@ -89,6 +90,7 @@ void Branches::run(llvm::Function& function,const llvm::DataLayout& layout,Proof
     }
     tails_=nullptr;
     lives_=nullptr;
+    folds_=nullptr;
 }
 
 // Cuts the path at everything that must keep its place.
@@ -96,7 +98,7 @@ void Branches::walk(const llvm::DataLayout& layout,Proofs& proofs,Paths& totals)
     const llvm::BlockFrequencyInfo& frequencies=proofs.frequencies(*(*path_.front()).getParent());
     ops_.clear();
     stretches_.clear();
-    operands_=0U;
+    weaver_.clear();
     for (std::size_t k=0U;k<path_.size();++k) {
         BasicBlock& block=*path_[k];
         const Visits visited=visits_of(block,frequencies);
@@ -106,7 +108,11 @@ void Branches::walk(const llvm::DataLayout& layout,Proofs& proofs,Paths& totals)
             Instruction& op=*at;
             ++at;
             if (k && llvm::isa<llvm::PHINode>(op)) continue;
-            Op item=describe(op,layout);
+            Op item=describe(op,layout,*folds_);
+            if (item.kind==Kind::folded) {
+                weaver_.add(op,static_cast<Index>(stretches_.size()),false);
+                continue;
+            }
             const bool last=k+1U==path_.size();
             if (op.isTerminator() && !last) {
                 item.kind=Kind::branch;
@@ -119,7 +125,6 @@ void Branches::walk(const llvm::DataLayout& layout,Proofs& proofs,Paths& totals)
                     ++totals.ends.limit;
                     close(op,visited,proofs,totals);
                 }
-                operands_+=op.getNumOperands();
                 ops_.push_back(item);
                 if (item.kind!=Kind::branch) continue;
                 const Index first=stretches_.empty()?0U:stretches_.back().last;
@@ -140,12 +145,13 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
     const Index n=static_cast<Index>(ops_.size());
     const Index first=stretches_.empty()?0U:stretches_.back().last;
     // Without later work there is nothing that could rise.
-    const bool spans=!stretches_.empty() && n>stretches_.front().last && admissible(n,operands_);
+    const Cost operands=binder_.reads(ops_,*folds_);
+    const bool spans=!stretches_.empty() && n>stretches_.front().last && admissible(n,operands);
     if (spans) {
         stretches_.push_back(Stretch{&end,first,n,visited});
         owner_.resize(n);
         home_.resize(n);
-        planner_.begin(target(),n,static_cast<Index>(operands_)+n);
+        planner_.begin(target(),n,static_cast<Index>(operands)+n);
         // Each stretch but the last has at least its branch. Work may sink
         // into the last one even if it holds nothing yet.
         planner_.blocks(static_cast<Index>(stretches_.size()));
@@ -162,7 +168,7 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
         (*lives_).scan(head);
         const Index at=static_cast<Index>(
             std::distance(head.begin(),(*ops_.front().instruction).getIterator()));
-        binder_.bind(ops_,owner_,Setting{*lives_,at,at,true},proofs.aliases(function),totals.memory,planner_);
+        binder_.bind(ops_,owner_,Setting{*lives_,*folds_,at,at,true},proofs.aliases(function),totals.memory,planner_);
         control(proofs,totals);
         const stx_gate::Decision decision=planner_.settle();
         const bool won=decision.verdict==stx_gate::Verdict::improved;
@@ -189,7 +195,7 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
     }
     ops_.clear();
     stretches_.clear();
-    operands_=0U;
+    weaver_.clear();
 }
 
 // The first block of the window where LLVM allows this site to run.
@@ -218,13 +224,16 @@ Index Branches::rise(const Index site,Proofs& proofs,Paths& totals) const {
     return block;
 }
 
-// Whether a site has to stay above the branch that ends its block. Someone
-// on the way out may want it, or a PHI below names it.
-bool Branches::stays(const Index site) {
-    const Instruction& op=*ops_[site].instruction;
-    if (ops_[site].kind==Kind::store || binder_.escapes(op)) return true;
-    for (const llvm::User* user : op.users()) {
-        if (llvm::isa<llvm::PHINode>(user)) return true;
+bool Branches::stays(const Instruction& op) {
+    if (llvm::isa<llvm::StoreInst>(op) || binder_.escapes(op)) return true;
+    // What it folds into has to stay as well if a PHI names that.
+    names_.assign(1U,&op);
+    for (std::size_t k=0U;k<names_.size();++k) {
+        for (const llvm::User* user : (*names_[k]).users()) {
+            if (llvm::isa<llvm::PHINode>(user)) return true;
+            if ((*folds_).has(*user) && std::find(names_.begin(),names_.end(),user)==names_.end())
+                names_.push_back(user);
+        }
     }
     return false;
 }
@@ -247,16 +256,22 @@ void Branches::deliver(const Index site,const llvm::DominatorTree& dominators) {
     // A result with very many readers is wanted everywhere. Its exits
     // still wait for it, only the work behind them is not added up.
     constexpr Index reader_limit=16U;
-    const Instruction& op=*ops_[site].instruction;
     Index readers=0U;
-    for (const llvm::User* user : op.users()) {
-        const Instruction* reader=llvm::dyn_cast<Instruction>(user);
-        if (!reader) continue;
-        if (++readers>reader_limit) return;
-        const Tails::const_iterator found=(*tails_).find(reader);
-        if (found==(*tails_).end() || binder_.holds(*reader)) continue;
-        const Index exit=exit_of(*(*reader).getParent(),home_[site],dominators);
-        planner_.want(Site{site},exit,ranked((*found).second.cost));
+    names_.assign(1U,ops_[site].instruction);
+    for (std::size_t k=0U;k<names_.size();++k) {
+        for (const llvm::User* user : (*names_[k]).users()) {
+            const Instruction* reader=llvm::dyn_cast<Instruction>(user);
+            if (!reader) continue;
+            if (++readers>reader_limit) return;
+            if ((*folds_).has(*reader)) {
+                if (std::find(names_.begin(),names_.end(),user)==names_.end()) names_.push_back(user);
+                continue;
+            }
+            const Tails::const_iterator found=(*tails_).find(reader);
+            if (found==(*tails_).end() || binder_.holds(*reader)) continue;
+            const Index exit=exit_of(*(*reader).getParent(),home_[site],dominators);
+            planner_.want(Site{site},exit,ranked((*found).second.cost));
+        }
     }
 }
 
@@ -272,10 +287,14 @@ void Branches::control(Proofs& proofs,Paths& totals) {
             continue;
         }
         // What the way out does not read may sink into the path below.
-        if (home+1U<stretches_.size() && stays(k)) legal=legal && planner_.require(Site{k},Site{exit},false);
+        if (home+1U<stretches_.size() && stays(*ops_[k].instruction)) legal=legal && planner_.require(Site{k},Site{exit},false);
         deliver(k,dominators);
         const Index top=rise(k,proofs,totals);
         if (top) legal=legal && planner_.require(Site{stretches_[top-1U].last-1U},Site{k},true);
+    }
+    for (std::size_t k=0U;k<weaver_.size();++k) {
+        Weaver::Item& item=weaver_.item(k);
+        item.pinned=stays(*item.instruction);
     }
     if (!legal) llvm::report_fatal_error("invalid path edge");
 }
@@ -295,55 +314,85 @@ void Branches::weigh(Dates& total,Cost& work,const std::span<const Exit> exits) 
     }
 }
 
+void Branches::weave(const Index block) {
+    for (const Weaver::Item& item : woven_)
+        sequence_.push_back(Placed{item.instruction,item.home,block,Kind::folded});
+    woven_.clear();
+}
+
+// The route with its folded operations, each directly before the first
+// that reads it, or at the end of its block if the way out reads it.
+void Branches::arrange() {
+    sequence_.clear();
+    woven_.clear();
+    Index block=0U;
+    for (const Index site : planner_.route()) {
+        const Op& item=ops_[site];
+        weaver_.before(*item.instruction,woven_);
+        if (item.kind==Kind::branch) weaver_.leaving(block,woven_);
+        weave(block);
+        sequence_.push_back(Placed{item.instruction,home_[site],block,item.kind});
+        block+=static_cast<Index>(item.kind==Kind::branch);
+    }
+    weaver_.rest(woven_);
+    weave(block);
+}
+
+// The operation now runs on paths that never asked for it. LLVM's rule for
+// that: a poison result is harmless while unused, so the flags may stay.
+// Anything whose violation is undefined at once has to go, and so does a
+// source line the program may not have reached.
+void Branches::lift(Instruction& op) const {
+    op.dropUBImplyingAttrsAndMetadata();
+    op.updateLocationAfterHoist();
+    // A single-entry PHI of a block now below is no name to use here.
+    for (llvm::Use& operand : op.operands()) {
+        const llvm::Value* source=original(operand.get());
+        if (source!=operand.get()) operand.set(const_cast<llvm::Value*>(source));
+    }
+}
+
 void Branches::commit(Paths& totals) {
     ++totals.changed;
     const Cost risen=totals.risen;
-    const std::span<const Index> route=planner_.route();
+    arrange();
     Index block=static_cast<Index>(stretches_.size()-1U);
     Instruction* next=stretches_[block].end;
-    for (std::size_t j=route.size();j!=0U;--j) {
-        const Index site=route[j-1U];
-        Instruction& op=*ops_[site].instruction;
-        if (ops_[site].kind==Kind::branch) {
-            block=home_[site];
+    for (std::size_t j=sequence_.size();j!=0U;--j) {
+        const Placed& item=sequence_[j-1U];
+        Instruction& op=*item.instruction;
+        if (item.kind==Kind::branch) {
+            block=item.home;
             next=&op;
             continue;
         }
+        if (block!=item.block) llvm::report_fatal_error("path blocks out of step");
         if (op.getNextNode()!=next) op.moveBefore((*next).getIterator());
         next=&op;
-        if (home_[site]==block) continue;
-        if (home_[site]<block) {
+        if (item.home==block) continue;
+        const bool folded=item.kind==Kind::folded;
+        if (item.home<block) {
             // Now it runs less often, which breaks no promise it made.
-            ++totals.sunk;
-            for (Index k=home_[site];k<block;++k) {
+            totals.sunk+=static_cast<Cost>(!folded);
+            for (Index k=item.home;k<block;++k) {
                 static_cast<void>((*lives_).descend(op,*(*stretches_[k].end).getParent(),
                                                     *(*stretches_[k+1U].end).getParent()));
             }
             continue;
         }
-        // This now runs on paths that never asked for it. LLVM's rule for
-        // that: a poison result is harmless while unused, so the flags may
-        // stay. Anything whose violation is undefined at once has to go,
-        // and so does a source line the program may not have reached.
-        op.dropUBImplyingAttrsAndMetadata();
-        op.updateLocationAfterHoist();
+        lift(op);
+        if (folded) continue;
         ++totals.risen;
+        totals.risen_loads+=static_cast<Cost>(item.kind==Kind::load);
         // Metadata of this kind that the program brought itself was dropped
         // just now with the rest, so nothing of the program's is replaced.
-        if (!stx_gate::study().sink_raised) {
-            llvm::LLVMContext& context=op.getContext();
-            llvm::MDString* name=llvm::MDString::get(context,stx_llvm::raised_mark);
-            op.setMetadata(llvm::LLVMContext::MD_pcsections,llvm::MDNode::get(context,name));
-            ++totals.marked;
-        }
-        totals.risen_loads+=static_cast<Cost>(ops_[site].kind==Kind::load);
-        // A single-entry PHI of a block now below is no name to use here.
-        for (llvm::Use& operand : op.operands()) {
-            const llvm::Value* source=original(operand.get());
-            if (source!=operand.get()) operand.set(const_cast<llvm::Value*>(source));
-        }
+        if (stx_gate::study().sink_raised) continue;
+        llvm::LLVMContext& context=op.getContext();
+        llvm::MDString* name=llvm::MDString::get(context,stx_llvm::raised_mark);
+        op.setMetadata(llvm::LLVMContext::MD_pcsections,llvm::MDNode::get(context,name));
+        ++totals.marked;
     }
     // Only a study raises work, so this case need not be fast.
-    if (risen!=totals.risen) (*lives_).build(*(*stretches_.front().end).getFunction());
+    if (risen!=totals.risen) (*lives_).build(*(*stretches_.front().end).getFunction(),*folds_);
 }
 } // namespace stx_boot

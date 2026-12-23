@@ -34,7 +34,7 @@ struct Sinking {
 class Sinker final {
 public:
     void run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,Windows& windows,
-             Lives& lives,Sinking& totals);
+             Lives& lives,const Folds& folds,Sinking& totals);
 private:
     // Each separate attempt prices two blocks again.
     static constexpr Index attempt_limit=32U;
@@ -60,12 +60,14 @@ private:
     [[nodiscard]] bool overwritten(const llvm::Instruction& op,llvm::AAResults& aliases) const;
     [[nodiscard]] stx_gate::Decision judge(llvm::BasicBlock& block,const stx_gate::Price& old,
                                            const llvm::DataLayout& layout,llvm::AAResults& aliases,Windows& windows,
-                                           Lives& lives);
+                                           Lives& lives,const Folds& folds);
     void undo(std::size_t keep,Lives& lives);
     // Moves all it can, or prices each move by itself if separately is set.
     // Returns why the rest stayed.
     [[nodiscard]] Sinking walk(llvm::BasicBlock& block,const stx_gate::Price& old,const llvm::DataLayout& layout,Proofs& proofs,
-              Windows& windows,Lives& lives,bool separately);
-    void settle(llvm::BasicBlock& block,const llvm::BlockFrequencyInfo& frequencies,Sinking& totals);
+              Windows& windows,Lives& lives,
+                               const Folds& folds,bool separately);
+    void settle(llvm::BasicBlock& block,const llvm::BlockFrequencyInfo& frequencies,const Folds& folds,
+                Sinking& totals);
 };
 } // namespace stx_boot

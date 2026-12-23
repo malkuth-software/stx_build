@@ -18,6 +18,13 @@ void weigh(Dates& total,const Dates& cost,const Visits visits) {
     add(total.padded,scale(cost.padded*unit,visits),ignored);
 }
 
+// Operations that take a place on the line.
+[[nodiscard]] Index priced(const std::span<const Op> window) {
+    Index count=0U;
+    for (const Op& op : window) count+=static_cast<Index>(op.kind!=Kind::folded);
+    return count;
+}
+
 [[nodiscard]] bool chain(const Op& first,const Op& next) {
     if (first.kind!=Kind::arithmetic || next.kind!=Kind::arithmetic) return false;
     const Instruction& op=*first.instruction;
@@ -26,8 +33,8 @@ void weigh(Dates& total,const Dates& cost,const Visits visits) {
 }
 } // namespace
 
-Cost across(const Instruction& op,const Index position,const Lives& lives) {
-    if (!llvm::isa<llvm::CallBase>(op) || !emits(op) || !lives.known()) return 0U;
+Cost across(const Instruction& op,const Index position,const Lives& lives,const Folds& folds) {
+    if (!llvm::isa<llvm::CallBase>(op) || !emits(op,folds) || !lives.known()) return 0U;
     if (llvm::isa<llvm::IntrinsicInst>(op) && !op.mayReadOrWriteMemory()) return 0U;
     stx_priroda::Pressure live=lives.before(position+1U);
     if (!(*op.getType()).isVoidTy() && lives.wanted(op,position+1U)) {
@@ -41,7 +48,13 @@ void Windows::partition(const std::span<Op> block,const Index operands,const Pha
     jobs_.clear();
     owner_.resize(block.size());
     Index calls=0U;
+    weaver_.clear();
     for (Index k=0U;k<block.size();++k) {
+        if (block[k].kind==Kind::folded) {
+            owner_[k]=absent;
+            weaver_.add(*block[k].instruction,0U,false);
+            continue;
+        }
         // On the line a run of work takes as many places as it has
         // operations, so it is never one site there.
         if (k && phase==Phase::anchors && stx_gate::study().two_starts && chain(block[k-1U],block[k])) {
@@ -73,55 +86,65 @@ void Windows::partition(const std::span<Op> block,const Index operands,const Pha
 // keep their time, so only the windows between them are priced. Every
 // instruction is counted as work.
 stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout& layout,
-                                 llvm::AAResults& aliases,Lives& lives) {
+                                 llvm::AAResults& aliases,Lives& lives,
+                                 const Folds& folds) {
     lives.scan(block);
     scratch_.clear();
-    for (Instruction& op : block) scratch_.push_back(describe(op,layout));
+    for (Instruction& op : block) scratch_.push_back(describe(op,layout,folds));
     stx_gate::Price total{};
     const std::span<Op> items=scratch_;
     Index left=0U;
-    Cost operands=0U;
     Memory unused{};
     for (Index i=0U;i<items.size();++i) {
         const Kind kind=items[i].kind;
-        if (kind!=Kind::fixed && kind!=Kind::call) {
-            operands+=(*items[i].instruction).getNumOperands();
-            continue;
-        }
+        if (kind!=Kind::fixed && kind!=Kind::call) continue;
         const Index first=left;
         const Index length=i-left;
-        const Cost names=operands;
-        total.evictions+=across(*items[i].instruction,i,lives);
+        total.evictions+=across(*items[i].instruction,i,lives,folds);
         left=i+1U;
-        operands=0U;
-        if (!length || !admissible(length,names)) continue;
         const std::span<Op> window=items.subspan(first,length);
+        const Cost names=binder_.reads(window,folds);
+        if (!priced(window) || !admissible(length,names)) continue;
         partition(window,static_cast<Index>(names),Phase::stalls);
-        binder_.bind(window,owner_,Setting{lives,first,i,false},aliases,unused,planner_);
+        binder_.bind(window,owner_,Setting{lives,folds,first,i,false},aliases,unused,planner_);
         stx_gate::append(total,planner_.present());
     }
     total.work=0U;
-    for (const Op& item : items) total.work+=static_cast<Cost>(emits(*item.instruction));
+    for (const Op& item : items) total.work+=static_cast<Cost>(emits(*item.instruction,folds));
     return total;
+}
+
+// Folded operations go directly before the first that reads them.
+void Windows::weave(const Instruction& reader) {
+    woven_.clear();
+    weaver_.before(reader,woven_);
+    for (const Weaver::Item& item : woven_) sorted_.push_back(Op{item.instruction,Kind::folded});
 }
 
 void Windows::commit(const std::span<Op> block,Instruction& end,Metrics& totals) {
     sorted_.clear();
     Index calls=0U;
     Index moved=0U;
+    Index place=0U;
     for (const Index index : planner_.route()) {
         const Group& group=jobs_[index];
         for (Index p=group.first;p<group.last;++p) {
             const Op& op=block[p];
-            if (p!=sorted_.size()) {
+            if (index!=place) {
                 ++moved;
                 totals.moved_calls+=static_cast<Cost>(op.kind==Kind::call);
             }
             totals.across_calls+=static_cast<Cost>(calls!=group.calls);
             calls+=static_cast<Index>(op.kind==Kind::call);
+            weave(*op.instruction);
             sorted_.push_back(op);
         }
+        ++place;
     }
+    // Read only after the window.
+    woven_.clear();
+    weaver_.rest(woven_);
+    for (const Weaver::Item& item : woven_) sorted_.push_back(Op{item.instruction,Kind::folded});
     if (!moved) return;
     ++totals.changed;
     totals.displaced+=moved;
@@ -135,7 +158,7 @@ void Windows::commit(const std::span<Op> block,Instruction& end,Metrics& totals)
 }
 
 Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResults& aliases,
-                      Lives& lives,const Visits visits,Metrics& totals) {
+                      Lives& lives,const Folds& folds,const Visits visits,Metrics& totals) {
     Exposure result{};
     // The outer phase may have moved work across a call, so each phase
     // takes its positions again.
@@ -149,16 +172,18 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
         const Index length=i-left;
         const std::span<Op> window=block.subspan(left,length);
         left=i+1U;
-        if (!length) continue;
-        Cost operands=0U;
+        const Index work=priced(window);
+        if (!work) continue;
         bool call=false;
-        for (const Op& op : window) {
-            operands+=(*op.instruction).getNumOperands();
-            call|=op.kind==Kind::call;
+        Index last=0U;
+        for (Index k=0U;k<window.size();++k) {
+            call|=window[k].kind==Kind::call;
+            if (window[k].kind!=Kind::folded) last=k;
         }
         if (phase==Phase::anchors && !call) continue;
-        if (length==1U) {
-            const Service& only=window.front().service;
+        const Cost operands=binder_.reads(window,folds);
+        if (work==1U) {
+            const Service& only=window[last].service;
             const Dates cost{only.minimum,Tick{only.minimum}+only.padding};
             totals.gate.note_single(cost);
             result.fast+=cost.minimum;
@@ -171,7 +196,7 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
             continue;
         }
         partition(window,static_cast<Index>(operands),phase);
-        binder_.bind(window,owner_,Setting{lives,first,i,false},aliases,totals.memory,planner_);
+        binder_.bind(window,owner_,Setting{lives,folds,first,i,false},aliases,totals.memory,planner_);
         stx_gate::Decision decision{};
         if (held_) {
             decision.before=planner_.present();
@@ -189,7 +214,7 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
         Index unused=0U;
         add(totals.evictions_before,scale(decision.before.evictions*256U,visits),unused);
         add(totals.evictions_after,scale(kept.evictions*256U,visits),unused);
-        totals.sites+=length;
+        totals.sites+=work;
         totals.groups+=jobs_.size();
         totals.choices+=decision.choices;
         totals.constrained+=static_cast<Cost>(pressure);

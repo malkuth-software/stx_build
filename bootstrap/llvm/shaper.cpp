@@ -307,7 +307,8 @@ struct Engine {
     Windows windows{};
     Sinker sinker{};
     Lives lives{};
-    Proofs proofs{};
+    std::optional<Proofs> proofs{};
+    Folds folds{};
     Branches paths_beyond{};
 
     void load() {
@@ -437,8 +438,8 @@ struct Engine {
                 const stx_priroda::Pressure live=lives.before(position);
                 peak.integer=std::max(peak.integer,live.integer);
                 peak.vector=std::max(peak.vector,live.vector);
-                lost+=across(op,position,lives);
-                count+=static_cast<Cost>(emits(op));
+                lost+=across(op,position,lives,folds);
+                count+=static_cast<Cost>(emits(op,folds));
                 ++position;
             }
             lost+=std::max(peak.integer,limits.integer_values)-limits.integer_values;
@@ -525,7 +526,13 @@ struct Engine {
                 continue;
             }
             const Tail& tail=(*found).second;
-            if (here && tail.segment==segment) continue;
+            if (here && tail.segment==segment) {
+                // A folded reader hands on what its own readers want.
+                if (!folds.has(*reader) || !tail.leaves) continue;
+                used=true;
+                total=wait_for_both(total,tail.outside);
+                continue;
+            }
             used=true;
             Bound cost=tail.cost;
             const bool always=here || (!llvm::isa<llvm::PHINode>(*reader) &&
@@ -556,10 +563,10 @@ struct Engine {
         constexpr Cost width_limit=std::numeric_limits<Cost>::max()/16U;
         const Cost width=stx_priroda::budget(target()).issue;
         for (Instruction& op : block) {
-            Op item=local?describe(op,layout):Op{&op};
+            Op item=local?describe(op,layout,folds):Op{&op};
             const std::optional<Child> child=attach(op,item,result,component,visit);
             const bool stands=item.kind==Kind::fixed || item.kind==Kind::call;
-            const Bound cost=stands?standing(op,child):
+            const Bound cost=item.kind==Kind::folded?exactly(0U):stands?standing(op,child):
                 Bound{item.service.minimum,Cost{item.service.minimum}+item.service.padding};
             if (stands) {
                 fixed=across_drain(fixed,cost);
@@ -593,18 +600,18 @@ struct Engine {
                 if (found!=tails.end() && (*found).second.segment==segment)
                     inside=wait_for_both(inside,(*found).second.cost);
             }
-            if (used && !stands) {
+            if (used && !stands && item.kind!=Kind::folded) {
                 item.service.demand=std::max(item.service.demand,ranked(outside));
                 ++report.conditional_inputs;
                 report.open_demands+=static_cast<Cost>(!outside.upper);
             }
             if (used && (*item.instruction).isUsedOutsideOfBlock(&block)) leaving=wait_for_both(leaving,outside);
             const Bound whole=across_drain(services[k-1U],wait_for_both(outside,inside));
-            tails.try_emplace(item.instruction,Tail{whole,segment});
+            tails.try_emplace(item.instruction,Tail{whole,segment,outside,used});
             segment+=static_cast<Index>(stands);
         }
-        static_cast<void>(windows.run(ops,Phase::anchors,aliases,lives,visit,report.macro));
-        const Exposure inner=windows.run(ops,Phase::stalls,aliases,lives,visit,report.stall);
+        static_cast<void>(windows.run(ops,Phase::anchors,aliases,lives,folds,visit,report.macro));
+        const Exposure inner=windows.run(ops,Phase::stalls,aliases,lives,folds,visit,report.stall);
         const Cost elapsed=inner.fast+standing_ticks;
         add(result.local.work,elapsed,result.local.flags);
         add(result.local_time,elapsed,result.local.flags);
@@ -623,13 +630,14 @@ struct Engine {
         const Cost moves=report.macro.changed+report.stall.changed+report.sinking.sunk+report.paths.changed;
         const bool skip=body.hasFnAttribute(llvm::Attribute::OptimizeNone) ||
                         body.hasFnAttribute(llvm::Attribute::Naked);
-        llvm::AAResults& aliases=proofs.aliases(body);
-        lives.build(body);
-        take_toll(body,proofs.frequencies(body),report.before);
+        llvm::AAResults& aliases=(*proofs).aliases(body);
+        folds.build(body,(*proofs).costs(body));
+        lives.build(body,folds);
+        take_toll(body,(*proofs).frequencies(body),report.before);
         report.uncounted_lives+=static_cast<Cost>(!lives.known());
-        if (!skip && active.sinking) sinker.run(body,layout,proofs,windows,lives,report.sinking);
-        const llvm::BlockFrequencyInfo& frequencies=proofs.frequencies(body);
-        const llvm::PostDominatorTree& after=proofs.followers(body);
+        if (!skip && active.sinking) sinker.run(body,layout,*proofs,windows,lives,folds,report.sinking);
+        const llvm::BlockFrequencyInfo& frequencies=(*proofs).frequencies(body);
+        const llvm::PostDominatorTree& after=(*proofs).followers(body);
         paths_in(body);
         report.reverse_context+=static_cast<Cost>(initial[node.id].incoming!=0U);
         passages.assign(blocks.size(),Passage{});
@@ -641,11 +649,11 @@ struct Engine {
         }
         result.cost=traverse(cfg,passages,stx_priroda::budget(target()).issue);
         report.bounded_functions+=static_cast<Cost>(result.cost.upper.has_value());
-        if (!skip && active.branches) paths_beyond.run(body,layout,proofs,tails,lives,report.paths);
+        if (!skip && active.branches) paths_beyond.run(body,layout,*proofs,tails,lives,folds,report.paths);
         // Counted again from the finished code, not from what was moved.
-        lives.build(body);
-        take_toll(body,proofs.frequencies(body),report.after);
-        proofs.retire(body);
+        lives.build(body,folds);
+        take_toll(body,(*proofs).frequencies(body),report.after);
+        (*proofs).retire(body);
         const Cost now=report.macro.changed+report.stall.changed+report.sinking.sunk+report.paths.changed;
         result.changed=now!=moves;
         report.scheduled+=static_cast<Cost>(result.changed);
@@ -711,11 +719,12 @@ Scope::~Scope() {
     current.reset();
 }
 
-void reshape(llvm::Module& module) {
+void reshape(llvm::Module& module,const llvm::TargetMachine& machine) {
     if (!current) return;
     try {
         if (!module.getTargetTriple().isAArch64()) llvm::report_fatal_error("wrong bootstrap target");
         (*current).load();
+        (*current).proofs.emplace(machine);
         (*current).solve(module);
     } catch (const std::exception& error) {
         llvm::errs()<<"STX bootstrap: "<<error.what()<<'\n';

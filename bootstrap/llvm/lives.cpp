@@ -44,7 +44,8 @@ Index Lives::number(const Value& value) const {
 }
 
 void Lives::enroll(const Value& value) {
-    if ((*value.getType()).isVoidTy() || (*value.getType()).isTokenTy() || alias(value)) return;
+    if ((*value.getType()).isVoidTy() || (*value.getType()).isTokenTy() || alias(value) ||
+        (*folds_).has(value)) return;
     const Bank kind=bank(value);
     if (kind==Bank::none) return;
     numbers_.try_emplace(&value,static_cast<Index>(banks_.size()));
@@ -75,8 +76,9 @@ void Lives::trace(const Value& value,const BasicBlock& home) {
         for (const llvm::Use& use : (*names_[k]).uses()) {
             const Instruction* reader=llvm::dyn_cast<Instruction>(use.getUser());
             if (!reader) continue;
-            if (alias(*reader)) {
-                names_.push_back(reader);
+            if (alias(*reader) || (*folds_).has(*reader)) {
+                // Read where that name is read. It may have two uses here.
+                if (std::find(names_.begin(),names_.end(),reader)==names_.end()) names_.push_back(reader);
                 continue;
             }
             const BasicBlock* where=(*reader).getParent();
@@ -90,7 +92,8 @@ void Lives::trace(const Value& value,const BasicBlock& home) {
     }
 }
 
-void Lives::build(const llvm::Function& function) {
+void Lives::build(const llvm::Function& function,const Folds& folds) {
+    folds_=&folds;
     numbers_.clear();
     homes_.clear();
     banks_.clear();
@@ -138,16 +141,19 @@ void Lives::scan(const BasicBlock& block) {
     Index position=0U;
     for (const Instruction& op : block) {
         ++position;
-        if (!llvm::isa<llvm::PHINode>(op)) {
+        if (!llvm::isa<llvm::PHINode>(op) && !(*folds_).has(op)) {
             for (const llvm::Use& use : op.operands()) {
-                const Index id=number(*use.get());
-                if (id==absent) continue;
-                if (places_[id].born==absent) {
-                    // Only unreachable code reads what never arrives.
-                    places_[id].born=0U;
-                    scanned_.push_back(id);
+                (*folds_).sources(*use.get(),sources_);
+                for (const Value* source : sources_) {
+                    const Index id=number(*source);
+                    if (id==absent) continue;
+                    if (places_[id].born==absent) {
+                        // Only unreachable code reads what never arrives.
+                        places_[id].born=0U;
+                        scanned_.push_back(id);
+                    }
+                    places_[id].last=position;
                 }
-                places_[id].last=position;
             }
         }
         const Index own=alias(op)?absent:number(op);
@@ -187,7 +193,8 @@ bool Lives::wanted(const Value& value,const Index position) const {
 
 Lives::Step Lives::descend(const Instruction& op,const BasicBlock& from,const BasicBlock& to) {
     Step step{&from,&to};
-    if (!known_) return step;
+    // Its readers already count as readers of what a folded one was made of.
+    if (!known_ || (*folds_).has(op)) return step;
     Block& above=blocks_[homes_.lookup(&from)];
     Block& below=blocks_[homes_.lookup(&to)];
     step.result=number(op);
@@ -198,10 +205,13 @@ Lives::Step Lives::descend(const Instruction& op,const BasicBlock& from,const Ba
         below.in.reset(step.result);
     }
     for (const llvm::Use& use : op.operands()) {
-        const Index id=number(*use.get());
-        if (id==absent) continue;
-        if (above.out.test_and_set(id)) step.leaves.push_back(id);
-        if (below.in.test_and_set(id)) step.enters.push_back(id);
+        (*folds_).sources(*use.get(),sources_);
+        for (const Value* source : sources_) {
+            const Index id=number(*source);
+            if (id==absent) continue;
+            if (above.out.test_and_set(id)) step.leaves.push_back(id);
+            if (below.in.test_and_set(id)) step.enters.push_back(id);
+        }
     }
     return step;
 }

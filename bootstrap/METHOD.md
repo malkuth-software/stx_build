@@ -59,6 +59,8 @@ Orders are priced as one sequential line of work. Each instruction takes its own
 
 ## Work and registers
 
+An IR operation that normally becomes part of the instruction reading it, such as an address made from a base and an offset, is not an instruction and is charged nothing. [LLVM's cost query](llvm/folds.hpp) for the target, by code size, says which those are. They take no place on the line and keep no register: their readers read what they were made from. Once an order is chosen each is put back directly before its first reader. The IR counts remain an estimate. The machine stage counts real instructions and is trusted first.
+
 The gate counts the instructions run up to each exit. An order that runs more on any of them is refused, and one that runs fewer at the same price wins. `work_x256` holds the counts of all exits by estimated visits, in 1/256ths.
 
 [Liveness](llvm/lives.hpp) is computed for the function, so values that only pass through a window occupy registers in it. The machine stage reads LLVM's live intervals for the same purpose. A value beyond the allocatable registers, or live across a call beyond the registers every callee preserves, is one eviction: a save and a reload, two ticks at least and six at most. Which values are really spilled, where, or whether they are recomputed instead, is the allocator's decision and is not predicted. `saves_x256` holds the count by visits, and the reloads are as many.

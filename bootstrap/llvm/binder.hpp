@@ -20,7 +20,8 @@ using stx_priroda::dispatch::Version;
     return stx_gate::pricing(stx_priroda::Architecture::arm64);
 }
 
-enum class Kind { fixed, arithmetic, load, store, call, branch };
+// A folded operation is part of whatever reads it and is not priced.
+enum class Kind { fixed, arithmetic, folded, load, store, call, branch };
 struct Op {
     llvm::Instruction* instruction{};
     Kind kind{};
@@ -45,11 +46,12 @@ struct Memory {
     Cost fence_effect{};
 };
 
-[[nodiscard]] Op describe(llvm::Instruction& instruction,const llvm::DataLayout& layout);
+[[nodiscard]] Op describe(llvm::Instruction& instruction,const llvm::DataLayout& layout,const Folds& folds);
 [[nodiscard]] bool movable(const llvm::Instruction& instruction);
 void classify(const llvm::Instruction& op,Memory& totals);
-// Whether it stands for an instruction. PHIs and markers do not.
-[[nodiscard]] bool emits(const llvm::Instruction& op);
+// Whether it stands for an instruction. PHIs, markers and folded
+// operations do not.
+[[nodiscard]] bool emits(const llvm::Instruction& op,const Folds& folds);
 // A conditional or plain branch or a switch.
 [[nodiscard]] bool branches(const llvm::Instruction& end);
 // Entered by ordinary control only.
@@ -66,6 +68,7 @@ void classify(const llvm::Instruction& op,Memory& totals);
 // goes on into other blocks takes every outside reader as wanted after it.
 struct Setting {
     const Lives& lives;
+    const Folds& folds;
     Index first{};
     Index end{};
     bool several{};
@@ -75,8 +78,11 @@ struct Setting {
 // answers every question about memory before the caller moves anything.
 class Binder final {
 public:
-    // owner maps each operation to its planner site. The planner has begun
-    // a window with room for every operand and one result per operation.
+    // How many values the window's operations read, counted at each.
+    [[nodiscard]] Cost reads(std::span<const Op> window,const Folds& folds);
+    // owner maps each operation to its planner site, or absent if it is
+    // folded. The planner has begun a window with room for every read and
+    // one result per operation.
     void bind(std::span<const Op> window,std::span<const Index> owner,const Setting& setting,
               llvm::AAResults& aliases,Memory& totals,stx_gate::Planner& planner);
     // Whether anything outside the window last bound may read this value,
@@ -99,6 +105,9 @@ private:
     };
     std::vector<Access> accesses_{};
     std::vector<const llvm::Value*> names_{};
+    std::vector<const llvm::Value*> sources_{};
+    // Borrowed since the last bind.
+    const Folds* folds_{};
     // Looked up by address and never iterated.
     llvm::DenseMap<const llvm::Value*,Identity> definitions_{};
     llvm::DenseMap<const llvm::User*,Index> positions_{};

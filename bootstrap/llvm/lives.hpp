@@ -1,5 +1,6 @@
 #pragma once
 
+#include "folds.hpp"
 #include "network.hpp"
 #include <gate.hpp>
 #include <llvm/ADT/DenseMap.h>
@@ -13,14 +14,16 @@ namespace stx_boot {
 
 // Which values are live into and out of every block, by the usual walk from
 // each use back to the definition. A single-entry PHI is another name for
-// its input and is not counted twice.
+// its input and is not counted twice. A folded operation keeps no register,
+// and what it was made from lives until its readers have read it.
 //
 // The answer describes the function as it was built, and stays right while
 // work moves within a block. Whoever moves an operation from a block to the
 // one behind it says so with descend.
 class Lives final {
 public:
-    void build(const llvm::Function& function);
+    // The folds are borrowed until the next build.
+    void build(const llvm::Function& function,const Folds& folds);
     // False if the function was too large. Then nothing is counted.
     [[nodiscard]] bool known() const noexcept { return known_; }
 
@@ -65,6 +68,8 @@ private:
     std::vector<Place> places_{};
     std::vector<Index> scanned_{};
     std::vector<stx_priroda::Pressure> counts_{};
+    const Folds* folds_{};
+    std::vector<const llvm::Value*> sources_{};
     Index current_{absent};
     Cost marks_{};
     bool known_{};

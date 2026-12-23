@@ -91,11 +91,12 @@ void Sinker::undo(const std::size_t keep,Lives& lives) {
 // Each way out pays for the block and then, if work went there, for the
 // block behind it. None may get later, and none can do more.
 stx_gate::Decision Sinker::judge(BasicBlock& block,const stx_gate::Price& old,const llvm::DataLayout& layout,
-                                 llvm::AAResults& aliases,Windows& windows,Lives& lives) {
+                                 llvm::AAResults& aliases,Windows& windows,Lives& lives,
+                                 const Folds& folds) {
     const stx_priroda::Budget limits=stx_priroda::budget(target());
     for (Side& side : sides_) side.touched=false;
     for (const Move& move : moves_) sides_[move.side].touched=true;
-    const stx_gate::Price shorter=windows.measure(block,layout,aliases,lives);
+    const stx_gate::Price shorter=windows.measure(block,layout,aliases,lives,folds);
     stx_gate::Decision result{};
     result.same_order=false;
     result.before=old;
@@ -115,7 +116,7 @@ stx_gate::Decision Sinker::judge(BasicBlock& block,const stx_gate::Price& old,co
         if (!side.touched) continue;
         stx_gate::Price path=old;
         stx_gate::append(path,side.before);
-        const stx_gate::Price longer=windows.measure(*side.block,layout,aliases,lives);
+        const stx_gate::Price longer=windows.measure(*side.block,layout,aliases,lives,folds);
         stx_gate::Price changed=shorter;
         stx_gate::append(changed,longer);
         stx_gate::merge(result.movement,stx_gate::compare(path,changed,limits,true));
@@ -128,7 +129,7 @@ stx_gate::Decision Sinker::judge(BasicBlock& block,const stx_gate::Price& old,co
 }
 
 Sinking Sinker::walk(BasicBlock& block,const stx_gate::Price& old,const llvm::DataLayout& layout,Proofs& proofs,
-                  Windows& windows,Lives& lives,const bool separately) {
+                  Windows& windows,Lives& lives,const Folds& folds,const bool separately) {
     llvm::Function& function=*block.getParent();
     llvm::AAResults& aliases=proofs.aliases(function);
     const llvm::DominatorTree& dominators=proofs.dominators(function);
@@ -141,7 +142,7 @@ Sinking Sinker::walk(BasicBlock& block,const stx_gate::Price& old,const llvm::Da
         Instruction& op=*at;
         at=op.getPrevNode();
         if (!detachable(op)) {
-            held.held_effect+=static_cast<Cost>(emits(op));
+            held.held_effect+=static_cast<Cost>(emits(op,folds));
             if (op.mayWriteToMemory()) writers_.push_back(&op);
             continue;
         }
@@ -164,8 +165,11 @@ Sinking Sinker::walk(BasicBlock& block,const stx_gate::Price& old,const llvm::Da
         op.moveBefore(*sides_[side].block,place);
         if (!separately) continue;
         ++attempts;
-        const stx_gate::Decision decision=judge(block,old,layout,aliases,windows,lives);
-        if (decision.verdict==stx_gate::Verdict::improved) continue;
+        const stx_gate::Decision decision=judge(block,old,layout,aliases,windows,lives,folds);
+        // A folded operation saves nothing by itself, but what it was made
+        // from can only follow once it has gone.
+        if (decision.verdict==stx_gate::Verdict::improved ||
+            (folds.has(op) && decision.verdict==stx_gate::Verdict::equal)) continue;
         undo(moves_.size()-1U,lives);
         const bool later=decision.movement.lower_rose || decision.movement.upper_rose;
         held.held_later+=static_cast<Cost>(later);
@@ -174,7 +178,8 @@ Sinking Sinker::walk(BasicBlock& block,const stx_gate::Price& old,const llvm::Da
     return held;
 }
 
-void Sinker::settle(BasicBlock& block,const llvm::BlockFrequencyInfo& frequencies,Sinking& totals) {
+void Sinker::settle(BasicBlock& block,const llvm::BlockFrequencyInfo& frequencies,const Folds& folds,
+                    Sinking& totals) {
     const Cost here=visits_of(block,frequencies).parts;
     for (const Move& move : moves_) {
         Instruction& op=*move.instruction;
@@ -193,6 +198,7 @@ void Sinker::settle(BasicBlock& block,const llvm::BlockFrequencyInfo& frequencie
                 break;
             }
         }
+        if (folds.has(op)) continue;
         ++totals.sunk;
         totals.sunk_loads+=static_cast<Cost>(llvm::isa<llvm::LoadInst>(op));
         const Cost there=visits_of(*op.getParent(),frequencies).parts;
@@ -203,7 +209,7 @@ void Sinker::settle(BasicBlock& block,const llvm::BlockFrequencyInfo& frequencie
 }
 
 void Sinker::run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,Windows& windows,
-                 Lives& lives,Sinking& totals) {
+                 Lives& lives,const Folds& folds,Sinking& totals) {
     const llvm::BlockFrequencyInfo& frequencies=proofs.frequencies(function);
     const llvm::ReversePostOrderTraversal<llvm::Function*> order(&function);
     for (BasicBlock* at : order) {
@@ -211,29 +217,36 @@ void Sinker::run(llvm::Function& function,const llvm::DataLayout& layout,Proofs&
         if (!prepare(block)) continue;
         ++totals.branches;
         llvm::AAResults& aliases=proofs.aliases(function);
-        const stx_gate::Price old=windows.measure(block,layout,aliases,lives);
-        for (Side& side : sides_) side.before=windows.measure(*side.block,layout,aliases,lives);
+        const stx_gate::Price old=windows.measure(block,layout,aliases,lives,folds);
+        for (Side& side : sides_) side.before=windows.measure(*side.block,layout,aliases,lives,folds);
         moves_.clear();
-        Sinking held=walk(block,old,layout,proofs,windows,lives,false);
+        Sinking held=walk(block,old,layout,proofs,windows,lives,folds,false);
         if (moves_.empty()) {
             remain(totals,held);
             continue;
         }
-        stx_gate::Decision decision=judge(block,old,layout,aliases,windows,lives);
+        stx_gate::Decision decision=judge(block,old,layout,aliases,windows,lives,folds);
         if (decision.verdict!=stx_gate::Verdict::improved) {
             undo(0U,lives);
             // Refused as a whole. Some of it may still win by itself.
-            held=walk(block,old,layout,proofs,windows,lives,true);
+            held=walk(block,old,layout,proofs,windows,lives,folds,true);
             if (moves_.empty()) {
                 remain(totals,held);
                 totals.gate.note(decision);
                 continue;
             }
-            decision=judge(block,old,layout,aliases,windows,lives);
+            decision=judge(block,old,layout,aliases,windows,lives,folds);
+            if (decision.verdict!=stx_gate::Verdict::improved) {
+                // Only folded operations moved, for nothing.
+                undo(0U,lives);
+                remain(totals,held);
+                totals.gate.note(decision);
+                continue;
+            }
         }
         totals.gate.note(decision);
         remain(totals,held);
-        settle(block,frequencies,totals);
+        settle(block,frequencies,folds,totals);
     }
 }
 } // namespace stx_boot

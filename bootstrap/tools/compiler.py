@@ -26,7 +26,7 @@ def ir_overlay(text):
                    '''  stx_boot::Scope PrirodaScope;
   RunOptimizationPipeline(Action, OS, ThinLinkOS, BC);
   if (RequiresCodeGen)
-    stx_boot::reshape(*TheModule);''')
+    stx_boot::reshape(*TheModule, *TM);''')
 
 
 def keep_raised(text):
@@ -91,7 +91,7 @@ def build(a):
         libs[lib]=archive
         print('hook',original.name,flush=True)
     linked=[]
-    for file in (a.adapter/'llvm/ready_bridge.cpp',a.adapter/'llvm/gate.cpp',a.adapter/'llvm/study.cpp',src/'network.cpp',src/'bounds.cpp',src/'proofs.cpp',src/'lives.cpp',src/'binder.cpp',src/'windows.cpp',src/'sinking.cpp',src/'branches.cpp',src/'shaper.cpp'):
+    for file in (a.adapter/'llvm/ready_bridge.cpp',a.adapter/'llvm/gate.cpp',a.adapter/'llvm/study.cpp',src/'network.cpp',src/'bounds.cpp',src/'proofs.cpp',src/'folds.cpp',src/'lives.cpp',src/'binder.cpp',src/'windows.cpp',src/'sinking.cpp',src/'branches.cpp',src/'shaper.cpp'):
         flags=list(common)
         obj=work/(file.stem+'.o')
         flags[flags.index(source)]=str(file)

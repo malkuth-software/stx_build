@@ -26,6 +26,9 @@ struct Bound {
 struct Tail {
     Bound cost{};
     Index segment{};
+    // The part beyond its segment, for whoever feeds a folded operation.
+    Bound outside{};
+    bool leaves{};
 };
 // The number a demand ranks by. An unknown upper cost leaves the lower.
 [[nodiscard]] Index ranked(const Bound& cost) noexcept;

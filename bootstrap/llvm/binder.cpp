@@ -4,6 +4,7 @@
 #include <llvm/Config/llvm-config.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/Support/ErrorHandling.h>
+#include <algorithm>
 
 namespace stx_boot {
 namespace {
@@ -61,8 +62,8 @@ void classify(const Instruction& op,Memory& totals) {
     else ++totals.fence_effect;
 }
 
-bool emits(const Instruction& op) {
-    if (llvm::isa<llvm::PHINode>(op)) return false;
+bool emits(const Instruction& op,const Folds& folds) {
+    if (llvm::isa<llvm::PHINode>(op) || folds.has(op)) return false;
     const llvm::IntrinsicInst* builtin=llvm::dyn_cast<llvm::IntrinsicInst>(&op);
     return !builtin || !(*builtin).isAssumeLikeIntrinsic();
 }
@@ -90,7 +91,8 @@ bool movable(const Instruction& op) {
     return safe;
 }
 
-Op describe(Instruction& instruction,const llvm::DataLayout& layout) {
+Op describe(Instruction& instruction,const llvm::DataLayout& layout,const Folds& folds) {
+    if (folds.has(instruction)) return Op{&instruction,Kind::folded};
     if (llvm::LoadInst* load=llvm::dyn_cast<llvm::LoadInst>(&instruction)) {
         if ((*load).isSimple()) return transfer(instruction,(*load).getType(),layout,false);
     } else if (llvm::StoreInst* store=llvm::dyn_cast<llvm::StoreInst>(&instruction)) {
@@ -130,67 +132,91 @@ bool Binder::escapes(const Value& value) {
     for (std::size_t k=0U;k<names_.size();++k) {
         for (const llvm::User* user : (*names_[k]).users()) {
             if (positions_.contains(user)) continue;
+            // Through another name, or through a folded operation, in the
+            // window or not, to whoever reads that.
             const llvm::PHINode* phi=llvm::dyn_cast<llvm::PHINode>(user);
-            if (!phi || (*phi).getNumIncomingValues()!=1U || names_.size()>=64U) return true;
-            names_.push_back(phi);
+            const bool name=phi && (*phi).getNumIncomingValues()==1U;
+            if ((!name && !(*folds_).has(*user)) || names_.size()>=64U) return true;
+            if (std::find(names_.begin(),names_.end(),user)==names_.end()) names_.push_back(user);
         }
     }
     return false;
 }
 
+Cost Binder::reads(const std::span<const Op> window,const Folds& folds) {
+    Cost total=0U;
+    for (const Op& item : window) {
+        if (item.kind==Kind::folded) continue;
+        for (const llvm::Use& arg : (*item.instruction).operands()) {
+            folds.sources(*arg.get(),sources_);
+            total+=sources_.size();
+        }
+    }
+    return total;
+}
+
 void Binder::values(const std::span<const Op> window,const std::span<const Index> owner,
                     const Setting& setting,stx_gate::Planner& planner) {
+    folds_=&setting.folds;
     definitions_.clear();
     positions_.clear();
+    for (Index i=0;i<window.size();++i) {
+        if (owner[i]!=absent) positions_.try_emplace(window[i].instruction,i);
+    }
     const bool counted=setting.lives.known() && !stx_gate::study().two_starts;
     if (counted) {
         // Everything live at the start that no operation here reads.
         stx_priroda::Pressure through=setting.lives.before(setting.first);
-        for (const Op& item : window) positions_.try_emplace(item.instruction,0U);
-        for (const Op& item : window) {
-            for (const llvm::Use& arg : (*item.instruction).operands()) {
-                const Value* value=original(arg.get());
-                if (!llvm::isa<Instruction,llvm::Argument>(value)) continue;
-                const llvm::User* maker=llvm::dyn_cast<llvm::User>(value);
-                if (maker && positions_.contains(maker)) continue;
-                if (!definitions_.try_emplace(value,Identity{absent}).second) continue;
-                const Bank kind=bank(*value);
-                through.integer-=static_cast<Index>(kind==Bank::integer && through.integer);
-                through.vector-=static_cast<Index>(kind==Bank::vector && through.vector);
-                through.unresolved-=static_cast<Index>(kind==Bank::unknown && through.unresolved);
+        for (Index i=0;i<window.size();++i) {
+            if (owner[i]==absent) continue;
+            for (const llvm::Use& arg : (*window[i].instruction).operands()) {
+                (*folds_).sources(*arg.get(),sources_);
+                for (const Value* value : sources_) {
+                    const llvm::User* maker=llvm::dyn_cast<llvm::User>(value);
+                    if (maker && positions_.contains(maker)) continue;
+                    if (!definitions_.try_emplace(value,Identity{absent}).second) continue;
+                    const Bank kind=bank(*value);
+                    through.integer-=static_cast<Index>(kind==Bank::integer && through.integer);
+                    through.vector-=static_cast<Index>(kind==Bank::vector && through.vector);
+                    through.unresolved-=static_cast<Index>(kind==Bank::unknown && through.unresolved);
+                }
             }
         }
         planner.carried(through);
         definitions_.clear();
-        positions_.clear();
     }
     const bool precise=counted && !setting.several;
     for (Index i=0;i<window.size();++i) {
         const Instruction& op=*window[i].instruction;
-        positions_.try_emplace(&op,i);
-        if ((*op.getType()).isVoidTy()) continue;
         const Index job=owner[i];
+        if (job==absent || (*op.getType()).isVoidTy()) continue;
         const Version value=planner.define(Site{job},bank(op));
         definitions_.try_emplace(&op,Identity{job,value});
     }
     for (Index i=0;i<window.size();++i) {
         const Instruction& op=*window[i].instruction;
         const Index job=owner[i];
+        if (job==absent) continue;
         for (const llvm::Use& arg : op.operands()) {
-            const Value* value=original(arg.get());
-            if (!llvm::isa<Instruction,llvm::Argument>(value) || bank(*value)==Bank::none) continue;
-            llvm::DenseMap<const Value*,Identity>::iterator it=definitions_.find(value);
-            if (it==definitions_.end()) {
-                const Version id=planner.incoming(bank(*value));
-                if ((precise?setting.lives.wanted(*value,setting.end):escapes(*value))) planner.retain(id);
-                it=definitions_.try_emplace(value,Identity{absent,id}).first;
+            (*folds_).sources(*arg.get(),sources_);
+            for (const Value* value : sources_) {
+                if (bank(*value)==Bank::none) continue;
+                llvm::DenseMap<const Value*,Identity>::iterator it=definitions_.find(value);
+                if (it==definitions_.end()) {
+                    const Version id=planner.incoming(bank(*value));
+                    const bool wanted=precise?setting.lives.wanted(*value,setting.end):escapes(*value);
+                    if (wanted) planner.retain(id);
+                    it=definitions_.try_emplace(value,Identity{absent,id}).first;
+                }
+                const Identity ref=(*it).second;
+                if (ref.group==job) continue;
+                edge(planner,ref.group,job);
+                planner.read(Site{job},ref.value);
             }
-            const Identity ref=(*it).second;
-            if (ref.group==job) continue;
-            edge(planner,ref.group,job);
-            planner.read(Site{job},ref.value);
         }
-        if (!(*op.getType()).isVoidTy() && (precise?setting.lives.wanted(op,setting.end):escapes(op))) planner.retain(definitions_.lookup(&op).value);
+        if ((*op.getType()).isVoidTy()) continue;
+        const bool wanted=precise?setting.lives.wanted(op,setting.end):escapes(op);
+        if (wanted) planner.retain(definitions_.lookup(&op).value);
     }
 }
 
@@ -227,7 +253,7 @@ void Binder::memory(const std::span<const Op> window,const std::span<const Index
     for (Index i=0;i<window.size();++i) {
         const Op& item=window[i];
         const Index job=owner[i];
-        if (item.kind==Kind::arithmetic || item.kind==Kind::branch) continue;
+        if (item.kind==Kind::arithmetic || item.kind==Kind::folded || item.kind==Kind::branch) continue;
         if (barrier!=absent) {
             edge(planner,barrier,job);
             totals.kept_call+=static_cast<Cost>(called);
