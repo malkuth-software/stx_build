@@ -57,3 +57,32 @@ A moved load holds a register from its new place to its old one. Prefetch instru
 - at every call passed, the values live across it plus one must not exceed the most live across any call of the function as it came, nor the registers the call preserves (10 integer, x19 to x28; 8 vector for values of 64 bits or less, d8 to d15; none for wider vectors). So a move never makes the function save one more preserved register at its entry.
 
 These are counts, not an interference check: the allocator can still give a held value a register the function did not otherwise save. The static counts of spills, reloads and instructions against d are the check of this price.
+
+## What it showed
+
+M4, 2026-12-23, compiler at 1bfbbab (the private clang's SHA-256 f51f3eb3…). Weights are LLVM's estimated block visits per entry to the function, from branch weights and loop shape; no measured counts were used (the nested-cost table holds none).
+
+**From structure, on the twelve judge files** (56,314 simple loads, `STX_REQUESTS=study`):
+
+| Origin | Loads | Weighted | Structural lead ≥ 4 (weighted) | Legal lead that lasts (weighted) |
+|---|---|---|---|---|
+| computed | 48.9% | 4.8% | 3.8% | |
+| carried | 16.0% | 36.9% | 34.6% | |
+| enclosed | 35.1% | 58.3% | 0 | 0 |
+| computed and carried | | | 38.4% (31,474 loads) | 9.3% (486 loads) |
+
+The weights are concentrated: 1% of the loads hold 92% of the weight, and 9.2 of the 9.3 lasting points are two loops of `APIntOps::pow` and `APInt::multiplicativeInverse`. Unweighted, 0.9% of loads have a lasting legal lead. Between birth and load, alias analysis cleared 90% of the stores and 16% of the calls; 88% of the branches passed were not control-equivalent. The lead the legal walk left unused, unweighted: not control-equivalent 52%, a call that may write 38%, a store 3%, registers 3%, loop 2%, cache 1.5%, no speculation proof 0.1%.
+
+**Static, twelve files, d against d with `STX_REQUESTS=on`:** 402 loads moved, all across blocks, none across a call; spills, reloads and their weighted counts equal, copies +1; instructions without alignment nops +23 of 331,108. The Clang built by d with the switch moved 32,283 of 4,186,038 loads (99 across a call, 1 with a speculation proof); its text holds +0.0067% instructions without nops, among them +914 moves and about 800 fewer loads.
+
+**Run time, twelve files, 12 rounds, paired per round, standard errors in brackets:**
+
+| Layout | Instructions, on against d | Cycles, on against d |
+|---|---|---|
+| as built | +0.021% (0.005) | −0.115% (0.069) |
+| code shifted 16 B | +0.016% (0.010) | −0.087% (0.058) |
+| code shifted 2064 B | +0.007% (0.007) | −0.233% (0.058) |
+| objects in reverse order | −0.003% (0.008) | −0.129% (0.055) |
+| mean of the four | +0.010% | −0.141% |
+
+The renamed stock against stock: −0.022% (0.011) instructions, −0.036% (0.081) cycles. All outputs were identical. Cycles fell under every layout; instructions did not fall, so rule 11 does not hold and the switch stays off.
