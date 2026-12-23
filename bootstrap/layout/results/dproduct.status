@@ -1,0 +1,11 @@
+Wed Dec 23 16:21:13 CST 2026 round1
+round-1 outputs 3563 clang-23 c98839be5715b8c730be89301c003aced7832305c86dd2a1230335d7d4d5bede
+Wed Dec 23 16:33:23 CST 2026 round2
+d relinked unchanged reproduces
+{"lines": 27888, "found": 27849, "entries_share": 0.998901}
+cb1c613c6cf53e00e7dd0d5030c384635719ef93be2dfa243dc14b2f304e4d26  bins/d/clang-23
+d40c35c50b28e6dae9a88eb39cf2067c22b6ce55061a47fbb017757607b8efdc  bins/d-order/clang-23
+d40c35c50b28e6dae9a88eb39cf2067c22b6ce55061a47fbb017757607b8efdc  tmp/again/clang-23
+7a6c636e51f0f6cee45803179b245fecce872d97532d38bb06976ea5050162a6  bins/d-order-p2112/clang-23
+d-order-p2112 relinked with a 64-aligned 2112-byte pad: 86cfdc83afc626e2
+Wed Dec 23 16:45:43 CST 2026 round-2 tree deleted
