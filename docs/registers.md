@@ -2,6 +2,8 @@
 
 The owner, 2026-12-23: "Yes, own registers". Priroda decides which value gets which register, which value gives its register up when none is free, where that value is saved and reloaded, and which copies vanish because both sides share a register. LLVM says what is legal. This page is the design of the first version. It is written before the code.
 
+There are two versions. The first walks the values in line order and gives each value one register over its whole life (`STX_REGISTERS=own`). It lost in loops, and the owner asked for it to be rebuilt bottom-up by loops: "Rebuild bottom-up". The second version (`STX_REGISTERS=loops`) is designed in the next section but one. The first version stays selectable and its design is kept below as history.
+
 ## Where it plugs in
 
 LLVM 23 builds the optimized register allocation stage in `TargetPassConfig::addRegAssignAndRewriteOptimized`: the allocator, then `addPreRewrite`, then `VirtRegRewriter`. AArch64 adds its post-coalescer pass before that and calls the generic one. The private compiler already replaces three LLVM files through overlays ([the builder](../bootstrap/tools/compiler.py)). A fourth overlay, of `llvm/lib/CodeGen/TargetPassConfig.cpp`, changes that one function:
@@ -12,7 +14,7 @@ LLVM's greedy allocator        with a filter: allocates nothing in a function Pr
 addPreRewrite, VirtRegRewriter and everything after: unchanged
 ```
 
-The two passes are added only when the target is Arm64 and `STX_REGISTERS=own` is set. Otherwise the overlay adds `createRegAllocPass(true)` exactly as LLVM does, so a build without the switch is the stock pipeline. The switch is read once, when the pipeline is built, and is off by default under the judges: a stage is on by default only once real programs built with it win.
+The two passes are added only when the target is Arm64 and `STX_REGISTERS` is `own` or `loops`. Otherwise the overlay adds `createRegAllocPass(true)` exactly as LLVM does, so a build without the switch is the stock pipeline. The switch is read once, when the pipeline is built, and is off by default under the judges: a stage is on by default only once real programs built with it win.
 
 Greedy keeps its usual position and all its inputs. Its filter (`RegAllocFilterFunc`, LLVM's own hook for allocating some registers in a separate pass) answers "not mine" for every virtual register of a function Priroda handled, so greedy's `hasVirtRegAlloc` returns at once and changes nothing. For a function Priroda did not handle, the filter answers "mine" for every register and greedy runs as it always does.
 
@@ -20,11 +22,131 @@ Greedy keeps its usual position and all its inputs. Its filter (`RegAllocFilterF
 
 The allocator is `scheduler/llvm/registers.cpp`, beside the machine stage, and links into the private Clang with the other components.
 
-## How it reads the order Priroda chose
+## The second version, bottom-up by loops (`STX_REGISTERS=loops`)
+
+The owner, 2026-12-23, asked whether to rebuild the allocator bottom-up by loops, inner loops solved first with their register cost passed up: "Rebuild bottom-up". This section is the design, written before the code.
+
+### Why the first version lost
+
+On the twelve Clang files with LLVM's order, weighted by LLVM's estimated block frequencies, the first version left 7,378 spills and 21,616 reloads per entry against greedy's 2,685 and 9,261, and Clang built with it retired 1.32% more instructions than stock. It walks the values in line order and gives each value one register over its whole life, so a value read in a loop competes with everything else it lives beside, and the one that gives its register up is reloaded wherever it is read, inner loops included. Most of the excess is in the inner loops of two functions. In `DenseMap<...MemOpInfo>::moveFrom` (MachineScheduler.cpp, three nested loops) it reloads inside bb.15–23 and bb.36–44, where greedy reloads only at the exits; `FlattenAccessAndTypeLValue` (CGExpr.cpp) is the other. `APIntOps::pow` stores and reloads a loop-carried value every iteration. The worst values are carried around loops with several definitions joined at the header. Splitting those with SplitEditor's region interface failed the verifier ("defs don't dominate uses") in `Sema::ActOnFinishSwitchStmt`.
+
+### The method
+
+Hierarchical register allocation by loop nests, after Callahan and Koblenz, "Register allocation via hierarchical graph coloring" (PLDI 1991; also their patent US 5,530,866, which describes the same two passes). The function is cut into tiles. Each tile is solved before its parent and once (rule 4). A solved tile is a known cost to its parent: the parent may keep a value in another register or in memory around a solved tile, with the move, save or reload on the tile's edges, and never puts code inside it.
+
+1. **Tiles.** The loop tree from MachineLoopInfo, with the function body as the root tile.
+2. **Edges.** Every edge into or out of a tile gets a place for code that runs only on that edge.
+3. **Pieces.** Each value gets one virtual register per tile it is used in. Copies on the tile's edges join the pieces.
+4. **Bottom-up.** Each tile is allocated with every allocatable register its solved children leave, its own values only.
+5. **Top-down, at the edges.** Where a parent's register for a value differs from its child's, the copy on the edge becomes a move, a save or a reload.
+
+### Tiles and their edges
+
+A tile is a loop of MachineLoopInfo. A loop is not a tile when its edges cannot be prepared: its header is an EH pad (an entering edge would be the unwind edge of a call, where code at the end of the block does not run), or one of its exit edges leads to a block that is also reached from outside the loop and the edge cannot be split. Such a loop joins its parent tile, its sub-loops can still be tiles, and it is counted (`flattened`). This is decided before anything changes.
+
+Before any value is touched, the edges are prepared, every tile in the same post-order of the loop tree, which depends only on the program:
+
+- An **exit edge** X→E into a block E that has a predecessor outside the loop is split with LLVM's `MachineBasicBlock::SplitCriticalEdge`. After that every exit edge ends in a block whose predecessors are all inside the loop, and the loop's exit copies go at the top of that block, after its labels. Code there runs only when control leaves the loop.
+- An **entry edge** P→H from a block P with another successor is split the same way. After that the loop's entry copies go at the end of the entering block, before its terminators. If such an edge cannot be split (a jump table used elsewhere, a branch LLVM cannot analyze), the entry copies go at the end of P anyway. They are correct there, because the value they write is read only inside the loop, but they then also run on P's other paths. That is outside the loop, and it is counted (`entry_unsplit`).
+- `SplitCriticalEdge` updates the live intervals, the slot indexes and the loop tree. The dominator tree is updated through a `MachineDomTreeUpdater`, and the new block's estimated frequency is set by `MachineBlockFrequencyInfo::onEdgeSplit`: the frequency of the edge it replaces. The new block belongs to the innermost loop that holds both ends of the edge. So an edge that leaves several loops at once gets one block outside all of them, and the exit copies of every level go there, inner level first.
+- A new block whose copies all vanish is left with only a branch, and LLVM's branch folding after allocation removes it.
+
+In this mode the pass changes the control flow graph. It no longer declares `setPreservesCFG` and keeps declaring only what it updates: live intervals, slot indexes, debug variables, live stacks, dominators, loops, block frequencies, the virtual register map and the register matrix. Greedy's edge bundles and spill placement are therefore computed again for any function greedy allocates after it.
+
+### Pieces: one value per tile
+
+Before anything is allocated, the copies the first version merges are merged (its step 1). Then the tiles are visited innermost first, in the same post-order. Every virtual register not yet owned by a tile is classified against tile T on the intervals as they stand:
+
+- **Local to T:** no operand outside T and not live into T's header or into an exit block. It is owned by T.
+- **Used in T and crossing its edge:** it has an operand in a block of T and is live into the header or into an exit block. Its operands inside T are renamed to a new virtual register of the same class, the **piece**, owned by T. On each entry edge where the value is live into the header, `piece = COPY value` is inserted. On each exit edge whose exit block it is live into, `value = COPY piece` is inserted. The value keeps its name outside T and is not live inside T any more.
+- **Live through T and not used in it:** it is live into the header and has no operand in T. A **through-piece** is made the same way. It has no operands inside T, only the copies on T's edges, and it is owned by T's parent tile, because whether it keeps a register across T is the parent's question. A value that is not T's business stays out of T's allocation.
+
+The copies an inner tile inserted are operands like any other when its parent is classified. So a value read only inside an inner loop is read by that loop's entry copy, which sits in its parent's block, and it becomes the parent's piece too. The piece a child already owns is never renamed again.
+
+Every new register is recorded as split from the value's original register (`VirtRegMap::setIsSplitFromReg`, as LLVM's own split code does). So LLVM's spiller treats all the pieces of one value as siblings: they share one stack slot, a piece can be rematerialized from the original definition, a store of a value whose sibling already stored it is redundant, and a copy between two spilled siblings disappears. LiveDebugVariables is told of every split. The renamed value's interval and the piece's are computed again by LIS from the instructions.
+
+**Values carried around a loop with several definitions** are the case that failed before, so they come first. Such a value, say pow's accumulator, is defined before the loop and again inside it, and the definitions meet at the header. Its piece in the loop is defined by the entry copy and by every definition inside the loop, and it is one register inside the loop. Its definitions join inside the tile, at the header, as before. The split never builds a region interval with SplitEditor. It renames every operand in the loop and puts copies only on edges, so it is correct by construction: every path into a loop crosses an entry edge that carries the entry copy of every value live into the header, and every path out crosses an exit edge that carries the exit copy of every value live into its exit block. pow and moveFrom are the first proofs. Generated loop nests with several definitions per carried value are the test.
+
+After this every register is owned by exactly one tile. Its live range lies inside that tile's blocks, plus the copy points on that tile's own edges. A through-piece lies inside the child it crosses, plus that child's edges.
+
+A value with lane-tracked sub-ranges (sub-register definitions on Arm64 tuples and some 32-bit patterns) is not split: a full copy would read lanes that are not live. If such a value is live into a header or an exit block of a tile, the function goes to greedy before anything changes (`left_lanes`).
+
+### Bottom-up: allocate each tile with every register
+
+Tiles are allocated innermost first, in the same post-order, and the root comes last. Each tile is one walk of the first version's rule (line-order queue, a free legal register preferring copy partners, giving up by the weighted count then the furthest read, a split into blocks, then LLVM's spiller), with these changes:
+
+- **Only T's values.** The queue holds the registers T owns, and only they can give a register up. The values of T's descendants are assigned already and fixed in LiveRegMatrix. The values of its ancestors are not assigned yet. So T sees every allocatable register except where its solved children, fixed physical registers and call clobbers hold one. Registers made from T's values by splitting and spilling belong to T.
+- **Partners ahead.** Among the free registers, a value prefers the one its copy partners hold, as before, and it also counts the unassigned copy partners for which that register is free over their whole interval. A value outside a loop then picks a register its through-piece can also keep across the loop, so both copies vanish.
+- The first version's region-split study (`STX_REGISTERS_REGION`) is not used.
+
+The spiller writes code only at the operands of the value it spills. A tile's values have operands only in the tile's own blocks and on its edges, so a parent's saves and reloads land on the edges of a solved child, never inside it. Each count after allocation checks this (`inside`, which must be 0): a spill-slot access inside a tile to a register owned by a tile outside it.
+
+### The summary a solved tile passes up
+
+For each solved tile:
+
+- **Needs at entry:** the pieces live into its header, each with its register (or memory).
+- **Needs at exit:** the pieces live into its exit blocks, each with its register.
+- **Held:** the physical registers that its values or its descendants' values occupy somewhere inside it, per bank. A through-piece of the parent can keep a register across the tile only if that register is not held there and no call inside clobbers it.
+- **Cost:** the spill and reload instructions inside its blocks, weighted by estimated frequency.
+
+The parent does not see the summary as a separate graph. It sees the solved tile's live intervals in LiveRegMatrix, which are the exact form of the same facts: which register is taken where inside the tile, and which register each piece holds at each edge. The summary is printed per tile with `STX_REGISTERS_TRACE` and added up in the `STX-REGISTERS` line.
+
+### Top-down: binding at the edges
+
+The parent allocates its values around its solved children. For its piece of a value that a child also uses, it prefers the child's register at the edge: the copy is a partner weighted by the edge's estimated frequency. Then, at each copy on a child's edge:
+
+| Parent's piece | Child's piece | Code on the edge |
+|---|---|---|
+| same register | same register | none: the rewriter deletes the identity copy |
+| a register | another register | one move |
+| memory | a register | a reload on the entry edge, a store on the exit edge (the spiller folds the copy) |
+| a register | memory | a store on the entry edge, a reload on the exit edge |
+| memory | memory | none: a copy between spilled siblings in one slot is deleted |
+
+A through-piece that keeps no register across its tile is the last row but one: a store on entry and a reload on each exit. Where the loop never changes the value, the exit store is redundant, and LLVM's spiller removes it where it can see that the slot already holds the same sibling value. All of this code is on edges, never inside the tile.
+
+### Legality and copies
+
+LLVM still answers all legality: register classes, sub-registers, tied operands, reserved and fixed registers, the calling convention and register masks, through AllocationOrder, LiveRegMatrix and the spiller, exactly as in the first version. Copies still vanish when both sides share a register. That is the same-value merge before the pieces are made, and the identity copies the rewriter deletes after them.
+
+### Where this departs from Callahan and Koblenz
+
+- **Physical registers bottom-up.** They colour each tile with pseudo-registers bottom-up and bind physical registers top-down, so a parent's choice can rename a child's registers. Here each tile is given physical registers bottom-up, because LLVM's legality (classes, sub-registers, tuples, fixed registers, call clobbers) can only be answered for physical registers. The parent adapts to the child by preference, and a solved tile is never rebound (rule 4). So a move can stay on an edge where they would have renamed the child. It shows in the counted copies.
+- **No reversal.** They let a child give a value up to memory when its transfer cost exceeds its benefit. Here a child is solved once and not revisited.
+- **Loops only.** Their tiles are loops and conditionals. Here tiles are loops, as the owner specified.
+- **No summary variables.** They pass a tile up as summary variables, one per pseudo-register its locals used, in a small conflict matrix. Here the parent reads the child's real live intervals through LiveRegMatrix.
+- **The walk, not Chaitin.** They colour by simplify and select with Chaitin's spill cost. Here the colouring inside a tile is the first version's line-order walk with the weighted giving-up rule.
+- **Edges.** They insert empty blocks so that every edge of a subtile connects it to its parent's blocks. Here critical edges are split, and an edge that leaves several loops at once keeps one block, outside all of them, for every level's copies.
+- **The same as theirs:** values live through a tile and not used in it stay out of its allocation. Spill code goes on tile edges. A value can be in memory in the parent and in a register in a child, or the reverse.
+
+### A function the second version does not take
+
+Decided before anything changes, counted by reason, and allocated by greedy exactly as stock:
+
+- the first version's reasons: not Arm64, inline assembly, a class without allocatable registers, more than 65,536 virtual registers;
+- `left_lanes`: a value with lane-tracked sub-ranges live into a header or an exit block of a tile;
+- `left_size`: tiles times virtual registers above 2^24, which bounds the classification work.
+
+A function that runs out during the walk is abandoned to greedy and counted, as in the first version. Its edges stay split and its pieces stay made.
+
+### What is counted, and how it is checked
+
+With `STX_REGISTERS_STATS`, the `STX-REGISTERS` line adds tiles, flattened loops, edges split, entry edges left unsplit, pieces, through-pieces, copies inserted, `inside`, and the summed tile summaries. `STX-ALLOC` names a function allocated this way `loops`.
+
+It is checked the same way as the first version: `-verify-machineinstrs` on every compile, the generated-programs test and the merge test, and generated loop nests whose carried values have several definitions under register pressure, checked against greedy's output, plain and with sanitizers. Two runs must give identical objects, and with `STX_REGISTERS` unset the compiler gives stock bytes. The tiles, the post-order, the classification, the copy order (by register number, then edge order) and every tie depend only on the program (rule 5).
+
+### What it must show
+
+On the twelve Clang files, weighted spills and reloads no higher than greedy's, reported by function, with moveFrom, FlattenAccessAndTypeLValue, pow and ActOnFinishSwitchStmt named. Only then is a reshaped Clang built and measured against stock.
+
+## The first version, in line order (`STX_REGISTERS=own`), kept as history
+
+### How it reads the order Priroda chose
 
 The machine stage runs before allocation and moves the instructions into the order it chose. By the time the allocator runs, the order is the instructions themselves: their sequence in each block and the blocks in layout order, numbered by LLVM's slot indexes. The allocator walks that line. It reads no table from the machine stage. With the machine stage off it walks LLVM's order the same way, which is what lets the four versions below be compared.
 
-## The allocation rule
+### The allocation rule
 
 One function at a time, in four steps.
 
@@ -48,17 +170,17 @@ A value that gives its register up is placed in this order of preference:
 
 Every step moves a value forward through *new → split → spilled*, and spilling leaves only values over one instruction, which LLVM marks unspillable. So the walk ends. A value that cannot be spilled and finds no candidate tries once to move each value in its way to another free register. If that fails too, the function is abandoned: every assignment is withdrawn and greedy allocates the function as it now stands, spill code and merged copies included. It never ends in an allocation error. The decision is not made before anything changes, as a dry run would make it: by then the spiller and the splitter may have changed the code. So an abandoned function is counted apart from the functions left to greedy before anything changed, with the instructions it kept from Priroda's spills and splits and the copies merged in it, and it never counts as Priroda's allocation: the study pass names it `abandoned`. On the twelve Clang files no function was abandoned.
 
-## Values across blocks and through loops
+### Values across blocks and through loops
 
 A value has one live interval for the whole function, and one register for all of it unless it is split. LiveRegMatrix answers interference over the whole interval, so a value live across blocks or around a loop is checked everywhere it lives, and VirtRegRewriter puts the same register at every one of its instructions. No move on an edge is needed. A value live across a call can take only a register the call preserves, because the call's register mask interferes with every other one.
 
 Splitting, when a value gives up its register, is at block granularity. The pieces are local to their blocks. The remainder lives on the stack across the blocks between them, so a value used before and after a loop it is not used in lives on the stack inside the loop.
 
-## Spill and reload code
+### Spill and reload code
 
 All of it is LLVM's own: `LiveRangeEdit` describes the change, `createInlineSpiller` writes saves, reloads, rematerializations and folded operands with the frame slots LiveStacks records, `SplitEditor` writes the copies between pieces, and `postOptimization` lets the spiller hoist and merge saves of sibling values and erases rematerialized definitions left dead, as greedy and basic do. LiveDebugVariables is told about every split. StackSlotColoring, the prologue and epilogue code that saves callee-saved registers, and the copy propagation after rewriting run as before.
 
-## A function Priroda does not take
+### A function Priroda does not take
 
 Decided before anything changes, and counted by reason:
 
@@ -69,7 +191,7 @@ Decided before anything changes, and counted by reason:
 
 Greedy allocates these, exactly as stock. A function abandoned during the walk is counted separately.
 
-## What stays with LLVM in the first version
+### What stays with LLVM in the first version
 
 - **Legality.** Allocation orders, reserved registers, register classes and sub-register units, the calling convention through register masks and fixed physical registers, tied operands (two-address form is made before allocation), and live intervals.
 - **The machinery of every change.** Spill and reload placement within a block (directly after a definition, directly before a use), rematerialization, folding of reloads into instructions, hoisting of saves, the copies a split inserts, stack slots and their colouring, and the rewrite to physical registers.
@@ -77,7 +199,7 @@ Greedy allocates these, exactly as stock. A function abandoned during the walk i
 - **Splitting below the block.** No region splitting, no split around an instruction, no recolouring beyond one level.
 - **Functions it does not take**, above.
 
-## What is counted
+### What is counted
 
 With `STX_REGISTERS_STATS` set, on standard error and without changing the output:
 
@@ -87,14 +209,14 @@ With `STX_REGISTERS_STATS` set, on standard error and without changing the outpu
 
 Callee-saved registers come last in the order and carry no first-use cost. On the twelve files 95 of 3,049 functions write 138 callee-saved registers that greedy did not.
 
-## How it is checked
+### How it is checked
 
 - `-verify-machineinstrs` on every function it handles. The verifier runs after the pass with the live intervals still present.
 - A generated test: functions under register pressure, with calls, copies, sub-registers and loops, compiled by the private Clang with each allocator, run, and their output compared with greedy's.
 - Determinism: the queue, the candidates and every tie are ordered by slot index, register number and allocation order. No address, hash order, clock or thread enters a choice (rule 5). Two runs give identical objects.
 - With `STX_REGISTERS` unset the private compiler gives stock bytes.
 
-## Measured as four versions
+### Measured as four versions
 
 | Order | Allocator |
 |---|---|
