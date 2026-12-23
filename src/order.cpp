@@ -1,0 +1,993 @@
+#include <stx_priroda/residency.hpp>
+#include <stx_priroda/blocks.hpp>
+#include "reserve.hpp"
+#include "shelf.hpp"
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+#include <utility>
+
+namespace stx_priroda::stalls {
+namespace {
+using dispatch::Candidate;
+using dispatch::Priority;
+using dispatch::Ready;
+using dispatch::ReadyRow;
+using dispatch::Residency;
+using dispatch::Version;
+using detail::Reserve;
+using detail::Shelf;
+constexpr Count none=std::numeric_limits<Count>::max();
+constexpr Tick unlimited=std::numeric_limits<Tick>::max();
+constexpr Count deferrals=4U;
+
+// One order of a window with the clock that priced it.
+struct Trace {
+    std::vector<Count> order{};
+    std::vector<Dates> launches{};
+    Dates finish{};
+    Pressure peak{};
+};
+
+// The budget, or in each bank the peak that already exceeds it.
+[[nodiscard]] Pressure ceiling(const Pressure peak,const Budget limits) noexcept {
+    const Pressure result{std::max(peak.integer,limits.integer_values),
+                          std::max(peak.vector,limits.vector_values),0U};
+    return result;
+}
+
+[[nodiscard]] bool within(const Pressure peak,const Pressure cap) noexcept {
+    const bool result=peak.integer<=cap.integer && peak.vector<=cap.vector;
+    return result;
+}
+
+[[nodiscard]] Claim claim(const Dates finish,const bool bounded,const Pressure peak) {
+    if (!bounded) return Claim{Bound::at_least(finish.minimum),peak,finish.padded};
+    // Dates count from the start of a window. A late start on the long clock
+    // can leave less to wait for inside, so its finish is not always larger.
+    const Tick highest=std::max(finish.padded,finish.minimum);
+    return Claim{Bound::within(finish.minimum,highest-finish.minimum),peak,finish.padded};
+}
+
+// Storage that every pass over a window writes afresh.
+struct Scratch {
+    std::vector<ReadyRow> rows{};
+    std::vector<Dates> dates{};
+    // Described once per window, and the copy one pass issues from.
+    Residency described{};
+    Residency storage{};
+};
+
+void later(Dates& date,const Dates other) noexcept {
+    date.minimum=std::max(date.minimum,other.minimum);
+    date.padded=std::max(date.padded,other.padded);
+}
+
+// The state of one pass over a window: Ready keeps both clocks, Residency
+// the exact storage. Issuing a site is the only way to advance either, so
+// the finish and peak at the end are a full replay of the order chosen.
+class Cursor final {
+public:
+    Cursor(const Window& window,Scratch& scratch,Trace& trace,const std::span<const Count> sequence) :
+        window_(window),scratch_(scratch),trace_(trace),
+        ready_(window.architecture(),prepare(window,scratch.rows)) {
+        const Count n=window.size();
+        for (Count k=n;k>0U;--k) {
+            const Count site=sequence[k-1U];
+            for (const Read& read : window.reads(site))
+                if (read.value<n) ready_.follow(Site{read.value},Site{site});
+        }
+        scratch_.storage=scratch_.described;
+        scratch_.dates.assign(window.values(),Dates{});
+        for (Count v=n;v<window.values();++v) {
+            scratch_.dates[v]=window.arrival(v);
+            for (const Reader& reader : window.readers(v))
+                ready_.release(Site{reader.site},scratch_.dates[v]);
+        }
+        trace_.order.clear();
+        trace_.launches.clear();
+    }
+    // Gates and drains depend on the order, not on edges. A date only ever
+    // moves later, so telling a site that is not chosen yet is harmless.
+    void hold(const Count site) noexcept {
+        if (window_.plain()) return;
+        ready_.release(Site{site},barrier_);
+        if (window_.flow(site)==Flow::drain) ready_.release(Site{site},ready_.finish());
+    }
+    void issue(const Count site) {
+        hold(site);
+        const Dates done=ready_.issue(Site{site});
+        const Dates launch=ready_.launched();
+        scratch_.storage.issue(Site{site},launch);
+        scratch_.dates[site]=done;
+        if (window_.flow(site)!=Flow::plain) later(barrier_,done);
+        for (const Reader& reader : window_.readers(site)) ready_.release(Site{reader.site},done);
+        trace_.order.push_back(site);
+        trace_.launches.push_back(launch);
+    }
+    void close() {
+        trace_.finish=ready_.finish();
+        trace_.peak=scratch_.storage.peak();
+    }
+    [[nodiscard]] const Ready& clock() const noexcept { return ready_; }
+    [[nodiscard]] Dates date(const Count value) const noexcept { return scratch_.dates[value]; }
+private:
+    [[nodiscard]] static std::span<ReadyRow> prepare(const Window& window,std::vector<ReadyRow>& rows) {
+        rows.resize(window.size());
+        for (Count i=0U;i<window.size();++i) rows[i].service=window.service(i);
+        const std::span<ReadyRow> all(rows);
+        return all;
+    }
+    const Window& window_;
+    Scratch& scratch_;
+    Trace& trace_;
+    Ready ready_;
+    Dates barrier_{};
+};
+
+struct Waiting { Tick date{}; Count block{}; };
+struct Later {
+    [[nodiscard]] bool operator()(const Waiting a,const Waiting b) const noexcept {
+        if (a.date!=b.date) return a.date>b.date;
+        return a.block>b.block;
+    }
+};
+
+// What a parent needs of a block to place it.
+struct Node {
+    // When it can open and run without waiting on anything outside.
+    Dates ready{};
+    Count missing{};
+    Count deferred{};
+    // Base position of its next site.
+    Count next{};
+    Count shelf{};
+};
+
+struct Key { Tick remaining{}; Count site{}; };
+struct Sooner {
+    [[nodiscard]] bool operator()(const Key a,const Key b) const noexcept {
+        if (a.remaining!=b.remaining) return a.remaining>b.remaining;
+        return a.site<b.site;
+    }
+};
+
+[[nodiscard]] Tick past(const Tick end,const Tick begin) noexcept {
+    const Tick elapsed=std::max(end,begin)-begin;
+    return elapsed;
+}
+
+class Solver final {
+public:
+    Solver(const Window& window,Scratch& scratch) : window_(window),scratch_(scratch) {}
+
+    // Once per indexed window, before any order of it.
+    void attach(const std::span<const Count> sequence) {
+        describe();
+        rank(sequence);
+    }
+
+    // Order blocks as nodes. A block opens as a whole, with its storage
+    // reserved to the end, and then runs stall by stall. Each wait inside
+    // it is open to every other block. One rule makes both choices: the
+    // earliest launch, then the least delay still uncovered, then the most
+    // work remaining, then incoming order. False, and no trace, if the base
+    // sequence itself needs more than the cap. Attach the window first.
+    // The most the base sequence of these blocks holds.
+    [[nodiscard]] Pressure crest(const Blocks& blocks) {
+        reserve_.reset(window_,blocks);
+        return reserve_.crest();
+    }
+
+    [[nodiscard]] bool arrange(const Blocks& blocks,const Pressure cap,const Tick lead,Trace& trace) {
+        reserve_.reset(window_,blocks);
+        if (!reserve_.fits(cap)) return false;
+        lead_=lead;
+        const Count m=blocks.size();
+        const Count n=window_.size();
+        const std::span<const Count> sequence=blocks.sequence();
+        Cursor cursor(window_,scratch_,trace,sequence);
+        for (Shelf& shelf : shelves_) shelf.reset(n);
+        waiting_.clear();
+        nodes_.assign(m,Node{});
+        for (Count b=0U;b<m;++b) nodes_[b].next=blocks.sites(b).first;
+        for (Count i=0U;i<n;++i) {
+            const Count b=blocks.owner(i);
+            for (const Read& read : window_.reads(i))
+                nodes_[b].missing+=static_cast<Count>(read.value<n && blocks.owner(read.value)!=b);
+        }
+        for (Count b=0U;b<m;++b)
+            if (!nodes_[b].missing) arrive(blocks,cursor,b);
+        for (Count step=0U;step<n;++step) {
+            const Count chosen=choose(blocks,cursor,cap);
+            Node& node=nodes_[chosen];
+            const Range span=blocks.sites(chosen);
+            const Count site=sequence[node.next];
+            shelves_[node.shelf].erase(ranks_[site]);
+            if (node.next==span.first) reserve_.open(chosen);
+            cursor.issue(site);
+            reserve_.advance(chosen,node.next);
+            ++node.next;
+            for (const Reader& reader : window_.readers(site)) {
+                const Count to=blocks.owner(reader.site);
+                if (to==chosen) continue;
+                --nodes_[to].missing;
+                if (!nodes_[to].missing) arrive(blocks,cursor,to);
+            }
+            if (node.next!=span.end) resume(blocks,cursor,chosen);
+        }
+        cursor.close();
+        return true;
+    }
+private:
+    void describe() {
+        const Count n=window_.size();
+        Residency& storage=scratch_.described;
+        // Definitions, imports and one read per edge.
+        storage.reset(window_.architecture(),n,window_.edges()+window_.values(),window_.through());
+        names_.resize(window_.values());
+        for (Count v=n;v<window_.values();++v) names_[v]=storage.incoming(window_.bank(v));
+        for (Count i=0U;i<n;++i) {
+            for (const Read& read : window_.reads(i))
+                if (read.holds) storage.read(Site{i},names_[read.value]);
+            names_[i]=storage.define(Site{i},window_.bank(i));
+        }
+        for (Count v=0U;v<window_.values();++v)
+            if (window_.kept(v)) storage.retain(names_[v]);
+        storage.start();
+    }
+
+    // The shelves hold sites in the order of the known work that remains
+    // behind each, demand beyond the window included. A delay without a
+    // bound does not count here. It would raise everything ahead of it and
+    // open storage long before it is needed. It counts as uncovered delay
+    // when a reader is weighed. The ranking depends on the edges alone, so
+    // one serves every order of the window.
+    void rank(const std::span<const Count> sequence) {
+        const Count n=window_.size();
+        remaining_.resize(n);
+        keys_.resize(n);
+        ranks_.resize(n);
+        for (Count k=n;k>0U;--k) {
+            const Count site=sequence[k-1U];
+            const dispatch::Service& service=window_.service(site);
+            Tick after=service.demand;
+            for (const Reader& reader : window_.readers(site)) after=std::max(after,remaining_[reader.site]);
+            remaining_[site]=after+service.minimum;
+            keys_[site]=Key{remaining_[site],site};
+        }
+        std::sort(keys_.begin(),keys_.end(),Sooner{});
+        for (Count r=0U;r<n;++r) ranks_[keys_[r].site]=r;
+    }
+
+    // Everything the block reads has been issued. Its summary gives the
+    // earliest opening from which it never waits on an input.
+    void arrive(const Blocks& blocks,Cursor& cursor,const Count b) {
+        Node& node=nodes_[b];
+        const Delay own=blocks.delay(b,Blocks::launch,Blocks::last);
+        const std::span<const Read> inputs=blocks.inputs(b);
+        for (Count k=0U;k<inputs.size();++k) {
+            const Dates when=cursor.date(inputs[k].value);
+            const Delay reach=blocks.delay(b,Blocks::input(k),Blocks::last);
+            const std::int64_t quick=static_cast<std::int64_t>(when.minimum)+reach.minimum-own.minimum;
+            const std::int64_t slow=static_cast<std::int64_t>(when.padded)+reach.padded-own.padded;
+            if (quick>0) node.ready.minimum=std::max(node.ready.minimum,static_cast<Tick>(quick));
+            if (slow>0) node.ready.padded=std::max(node.ready.padded,static_cast<Tick>(slow));
+        }
+        queue(Waiting{std::max(node.ready.minimum,release(blocks,cursor,b)),b});
+    }
+
+    // An open block's next site waits only for its own operands.
+    void resume(const Blocks& blocks,Cursor& cursor,const Count b) {
+        Tick date=0U;
+        for (const Read& read : window_.reads(blocks.sequence()[nodes_[b].next]))
+            date=std::max(date,cursor.date(read.value).minimum);
+        queue(Waiting{date,b});
+    }
+
+    void queue(const Waiting next) {
+        waiting_.push_back(next);
+        std::push_heap(waiting_.begin(),waiting_.end(),Later{});
+    }
+
+    [[nodiscard]] Waiting take() {
+        std::pop_heap(waiting_.begin(),waiting_.end(),Later{});
+        const Waiting next=waiting_.back();
+        waiting_.pop_back();
+        return next;
+    }
+
+    [[nodiscard]] bool unopened(const Blocks& blocks,const Count b) const noexcept {
+        const bool result=nodes_[b].next==blocks.sites(b).first;
+        return result;
+    }
+
+    // Work that opens storage holds it until its reader runs. While there
+    // is more slack than lead, starting it later costs no time and leaves
+    // the storage to work that is needed sooner.
+    [[nodiscard]] Tick release(const Blocks& blocks,Cursor& cursor,const Count b) const noexcept {
+        if (lead_==unlimited || !unopened(blocks,b) || !reserve_.grows(b)) return 0U;
+        const Tick behind=scratch_.rows[blocks.sequence()[nodes_[b].next]].tail.minimum;
+        const Tick date=past(cursor.clock().floor(),behind+lead_);
+        return date;
+    }
+
+    [[nodiscard]] Priority weigh(const Blocks& blocks,Cursor& cursor,const Count b) const noexcept {
+        const Ready& clock=cursor.clock();
+        const Node& node=nodes_[b];
+        const Count site=blocks.sequence()[node.next];
+        cursor.hold(site);
+        Priority own=clock.price(Candidate{Site{site}});
+        own.remaining=remaining_[site];
+        const Range span=blocks.sites(b);
+        if (span.end-span.first==1U || !unopened(blocks,b)) return own;
+        const Dates now=clock.launched();
+        const Tick early=std::max(own.launch,node.ready.minimum);
+        const Tick late=std::max(now.padded+past(own.launch,now.minimum),node.ready.padded);
+        const Tick exposed=past(past(late,now.padded),past(early,now.minimum));
+        const Tick slack=past(clock.floor(),early+scratch_.rows[site].tail.minimum);
+        const Priority result{early,early+std::min(slack,exposed),own.remaining,own.site,false,false};
+        return result;
+    }
+
+    static constexpr Count shelf_count=9U;
+    struct Choice { Priority priority{}; Count block{}; Count shelf{shelf_count}; };
+    // How far into one shelf this choice has looked.
+    struct Look { Count at{}; Count taken{}; };
+
+    void admit(const Blocks& blocks,const Count b) {
+        const Count site=blocks.sequence()[nodes_[b].next];
+        const Count lane=static_cast<Count>(window_.service(site).lane);
+        Count need=0U;
+        if (unopened(blocks,b)) need=reserve_.grows(b)?2U:1U;
+        nodes_[b].shelf=3U*lane+need;
+        shelves_[nodes_[b].shelf].insert(ranks_[site]);
+    }
+
+    [[nodiscard]] bool roomy(const Blocks& blocks,const Pressure cap,const Count b) const noexcept {
+        const bool result=!unopened(blocks,b) || reserve_.room(b,cap);
+        return result;
+    }
+
+    // Put forward the next block on a shelf that has room, if there is one
+    // among the first few.
+    void pull(const Blocks& blocks,Cursor& cursor,const Pressure cap,const Count shelf) {
+        Look& look=looks_[shelf];
+        while (look.taken<attention) {
+            const Count at=shelves_[shelf].next(look.at);
+            if (at==Shelf::none) return;
+            look.at=at+1U;
+            ++look.taken;
+            const Count b=blocks.owner(keys_[at].site);
+            if (!roomy(blocks,cap,b)) continue;
+            choices_.push_back(Choice{weigh(blocks,cursor,b),b,shelf});
+            return;
+        }
+    }
+
+    [[nodiscard]] Count best_safe(const Blocks& blocks,Cursor& cursor,const Pressure cap) {
+        while (!choices_.empty()) {
+            std::size_t best=0U;
+            for (std::size_t k=1U;k<choices_.size();++k)
+                if (choices_[k].priority.before(choices_[best].priority)) best=k;
+            const Count b=choices_[best].block;
+            if (!unopened(blocks,b) || reserve_.safe(b,cap)) return b;
+            const Count shelf=choices_[best].shelf;
+            choices_[best]=choices_.back();
+            choices_.pop_back();
+            if (shelf!=shelf_count) pull(blocks,cursor,cap,shelf);
+        }
+        return none;
+    }
+
+    [[nodiscard]] Count choose(const Blocks& blocks,Cursor& cursor,const Pressure cap) {
+        const Tick now=cursor.clock().launched().minimum;
+        while (!waiting_.empty() && waiting_.front().date<=now) {
+            const Count b=take().block;
+            // The floor rises when the order falls behind, and slack with
+            // it. Look again a fixed number of times, if much has changed.
+            const Tick date=release(blocks,cursor,b);
+            if (past(date,now)>lead_/2U && nodes_[b].deferred<deferrals) {
+                ++nodes_[b].deferred;
+                queue(Waiting{date,b});
+            } else admit(blocks,b);
+        }
+        choices_.clear();
+        // A shelf holds one kind of work that can launch at the same time,
+        // in order of remaining work. Its first member with room is its
+        // best, unless delays may differ. Then weigh several.
+        const Count width=window_.certain() && window_.plain()?1U:attention;
+        for (Count shelf=0U;shelf<shelf_count;++shelf) {
+            if (shelves_[shelf].empty()) continue;
+            looks_[shelf]=Look{};
+            for (Count k=0U;k<width;++k) pull(blocks,cursor,cap,shelf);
+        }
+        Count chosen=best_safe(blocks,cursor,cap);
+        // Nothing here can go now. Let the clock run to the next arrival.
+        // Each entry leaves the queue once, so these rounds stay linear.
+        while (chosen==none && !waiting_.empty()) {
+            const Tick date=waiting_.front().date;
+            while (!waiting_.empty() && waiting_.front().date==date) {
+                const Count b=take().block;
+                admit(blocks,b);
+                if (roomy(blocks,cap,b)) choices_.push_back(Choice{weigh(blocks,cursor,b),b});
+            }
+            chosen=best_safe(blocks,cursor,cap);
+        }
+        // An open block is always on a shelf of its own kind or waiting, and
+        // needs no room. So nothing is open here and the base goes on.
+        if (chosen==none) chosen=reserve_.front();
+        return chosen;
+    }
+
+    const Window& window_;
+    Scratch& scratch_;
+    Tick lead_{unlimited};
+    Reserve reserve_{};
+    std::vector<Version> names_{};
+    std::vector<Tick> remaining_{};
+    std::vector<Node> nodes_{};
+    std::vector<Key> keys_{};
+    std::vector<Count> ranks_{};
+    std::vector<Waiting> waiting_{};
+    std::vector<Choice> choices_{};
+    std::array<Shelf,shelf_count> shelves_{};
+    std::array<Look,shelf_count> looks_{};
+};
+
+// Finish one result before starting the next: a sequence that holds few
+// values. Each goal is a site whose value nothing in the window holds.
+// Sources are taken in order of the storage they need, greatest first,
+// which is minimal for a tree (Sethi and Ullman). Goals keep their order.
+class DepthFirst final {
+public:
+    explicit DepthFirst(const Window& window) : window_(window) {}
+
+    // Valid until the next call.
+    [[nodiscard]] std::span<const Count> sequence() & {
+        const Count n=window_.size();
+        sections();
+        collect();
+        prepare();
+        for (Count goal=0U;goal<n;++goal) {
+            if (window_.holders(goal) || placed_[goal]) continue;
+            stack_.push_back(Step{goal,first(goal)});
+            while (!stack_.empty()) {
+                Step& top=stack_.back();
+                while (top.next<sources_end_[top.site] && placed_[sources_[top.next]]) ++top.next;
+                if (placed_[top.site]) {
+                    stack_.pop_back();
+                    continue;
+                }
+                if (top.next==sources_end_[top.site]) {
+                    const Count site=top.site;
+                    stack_.pop_back();
+                    place(site);
+                    continue;
+                }
+                const Count source=sources_[top.next];
+                ++top.next;
+                stack_.push_back(Step{source,first(source)});
+            }
+        }
+        if (order_.size()!=n) throw std::logic_error("window has a site without a goal");
+        const std::span<const Count> result(order_);
+        return result;
+    }
+private:
+    struct Step { Count site{}; Count next{}; };
+
+    [[nodiscard]] Count first(const Count site) const noexcept {
+        if (!site) return 0U;
+        return sources_end_[site-1U];
+    }
+
+    // A store waits for every earlier load. Finish what each load feeds
+    // before the store, as far as that work does not itself need the store,
+    // so only values that must cross it stay open.
+    void sections() {
+        const Count n=window_.size();
+        level_.assign(n,0U);
+        apex_.resize(n);
+        for (Count i=0U;i<n;++i) {
+            for (const Read& read : window_.reads(i)) {
+                if (read.value>=n) continue;
+                const Count passed=static_cast<Count>(window_.bank(read.value)==Bank::none);
+                level_[i]=std::max(level_[i],level_[read.value]+passed);
+            }
+        }
+        for (Count end=n;end>0U;--end) {
+            const Count i=end-1U;
+            apex_[i]=i;
+            if (window_.holders(i)!=1U || window_.kept(i)) continue;
+            for (const Reader& reader : window_.readers(i)) {
+                if (!reader.holds || level_[reader.site]!=level_[i] ||
+                    window_.bank(reader.site)==Bank::none) continue;
+                apex_[i]=apex_[reader.site];
+            }
+        }
+    }
+
+    void collect() {
+        const Count n=window_.size();
+        need_.assign(n,1U);
+        sources_.clear();
+        sources_.reserve(window_.edges());
+        sources_end_.resize(n);
+        for (Count i=0U;i<n;++i) {
+            // Effects come before values, so a value is not held across them.
+            for (const Read& read : window_.reads(i))
+                if (read.value<n && !read.holds) sources_.push_back(apex_[read.value]);
+            const Count data=static_cast<Count>(sources_.size());
+            for (const Read& read : window_.reads(i)) {
+                if (read.value>=n || !read.holds) continue;
+                Count at=static_cast<Count>(sources_.size());
+                sources_.push_back(read.value);
+                while (at>data && need_[sources_[at-1U]]<need_[read.value]) {
+                    sources_[at]=sources_[at-1U];
+                    --at;
+                }
+                sources_[at]=read.value;
+            }
+            Count held=0U;
+            for (Count k=data;k<sources_.size();++k) {
+                need_[i]=std::max(need_[i],need_[sources_[k]]+held);
+                ++held;
+            }
+            sources_end_[i]=static_cast<Count>(sources_.size());
+        }
+    }
+
+    void prepare() {
+        const Count n=window_.size();
+        missing_.assign(n,0U);
+        placed_.assign(n,0U);
+        holders_.resize(window_.values());
+        ready_.clear();
+        stack_.clear();
+        order_.clear();
+        for (Count v=0U;v<window_.values();++v) holders_[v]=window_.holders(v);
+        for (Count i=0U;i<n;++i)
+            for (const Read& read : window_.reads(i)) missing_[i]+=static_cast<Count>(read.value<n);
+    }
+
+    // Whatever becomes ready and needs no more storage than it frees goes at
+    // once, so an ordered effect that forces many strands to start does not
+    // leave them all open.
+    void place(const Count next) {
+        ready_.push_back(next);
+        while (!ready_.empty()) {
+            const Count site=ready_.back();
+            ready_.pop_back();
+            order_.push_back(site);
+            placed_[site]=1U;
+            for (const Read& read : window_.reads(site))
+                holders_[read.value]-=static_cast<Count>(read.holds);
+            for (const Reader& reader : window_.readers(site)) {
+                --missing_[reader.site];
+                if (!missing_[reader.site] && shrinks(reader.site)) ready_.push_back(reader.site);
+            }
+        }
+    }
+
+    [[nodiscard]] bool shrinks(const Count site) const noexcept {
+        std::int32_t integers=0;
+        std::int32_t vectors=0;
+        if (window_.holders(site) || window_.kept(site)) {
+            integers+=static_cast<std::int32_t>(window_.bank(site)==Bank::integer);
+            vectors+=static_cast<std::int32_t>(window_.bank(site)==Bank::vector);
+        }
+        for (const Read& read : window_.reads(site)) {
+            if (!read.holds || holders_[read.value]!=1U || window_.kept(read.value)) continue;
+            integers-=static_cast<std::int32_t>(window_.bank(read.value)==Bank::integer);
+            vectors-=static_cast<std::int32_t>(window_.bank(read.value)==Bank::vector);
+        }
+        const bool result=integers<=0 && vectors<=0;
+        return result;
+    }
+
+    const Window& window_;
+    std::vector<Count> level_{};
+    std::vector<Count> apex_{};
+    std::vector<Count> need_{};
+    std::vector<Count> sources_{};
+    std::vector<Count> sources_end_{};
+    std::vector<Count> missing_{};
+    std::vector<Count> holders_{};
+    std::vector<unsigned char> placed_{};
+    std::vector<Count> ready_{};
+    std::vector<Step> stack_{};
+    std::vector<Count> order_{};
+};
+
+enum class Source : std::uint8_t { incoming, site, block };
+
+struct Best {
+    Trace trace{};
+    Source source{Source::incoming};
+};
+
+// Equal weight on the short and the long clock.
+[[nodiscard]] Tick score(const Trace& trace) noexcept {
+    const Tick sum=trace.finish.minimum+trace.finish.padded;
+    return sum;
+}
+
+// The incoming order priced on its own, and the least any order can cost.
+// This needs the reads only. Most windows go no further.
+class Entry final {
+public:
+    explicit Entry(const Window& window) : window_(window) {}
+
+    void price(Scratch& scratch,Trace& trace) {
+        const Count n=window_.size();
+        std::vector<ReadyRow>& rows=scratch.rows;
+        rows.resize(n);
+        for (Count i=0U;i<n;++i) rows[i].service=window_.service(i);
+        Ready clock(window_.architecture(),rows);
+        path_.assign(n,Dates{});
+        for (Count k=n;k>0U;--k) {
+            const Count site=k-1U;
+            const dispatch::Service& service=window_.service(site);
+            Dates& own=path_[site];
+            own.minimum+=service.minimum;
+            own.padded+=Tick{service.minimum}+service.padding;
+            for (const Read& read : window_.reads(site)) {
+                if (read.value>=n) continue;
+                clock.follow(Site{read.value},Site{site});
+                later(path_[read.value],own);
+            }
+        }
+        // Slots and paths by the clock's own bound, then the paths that begin
+        // with a late arrival.
+        const Tick slots=clock.floor();
+        floor_=Dates{slots,slots};
+        if (!window_.plain()) later(floor_,exclusive());
+        early_.resize(n);
+        done_.resize(n);
+        left_.resize(window_.values());
+        for (Count v=0U;v<window_.values();++v) left_[v]=window_.holders(v);
+        Pressure live=window_.through();
+        for (Count v=n;v<window_.values();++v)
+            if (left_[v] || window_.kept(v)) count(live,window_.bank(v),1);
+        trace.peak=live;
+        trace.order.resize(n);
+        trace.launches.resize(n);
+        Dates barrier{};
+        for (Count site=0U;site<n;++site) {
+            const dispatch::Service& service=window_.service(site);
+            const Dates cost{service.minimum,Tick{service.minimum}+service.padding};
+            const bool drain=window_.flow(site)==Flow::drain;
+            Dates start{};
+            Dates ready=barrier;
+            if (drain) later(ready,clock.finish());
+            for (const Read& read : window_.reads(site)) {
+                if (read.value<n) {
+                    later(start,early_[read.value]);
+                    later(ready,done_[read.value]);
+                } else {
+                    later(start,window_.arrival(read.value));
+                    later(ready,window_.arrival(read.value));
+                }
+                if (!read.holds) continue;
+                --left_[read.value];
+                if (!left_[read.value] && !window_.kept(read.value)) count(live,window_.bank(read.value),-1);
+            }
+            if (window_.holders(site) || window_.kept(site)) count(live,window_.bank(site),1);
+            raise(trace.peak,live);
+            clock.release(Site{site},ready);
+            done_[site]=clock.issue(Site{site});
+            if (window_.flow(site)!=Flow::plain) later(barrier,done_[site]);
+            trace.order[site]=site;
+            trace.launches[site]=clock.launched();
+            later(floor_,Dates{start.minimum+path_[site].minimum,start.padded+path_[site].padded});
+            early_[site]=Dates{start.minimum+cost.minimum,start.padded+cost.padded};
+        }
+        trace.finish=clock.finish();
+    }
+    // No order of this window can finish earlier, on either clock.
+    [[nodiscard]] Dates floor() const noexcept { return floor_; }
+private:
+    // A drain shares no tick with anything else. All of them together add to
+    // the longest path of the other work, whichever way they are ordered.
+    [[nodiscard]] Dates exclusive() {
+        const Count n=window_.size();
+        early_.assign(n,Dates{});
+        Dates drains{};
+        Dates rest{};
+        for (Count site=0U;site<n;++site) {
+            const dispatch::Service& service=window_.service(site);
+            const Dates cost{service.minimum,Tick{service.minimum}+service.padding};
+            Dates& end=early_[site];
+            for (const Read& read : window_.reads(site))
+                if (read.value<n) later(end,early_[read.value]);
+            Dates& sum=window_.flow(site)==Flow::drain?drains:end;
+            sum.minimum+=cost.minimum;
+            sum.padded+=cost.padded;
+            later(rest,end);
+        }
+        const Dates result{drains.minimum+rest.minimum,drains.padded+rest.padded};
+        return result;
+    }
+    static void count(Pressure& live,const Bank bank,const std::int32_t amount) noexcept {
+        const Count change=static_cast<Count>(amount);
+        live.integer+=change*static_cast<Count>(bank==Bank::integer);
+        live.vector+=change*static_cast<Count>(bank==Bank::vector);
+        live.unresolved+=change*static_cast<Count>(bank==Bank::unknown);
+    }
+    static void raise(Pressure& peak,const Pressure live) noexcept {
+        peak.integer=std::max(peak.integer,live.integer);
+        peak.vector=std::max(peak.vector,live.vector);
+        peak.unresolved=std::max(peak.unresolved,live.unresolved);
+    }
+    const Window& window_;
+    std::vector<Dates> path_{};
+    std::vector<Dates> early_{};
+    std::vector<Dates> done_{};
+    std::vector<Count> left_{};
+    Dates floor_{};
+};
+
+class Search final {
+public:
+    explicit Search(Window& window) :
+        window_(window),entry_(window),solver_(window,scratch_),deep_order_(window) {}
+
+    void run(const Grain grain,const bool relief,Audit& audit) {
+        limits_=budget(window_.architecture());
+        relief_=relief;
+        best_.source=Source::incoming;
+        cap_=ceiling(Pressure{},limits_);
+        entry_.price(scratch_,incoming_);
+        ++audit.passes;
+        if (settled(incoming_)) {
+            ++audit.settled;
+            return;
+        }
+        window_.index();
+        solver_.attach(incoming_.order);
+        if (watched()) old_=leave(incoming_,old_exits_);
+        // The longest wait anything here can cause and has a bound. Four of
+        // them leave room to keep several strands in flight.
+        leads_={unlimited,window_.longest(),4U*window_.longest()};
+        // First by single sites, over the incoming order and over the one
+        // that holds the least.
+        given_.single(window_,incoming_.order);
+        round(given_,Source::site,audit);
+        if (done()) return;
+        deep_.single(window_,deep_order_.sequence());
+        round(deep_,Source::site,audit);
+        if (!fits(current().peak,limits_)) {
+            // Neither base fits. Hold no more than the one that holds less,
+            // and if that finds nothing, no more than the incoming order.
+            const Pressure crest=ceiling(solver_.crest(deep_),limits_);
+            const Pressure old=ceiling(incoming_.peak,limits_);
+            if (within(crest,old)) {
+                cap_=crest;
+                round(deep_,Source::site,audit);
+            }
+            if (best_.source==Source::incoming) {
+                cap_=old;
+                round(given_,Source::site,audit);
+            }
+            cap_=ceiling(current().peak,limits_);
+        }
+        if (grain==Grain::site || best_.source==Source::incoming || !window_.plain()) return;
+        // Then by blocks of the best order so far. Its waits are the ones
+        // left to fill. Whole strands carry their waits along. When they no
+        // longer help, cut at each remaining wait and try once more.
+        Tick patience=unlimited;
+        for (Count level=1U;level<=maximum_levels && !done();++level) {
+            const Tick before=score(best_.trace);
+            if (grain==Grain::repeated) {
+                cut_.single(window_,best_.trace.order);
+                round(cut_,Source::site,audit);
+            } else {
+                cut_.cut(window_,best_.trace.order,best_.trace.launches,patience);
+                audit.blocks+=cut_.size();
+                round(cut_,Source::block,audit);
+            }
+            if (score(best_.trace)<before) {
+                audit.levels=std::max(audit.levels,level);
+                continue;
+            }
+            if (grain==Grain::repeated || patience!=unlimited) break;
+            patience=1U;
+        }
+    }
+    [[nodiscard]] Source source() const noexcept { return best_.source; }
+    [[nodiscard]] const Trace& incoming() const noexcept { return incoming_; }
+    // The incoming order if nothing better was found.
+    [[nodiscard]] const Trace& current() const noexcept {
+        if (best_.source==Source::incoming) return incoming_;
+        return best_.trace;
+    }
+
+private:
+    // What the work after an open end can observe: when each kind of site
+    // could launch next, when memory settles and when each value arrives.
+    struct Exit {
+        std::array<Dates,3> lanes{};
+        Dates stored{};
+        Dates accessed{};
+    };
+    [[nodiscard]] static bool after(const Dates a,const Dates b) noexcept {
+        const bool result=a.minimum>b.minimum || a.padded>b.padded;
+        return result;
+    }
+    // Anything beyond the finish to compare.
+    [[nodiscard]] bool watched() const noexcept {
+        const bool result=window_.open() || window_.exit_count()!=0U;
+        return result;
+    }
+    [[nodiscard]] Exit leave(const Trace& trace,std::vector<Dates>& exits) {
+        const Count n=window_.size();
+        dates_.resize(n);
+        Exit exit{};
+        std::array<Dates,3> used{};
+        Dates barrier{};
+        const Dates end=trace.launches.back();
+        for (Count k=0U;k<n;++k) {
+            const Count site=trace.order[k];
+            const dispatch::Service& service=window_.service(site);
+            const Dates at=trace.launches[k];
+            const Dates done{at.minimum+service.minimum,at.padded+service.minimum+service.padding};
+            dates_[site]=done;
+            if (window_.flow(site)!=Flow::plain) later(barrier,done);
+            const std::size_t lane=static_cast<std::size_t>(service.lane);
+            const Dates same{static_cast<Tick>(at.minimum==end.minimum),static_cast<Tick>(at.padded==end.padded)};
+            used[0].minimum+=same.minimum;
+            used[0].padded+=same.padded;
+            if (lane) {
+                used[lane].minimum+=same.minimum;
+                used[lane].padded+=same.padded;
+            }
+            if (service.lane!=dispatch::Lane::memory) continue;
+            later(exit.accessed,done);
+            if (window_.bank(site)==Bank::none) later(exit.stored,done);
+        }
+        const std::array<Count,3> width{limits_.issue,limits_.memory,1U};
+        for (std::size_t lane=0U;lane<3U;++lane) {
+            const bool full=used[0].minimum==limits_.issue || used[lane].minimum==width[lane];
+            const bool slow=used[0].padded==limits_.issue || used[lane].padded==width[lane];
+            exit.lanes[lane]=Dates{end.minimum+static_cast<Tick>(full),end.padded+static_cast<Tick>(slow)};
+            later(exit.lanes[lane],barrier);
+        }
+        exits.assign(window_.exit_count(),Dates{});
+        for (const LiveOut& out : window_.exits()) {
+            const Dates date{dates_[out.value].minimum+out.demand,dates_[out.value].padded+out.demand};
+            later(exits[out.exit],date);
+        }
+        return exit;
+    }
+    // How the candidate's exits compare with the incoming ones. Later if
+    // any is, whatever the others gain. Total orders two that are not.
+    struct Exits { bool later{}; bool earlier{}; Tick total{}; };
+    [[nodiscard]] Exits leaving() {
+        Exits result{};
+        if (!watched()) return result;
+        const Exit now=leave(candidate_,new_exits_);
+        if (window_.open()) {
+            result.later=after(now.stored,old_.stored) || after(now.accessed,old_.accessed);
+            for (std::size_t lane=0U;lane<3U;++lane) result.later|=after(now.lanes[lane],old_.lanes[lane]);
+        }
+        for (std::size_t e=0U;e<new_exits_.size();++e) {
+            result.later|=after(new_exits_[e],old_exits_[e]);
+            result.earlier|=after(old_exits_[e],new_exits_[e]);
+            result.total+=new_exits_[e].minimum+new_exits_[e].padded;
+        }
+        return result;
+    }
+
+    // At the bound on both clocks and within the budget. Stop at once, even
+    // if fewer registers or an earlier exit might still be found.
+    [[nodiscard]] bool settled(const Trace& trace) const noexcept {
+        const Dates floor=entry_.floor();
+        const bool result=trace.finish.minimum==floor.minimum && trace.finish.padded==floor.padded &&
+                          fits(trace.peak,limits_);
+        return result;
+    }
+    [[nodiscard]] bool done() const noexcept { return settled(current()); }
+    void round(const Blocks& blocks,const Source source,Audit& audit) {
+        for (const Tick lead : leads_) {
+            if (done()) return;
+            // A base over the cap promises nothing about its descendants.
+            if (!solver_.arrange(blocks,cap_,lead,candidate_)) return;
+            ++audit.passes;
+            audit.overruns+=static_cast<Count>(!within(candidate_.peak,cap_));
+            consider(source);
+        }
+    }
+    [[nodiscard]] bool better(const Exits& exits) const {
+        const Claim before=claim(incoming_.finish,window_.bounded(),incoming_.peak);
+        const Claim after=claim(candidate_.finish,window_.bounded(),candidate_.peak);
+        const bool unreal=fits(candidate_.peak,limits_) && !fits(incoming_.peak,limits_);
+        if (unreal && relief_) return improves(before,after,limits_);
+        // The exits of an order that fits are as real as its finish.
+        if (exits.later || candidate_.finish.minimum>incoming_.finish.minimum ||
+            candidate_.finish.padded>incoming_.finish.padded) return false;
+        if (improves(before,after,limits_)) return true;
+        const bool result=exits.earlier && !worsens(before,after,limits_);
+        return result;
+    }
+    void consider(const Source source) {
+        const Exits exits=leaving();
+        if (!better(exits)) return;
+        // Least excess, then time, then the exits, then registers.
+        const std::array<Tick,4> now{excess(candidate_.peak,limits_),score(candidate_),exits.total,
+                                     Tick{candidate_.peak.integer}+candidate_.peak.vector};
+        if (best_.source!=Source::incoming && !(now<held_)) return;
+        held_=now;
+        std::swap(best_.trace,candidate_);
+        best_.source=source;
+    }
+
+    Window& window_;
+    Scratch scratch_{};
+    Entry entry_;
+    Solver solver_;
+    DepthFirst deep_order_;
+    Blocks given_{};
+    Blocks deep_{};
+    Blocks cut_{};
+    Budget limits_{};
+    Pressure cap_{};
+    std::array<Tick,3> leads_{};
+    Trace incoming_{};
+    Trace candidate_{};
+    Best best_{};
+    Exit old_{};
+    std::vector<Dates> dates_{};
+    std::vector<Dates> old_exits_{};
+    std::vector<Dates> new_exits_{};
+    std::array<Tick,4> held_{};
+    bool relief_{};
+};
+} // namespace
+
+struct Planner::State {
+    // The search refers to the window, so neither may move.
+    Window window{};
+    Search search{window};
+    std::vector<Site> order{};
+    Audit audit{};
+};
+
+Planner::Planner() : state_(std::make_unique<State>()) {}
+Planner::~Planner()=default;
+Planner::Planner(Planner&& other) noexcept=default;
+Planner& Planner::operator=(Planner&& other) noexcept=default;
+
+const Audit& Planner::audit() const & noexcept { return (*state_).audit; }
+
+Decision Planner::order(const Graph& graph,const Grain grain) & {
+    State& state=*state_;
+    Audit& audit=state.audit;
+    ++audit.windows;
+    try {
+        state.window.describe(graph);
+    } catch (const std::length_error&) {
+        ++audit.refused;
+        throw;
+    }
+    audit.sites+=state.window.size();
+    state.search.run(grain,graph.relief,audit);
+    const Trace& incoming=state.search.incoming();
+    const Trace& kept=state.search.current();
+    const bool bounded=state.window.bounded();
+    const Budget limits=budget(graph.architecture);
+    const bool over=!fits(incoming.peak,limits);
+    audit.over+=static_cast<Count>(over);
+    audit.relieved+=static_cast<Count>(over && fits(kept.peak,limits));
+    Decision result{{},claim(incoming.finish,bounded,incoming.peak),claim(kept.finish,bounded,kept.peak)};
+    if (state.search.source()==Source::incoming) return result;
+    audit.by_site+=static_cast<Count>(state.search.source()==Source::site);
+    audit.by_block+=static_cast<Count>(state.search.source()==Source::block);
+    state.order.resize(kept.order.size());
+    for (Count k=0U;k<kept.order.size();++k) state.order[k]=Site{kept.order[k]};
+    result.order=state.order;
+    return result;
+}
+} // namespace stx_priroda::stalls

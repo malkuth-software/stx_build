@@ -65,6 +65,8 @@ private:
     // the count at its entry. The entry after its last site is its result.
     std::vector<Level> ahead_{};
     std::vector<unsigned char> opened_{};
+    std::vector<Count> left_{};
+    std::vector<Level> after_{};
     std::vector<Level> top_{};
     std::vector<Level> shift_{};
     std::size_t leaves_{};

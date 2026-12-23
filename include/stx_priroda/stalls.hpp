@@ -1,38 +1,44 @@
 #pragma once
-#include "blocks.hpp"
+#include "order.hpp"
+#include <optional>
 #include <vector>
 
 namespace stx_priroda::stalls {
 
-// Work limits. A window is priced once and then ordered at most this many
-// times. Each choice weighs at most attention sites from nine shelves. The
-// cost is linear in sites and edges, apart from one sort and a logarithm
-// in the queue and in the storage ledger.
-inline constexpr Count maximum_levels=4U;
-inline constexpr Count maximum_passes=1U+3U*(4U+maximum_levels);
-inline constexpr Count attention=4U;
+[[nodiscard]] bool fence(Kind kind) noexcept;
 
-// Site orders single instructions. Repeated gives the instruction level
-// the same number of further passes over its own result that block gets,
-// which separates the value of blocks from the value of trying again.
-enum class Grain : std::uint8_t { site, repeated, block };
+// Stands on the long clock for a delay nobody can bound. Each register can
+// cover one known service while such a delay lasts, so this is about the
+// longest delay an order could still hide. A longer one adds its excess
+// to every order alike.
+[[nodiscard]] Tick probe(const Tape& tape,Architecture architecture,std::span<const Bound> services);
 
-struct Audit {
-    Count windows{};
-    Count sites{};
-    Count refused{};
-    Count passes{};
-    // Windows whose chosen order came from each source.
-    Count by_site{};
-    Count by_block{};
-    Count blocks{};
-    Count levels{};
-    // Orders that passed the cap although their base sequence did not. The
-    // storage ledger promises there are none.
-    Count overruns{};
-    // Windows over budget, and those of them that now fit.
-    Count over{};
-    Count relieved{};
+// Describes windows of a tape as graphs, one at a time, for a planner. It
+// borrows the tape, its encoding and the services for its whole life.
+class Extract final {
+public:
+    Extract(const Tape& tape,const Encoder& baseline,Architecture architecture,
+            std::span<const Bound> services);
+    // The sites from first up to end, with no fence among them. The spans
+    // are valid until the next call.
+    [[nodiscard]] Graph graph(Count first,Count end) &;
+private:
+    const Tape& tape_;
+    const Encoder& baseline_;
+    Architecture architecture_{};
+    std::span<const Bound> services_{};
+    Tick unknown_{};
+    // The encoding at every upper cost, if that differs.
+    std::optional<Encoder> slow_{};
+    std::vector<Count> last_{};
+    std::vector<Count> demand_{};
+    std::vector<Count> names_{};
+    std::vector<Row> rows_{};
+    std::vector<Edge> edges_{};
+    std::vector<LiveIn> live_in_{};
+    std::vector<LiveOut> live_out_{};
+    std::vector<Count> outside_{};
+    std::vector<Count> since_{};
 };
 
 struct Proposal {
@@ -48,7 +54,7 @@ struct Proposal {
 // the encoding of the same tape. Nothing is committed here. Without relief
 // no window may finish later, even to fit the budget.
 [[nodiscard]] std::vector<Site> plan(const Tape& tape,const Encoder& baseline,Architecture architecture,
-                                     std::span<const Bound> services,Grain grain,Audit& audit,
+                                     std::span<const Bound> services,Grain grain,Planner& planner,
                                      bool relief=true);
 
 // Plans, replays the whole tape on both clocks and keeps the new order

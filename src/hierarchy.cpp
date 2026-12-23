@@ -123,6 +123,7 @@ struct Plan {
     Storage storage{};
     Depth depth{};
     std::vector<detail::Placement>& inverse;
+    stalls::Planner& planner;
 };
 
 // Reuse the source model until a phase actually changes its prices or
@@ -168,11 +169,12 @@ void attempt(const Plan& plan,const Phase phase,Layout& current,Pricing& models,
 // Order whole windows by strands. Calls and other drains bound them.
 void strands(const Plan& plan,Layout& current,Pricing& models,Price& price,Level& counters) {
     const Encoder& initial=models.revised?*models.revised:models.original;
-    stalls::Audit audit{};
-    const std::vector<Site> order=stalls::plan(current.tape,initial,plan.arch,{},stalls::Grain::block,audit);
-    counters.proposed=audit.windows;
-    counters.blocked=audit.refused;
-    counters.reordered=audit.by_site+audit.by_block;
+    const stalls::Audit before=plan.planner.audit();
+    const std::vector<Site> order=stalls::plan(current.tape,initial,plan.arch,{},stalls::Grain::block,plan.planner);
+    const stalls::Audit& after=plan.planner.audit();
+    counters.proposed=after.windows-before.windows;
+    counters.blocked=after.refused-before.refused;
+    counters.reordered=after.by_site+after.by_block-before.by_site-before.by_block;
     if (order.empty()) return;
     Layout alternative{};
     detail::apply(current,order,alternative);
@@ -320,7 +322,8 @@ Solution solve(const Program& source,const std::span<const Hint> hints,const Sto
     const Architecture arch=source.architecture();
     Solution answer(arch);
     std::vector<detail::Placement> inverse{};
-    const Plan plan{source,answer,arch,budget(arch),storage,depth,inverse};
+    stalls::Planner planner{};
+    const Plan plan{source,answer,arch,budget(arch),storage,depth,inverse,planner};
     const Count n=source.size();
     answer.records.reserve(n);
     std::size_t cursor=0;

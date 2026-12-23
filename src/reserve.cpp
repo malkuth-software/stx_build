@@ -65,20 +65,20 @@ Reserve::Level Reserve::most(const Count end) const noexcept {
 void Reserve::profile(const Window& window,const Blocks& blocks) {
     const Count m=blocks.size();
     const std::span<const Count> sequence=blocks.sequence();
-    std::vector<Count> left(window.values());
-    for (Count v=0U;v<left.size();++v) left[v]=window.holders(v);
-    std::vector<Level> after(sequence.size());
+    left_.resize(window.values());
+    for (Count v=0U;v<left_.size();++v) left_[v]=window.holders(v);
+    after_.resize(sequence.size());
     Level now=bound_;
     for (Count b=0U;b<m;++b) {
         Level here=now;
         Level own{};
-        const Range span=blocks[b].sites;
+        const Range span=blocks.sites(b);
         for (Count k=span.first;k<span.end;++k) {
             const Count site=sequence[k];
             for (const Read& read : window.reads(site)) {
                 if (!read.holds) continue;
-                --left[read.value];
-                if (left[read.value] || window.kept(read.value)) continue;
+                --left_[read.value];
+                if (left_[read.value] || window.kept(read.value)) continue;
                 const Level freed=unit(window.bank(read.value),-1);
                 add(now,freed);
                 if (!values_[read.value].shared) add(own,freed);
@@ -89,7 +89,7 @@ void Reserve::profile(const Window& window,const Blocks& blocks) {
                 add(own,made);
             }
             here=higher(here,now);
-            after[k]=own;
+            after_[k]=own;
         }
         top_[leaves_+b]=here;
         // While a site waits the block holds what the previous one left.
@@ -97,8 +97,8 @@ void Reserve::profile(const Window& window,const Blocks& blocks) {
         ahead_[static_cast<std::size_t>(span.end)+b]=own;
         for (Count k=span.end;k>span.first;--k) {
             const Count at=k-1U;
-            rest=higher(rest,after[at]);
-            const Level before=at==span.first?Level{}:after[at-1U];
+            rest=higher(rest,after_[at]);
+            const Level before=at==span.first?Level{}:after_[at-1U];
             ahead_[static_cast<std::size_t>(at)+b]=higher(before,rest);
         }
     }
@@ -145,7 +145,7 @@ void Reserve::reset(const Window& window,const Blocks& blocks) {
         value.kept=window.kept(v);
         value.shared=value.unclosed.count>1U;
         total+=value.unopened.count;
-        if (v>=window.size() && value.unopened.count) add(bound_,unit(value.bank,1));
+        if (v>=window.size() && (value.unopened.count || value.kept)) add(bound_,unit(value.bank,1));
         if (value.kept) continue;
         if (value.unopened.count==1U) add(change_[value.unopened.parity],unit(value.bank,-1));
         if (value.unclosed.count==1U) add(settled_[value.unclosed.parity],unit(value.bank,-1));
@@ -186,7 +186,7 @@ bool Reserve::room(const Count block,const Pressure cap) const noexcept {
     // The base sequence itself goes on once nothing else holds storage.
     if (block==front_ && !running_) return true;
     const Level limit{static_cast<std::int32_t>(cap.integer),static_cast<std::int32_t>(cap.vector)};
-    const Range span=(*blocks_)[block].sites;
+    const Range span=(*blocks_).sites(block);
     // A single site knows at once which shared values it is last to read.
     Level swell=settled_[block];
     if (span.end-span.first>1U) swell=ahead_[static_cast<std::size_t>(span.first)+block];
@@ -209,7 +209,7 @@ bool Reserve::safe(const Count block,const Pressure cap) const noexcept {
 void Reserve::open(const Count block) {
     opened_[block]=1U;
     ++running_;
-    add(bound_,ahead_[static_cast<std::size_t>((*blocks_)[block].sites.first)+block]);
+    add(bound_,ahead_[static_cast<std::size_t>((*blocks_).sites(block).first)+block]);
     Level early{};
     for (const Read& read : (*blocks_).inputs(block)) {
         if (!read.holds) continue;
@@ -240,7 +240,7 @@ void Reserve::advance(const Count block,const Count position) noexcept {
     const std::size_t at=static_cast<std::size_t>(position)+block;
     bound_.integer+=ahead_[at+1U].integer-ahead_[at].integer;
     bound_.vector+=ahead_[at+1U].vector-ahead_[at].vector;
-    if (position+1U!=(*blocks_)[block].sites.end) return;
+    if (position+1U!=(*blocks_).sites(block).end) return;
     --running_;
     for (const Read& read : (*blocks_).inputs(block))
         if (read.holds) finish(values_[read.value],block);

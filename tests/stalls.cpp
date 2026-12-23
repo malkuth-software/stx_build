@@ -1,3 +1,4 @@
+#include <stx_priroda/blocks.hpp>
 #include <stx_priroda/hierarchy.hpp>
 #include <stx_priroda/stalls.hpp>
 #include "../bench/stalls/scenes.hpp"
@@ -19,7 +20,6 @@ using stalls::Dates;
 using stalls::Delay;
 using stalls::Grain;
 using stalls::Proposal;
-using stalls::Range;
 using stalls::Window;
 using stalls_study::Disorder;
 using stalls_study::Scene;
@@ -390,9 +390,12 @@ void fork() {
     const std::vector<Count> sequence{0U,1U,2U,3U,4U};
     std::vector<Dates> launches{};
     for (const Moment& moment : model.ticker()) launches.push_back(Dates{moment.start,moment.start});
-    stalls::Frame frame(tape,Architecture::arm64,{});
-    const Window window(tape,model,model,Architecture::arm64,frame,Range{0U,5U},{});
-    const Blocks blocks=Blocks::cut(window,sequence,launches,1U);
+    stalls::Extract extract(tape,model,Architecture::arm64,{});
+    Window window{};
+    window.describe(extract.graph(0U,5U));
+    window.index();
+    Blocks blocks{};
+    blocks.cut(window,sequence,launches,1U);
     require(blocks.size()==2U && blocks[0U].sites.end==4U && blocks.outputs(0U).size()==2U,"fork shape");
     require(blocks.outputs(0U)[0U].value==2U && blocks.outputs(0U)[1U].value==3U,"fork outputs");
     require(blocks.delay(0U,Blocks::launch,Blocks::output(0U)).minimum==13,"late output");
@@ -403,9 +406,12 @@ void fork() {
     std::vector<Bound> services{};
     for (const Operation& op : tape.code) services.push_back(Bound::exact(op.charge));
     services[2U]=Bound::at_least(12U);
-    stalls::Frame open(tape,Architecture::arm64,services);
-    const Window wide(tape,model,model,Architecture::arm64,open,Range{0U,5U},services);
-    const Blocks strands=Blocks::cut(wide,sequence,launches,stalls::horizon);
+    stalls::Extract open(tape,model,Architecture::arm64,services);
+    Window wide{};
+    wide.describe(open.graph(0U,5U));
+    wide.index();
+    Blocks strands{};
+    strands.cut(wide,sequence,launches,stalls::horizon);
     require(strands.size()==2U && strands[0U].sites.end==4U,"endless delay inside a block");
     require(strands[0U].time.lower()==13U && !strands[0U].time.bounded(),"endless block time");
 }
@@ -416,6 +422,9 @@ void summaries() {
     fork();
     Stream stream{71U};
     Count checked=0U;
+    // Reused, so stale storage from a larger window would show.
+    Window window{};
+    Blocks blocks{};
     for (Count seed=0U;seed<60U;++seed) {
         const Architecture architecture=seed%2U?Architecture::arm64:Architecture::x86_64;
         const Scene scene=stalls_study::plant(Shape{architecture,200U+seed*5U,85U,0U,seed%3U==0U},seed);
@@ -423,8 +432,9 @@ void summaries() {
         const Tape tape=stalls::rearranged(scene.planted,order);
         const Count n=static_cast<Count>(tape.code.size());
         const Encoder model(tape,architecture);
-        stalls::Frame frame(tape,architecture,{});
-        const Window window(tape,model,model,architecture,frame,Range{0U,n},{});
+        stalls::Extract extract(tape,model,architecture,{});
+        window.describe(extract.graph(0U,n));
+        window.index();
         std::vector<Count> sequence(n);
         std::vector<Dates> launches(n);
         for (Count i=0U;i<n;++i) {
@@ -432,7 +442,7 @@ void summaries() {
             launches[i]=Dates{model.at(Site{i}).start,model.at(Site{i}).start};
         }
         for (Tick patience=0U;patience<8U;patience+=3U) {
-            const Blocks blocks=Blocks::cut(window,sequence,launches,patience);
+            blocks.cut(window,sequence,launches,patience);
             for (Count b=0U;b<blocks.size();++b) {
                 summary(tape,architecture,blocks,b,window,stream);
                 ++checked;

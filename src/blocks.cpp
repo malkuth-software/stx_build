@@ -19,58 +19,6 @@ constexpr Delay unreachable{unreached,unreached};
     return result;
 }
 
-// A block's sites with their sources resolved to block positions or
-// input numbers, so every sweep runs over the same short list.
-struct Source { Count index{}; bool outside{}; };
-struct Step {
-    Count sources_end{};
-    dispatch::Lane lane{};
-    Delay cost{};
-};
-
-struct Machine {
-    std::vector<Step> steps{};
-    std::vector<Source> sources{};
-    std::array<Delay,block_sites> launches{};
-    Budget limits{};
-
-    // One row of the summary. Row zero releases the first launch at zero.
-    // Row k+1 releases input k at zero and nothing else, which makes every
-    // date it cannot influence unreachable.
-    void sweep(const Count row,Delay& last,Delay& finish) {
-        constexpr Delay tick{1,1};
-        Delay order=row?unreachable:Delay{};
-        std::array<Count,block_sites> accesses{};
-        Count memory=0U;
-        Count heavy=none;
-        Count cursor=0U;
-        finish=unreachable;
-        for (Count i=0U;i<steps.size();++i) {
-            const Step& step=steps[i];
-            Delay at=order;
-            if (i>=limits.issue) at=later(at,after(launches[i-limits.issue],tick));
-            if (step.lane==dispatch::Lane::memory) {
-                if (memory>=limits.memory) at=later(at,after(launches[accesses[memory-limits.memory]],tick));
-                accesses[memory]=i;
-                ++memory;
-            }
-            if (step.lane==dispatch::Lane::product) {
-                if (heavy!=none) at=later(at,after(launches[heavy],tick));
-                heavy=i;
-            }
-            for (;cursor<step.sources_end;++cursor) {
-                const Source& from=sources[cursor];
-                if (from.outside) at=later(at,from.index+1U==row?Delay{}:unreachable);
-                else at=later(at,after(launches[from.index],steps[from.index].cost));
-            }
-            launches[i]=at;
-            order=at;
-            finish=later(finish,after(at,step.cost));
-        }
-        last=order;
-    }
-};
-
 // Sums with an unreachable term drift by at most the known work of one
 // window and stay far below any real date.
 [[nodiscard]] Delay settle(const Delay value) noexcept {
@@ -79,33 +27,75 @@ struct Machine {
 }
 } // namespace
 
-Blocks Blocks::singles(const Window& window,const std::span<const Count> sequence) {
-    Blocks result{};
-    result.sequence_.assign(sequence.begin(),sequence.end());
-    result.owner_.resize(window.size());
-    result.blocks_.resize(window.size());
-    for (Count k=0U;k<sequence.size();++k) {
-        result.blocks_[k].sites=Range{k,k+1U};
-        result.owner_[sequence[k]]=k;
+// One row of the summary. Row zero releases the first launch at zero.
+// Row k+1 releases input k at zero and nothing else, which makes every
+// date it cannot influence unreachable.
+void Blocks::sweep(const Budget limits,const Count row,Delay& final,Delay& complete) {
+    constexpr Delay tick{1,1};
+    Delay order=row?unreachable:Delay{};
+    std::array<Count,block_sites> accesses{};
+    Count memory=0U;
+    Count heavy=none;
+    Count cursor=0U;
+    complete=unreachable;
+    for (Count i=0U;i<steps_.size();++i) {
+        const Step& step=steps_[i];
+        Delay at=order;
+        if (i>=limits.issue) at=later(at,after(launches_[i-limits.issue],tick));
+        if (step.lane==dispatch::Lane::memory) {
+            if (memory>=limits.memory) at=later(at,after(launches_[accesses[memory-limits.memory]],tick));
+            accesses[memory]=i;
+            ++memory;
+        }
+        if (step.lane==dispatch::Lane::product) {
+            if (heavy!=none) at=later(at,after(launches_[heavy],tick));
+            heavy=i;
+        }
+        for (;cursor<step.sources_end;++cursor) {
+            const Source& from=sources_[cursor];
+            if (from.outside) at=later(at,from.index+1U==row?Delay{}:unreachable);
+            else at=later(at,after(launches_[from.index],steps_[from.index].cost));
+        }
+        launches_[i]=at;
+        order=at;
+        complete=later(complete,after(at,step.cost));
     }
-    result.summarize(window);
-    return result;
+    final=order;
 }
 
-Blocks Blocks::cut(const Window& window,const std::span<const Count> sequence,
-                   const std::span<const Dates> launches,const Tick patience) {
+void Blocks::single(const Window& window,const std::span<const Count> sequence) {
+    window_=&window;
+    singles_=true;
+    sequence_.assign(sequence.begin(),sequence.end());
+    owner_.resize(window.size());
+    ports_.resize(window.size());
+    for (Count k=0U;k<sequence.size();++k) {
+        const Count site=sequence[k];
+        owner_[site]=k;
+        const bool lives=window.bank(site)!=Bank::none && (window.kept(site) || window.holders(site)!=0U);
+        ports_[k]=Read{site,lives};
+    }
+}
+
+void Blocks::cut(const Window& window,const std::span<const Count> sequence,
+                 const std::span<const Dates> launches,const Tick patience) {
     if (launches.size()!=sequence.size() || sequence.size()!=window.size())
         throw std::invalid_argument("block cut extent");
-    Blocks result{};
-    result.sequence_.assign(sequence.begin(),sequence.end());
-    result.owner_.resize(window.size());
-    result.divide(window,launches,patience);
-    result.summarize(window);
-    return result;
+    window_=&window;
+    singles_=false;
+    sequence_.assign(sequence.begin(),sequence.end());
+    owner_.resize(window.size());
+    blocks_.clear();
+    ports_.clear();
+    effects_.clear();
+    delays_.clear();
+    divide(window,launches,patience);
+    summarize(window);
 }
 
 void Blocks::divide(const Window& window,const std::span<const Dates> launches,const Tick patience) {
-    std::vector<Count> seen(window.values(),none);
+    std::vector<Count>& seen=stamp_;
+    seen.assign(window.values(),none);
     const Count n=window.size();
     // Every read in a topological sequence has an owner already. The
     // initial value names no block, so a broken sequence stays visible.
@@ -153,21 +143,20 @@ void Blocks::divide(const Window& window,const std::span<const Dates> launches,c
 
 void Blocks::summarize(const Window& window) {
     const Count n=window.size();
-    Machine machine{};
-    machine.limits=budget(window.architecture());
+    const Budget limits=budget(window.architecture());
     services_.resize(n);
-    std::vector<Count> port(window.values(),none);
-    std::vector<Count> stamp(window.values(),none);
-    std::vector<Count> uses(window.values(),0U);
+    port_.assign(window.values(),none);
+    stamp_.assign(window.values(),none);
+    uses_.assign(window.values(),0U);
     ports_.reserve(static_cast<std::size_t>(window.edges())+n);
     for (Count b=0U;b<blocks_.size();++b) {
         Block& block=blocks_[b];
         const Range span=block.sites;
         block.inputs.first=static_cast<Count>(ports_.size());
         block.effects.first=static_cast<Count>(effects_.size());
-        machine.steps.clear();
+        steps_.clear();
         bool bounded=true;
-        machine.sources.clear();
+        sources_.clear();
         std::int32_t integers=0;
         std::int32_t vectors=0;
         for (Count k=span.first;k<span.end;++k) {
@@ -176,22 +165,22 @@ void Blocks::summarize(const Window& window) {
             for (const Read& read : window.reads(site)) {
                 const Count v=read.value;
                 const bool inside=v<n && owner_[v]==b;
-                if (stamp[v]!=b) {
-                    stamp[v]=b;
-                    uses[v]=0U;
+                if (stamp_[v]!=b) {
+                    stamp_[v]=b;
+                    uses_[v]=0U;
                     if (!inside) {
-                        port[v]=static_cast<Count>(ports_.size())-block.inputs.first;
+                        port_[v]=static_cast<Count>(ports_.size())-block.inputs.first;
                         ports_.push_back(Read{v,false});
                     }
                 }
-                if (inside) machine.sources.push_back(Source{port[v],false});
+                if (inside) sources_.push_back(Source{port_[v],false});
                 else {
-                    ports_[block.inputs.first+port[v]].holds|=read.holds;
-                    machine.sources.push_back(Source{port[v],true});
+                    ports_[block.inputs.first+port_[v]].holds|=read.holds;
+                    sources_.push_back(Source{port_[v],true});
                 }
                 if (!read.holds) continue;
-                ++uses[v];
-                if (uses[v]!=window.holders(v) || window.kept(v)) continue;
+                ++uses_[v];
+                if (uses_[v]!=window.holders(v) || window.kept(v)) continue;
                 integers-=static_cast<std::int32_t>(window.bank(v)==Bank::integer);
                 vectors-=static_cast<std::int32_t>(window.bank(v)==Bank::vector);
             }
@@ -201,14 +190,14 @@ void Blocks::summarize(const Window& window) {
             block.swell.integer=std::max(block.swell.integer,static_cast<Count>(std::max(integers,0)));
             block.swell.vector=std::max(block.swell.vector,static_cast<Count>(std::max(vectors,0)));
             // Within a block a site's port number is its own position.
-            port[site]=k-span.first;
-            stamp[site]=b;
-            uses[site]=0U;
+            port_[site]=k-span.first;
+            stamp_[site]=b;
+            uses_[site]=0U;
             bounded&=!window.endless(site);
             const std::int64_t quick=service.minimum;
             const Delay cost{quick,quick+service.padding};
             services_[site]=cost;
-            machine.steps.push_back(Step{static_cast<Count>(machine.sources.size()),service.lane,cost});
+            steps_.push_back(Step{static_cast<Count>(sources_.size()),service.lane,cost});
             if (service.lane==dispatch::Lane::memory) effects_.push_back(site);
         }
         block.change=Change{integers,vectors};
@@ -234,13 +223,13 @@ void Blocks::summarize(const Window& window) {
             for (Count row=0U;row<rows;++row) {
                 Delay final{};
                 Delay complete{};
-                machine.sweep(row,final,complete);
+                sweep(limits,row,final,complete);
                 delays_.push_back(settle(final));
                 delays_.push_back(settle(complete));
                 if (!row) whole=complete;
                 for (Count o=block.outputs.first;o<block.outputs.end;++o) {
-                    const Count at=port[ports_[o].value];
-                    delays_.push_back(settle(after(machine.launches[at],machine.steps[at].cost)));
+                    const Count at=port_[ports_[o].value];
+                    delays_.push_back(settle(after(launches_[at],steps_[at].cost)));
                 }
             }
         }
@@ -250,18 +239,6 @@ void Blocks::summarize(const Window& window) {
     }
 }
 
-std::span<const Read> Blocks::inputs(const Count block) const & noexcept {
-    const Range range=blocks_[block].inputs;
-    const std::span<const Read> all(ports_);
-    return all.subspan(range.first,range.end-range.first);
-}
-
-std::span<const Read> Blocks::outputs(const Count block) const & noexcept {
-    const Range range=blocks_[block].outputs;
-    const std::span<const Read> all(ports_);
-    return all.subspan(range.first,range.end-range.first);
-}
-
 std::span<const Count> Blocks::effects(const Count block) const & noexcept {
     const Range range=blocks_[block].effects;
     const std::span<const Count> all(effects_);
@@ -269,6 +246,12 @@ std::span<const Count> Blocks::effects(const Count block) const & noexcept {
 }
 
 Delay Blocks::delay(const Count block,const Count row,const Count column) const noexcept {
+    if (singles_) {
+        if (column==last) return Delay{};
+        const dispatch::Service& service=(*window_).service(sequence_[block]);
+        const std::int64_t quick=service.minimum;
+        return Delay{quick,quick+service.padding};
+    }
     const Block& here=blocks_[block];
     if (here.sites.end-here.sites.first==1U) {
         if (column==last) return Delay{};

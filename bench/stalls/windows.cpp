@@ -115,6 +115,31 @@ void digest(const Count seed,const Count scenes) {
     return result;
 }
 
+// A window as a compiler would hold it.
+struct Held {
+    std::vector<stalls::Row> rows{};
+    std::vector<stalls::Edge> edges{};
+    std::vector<stalls::LiveIn> live_in{};
+    std::vector<stalls::LiveOut> live_out{};
+    stalls::Graph graph{};
+};
+
+[[nodiscard]] Held hold(const Tape& tape,const Architecture architecture) {
+    const Encoder model(tape,architecture);
+    stalls::Extract extract(tape,model,architecture,{});
+    Held held{};
+    held.graph=extract.graph(0U,static_cast<Count>(tape.code.size()));
+    held.rows.assign(held.graph.rows.begin(),held.graph.rows.end());
+    held.edges.assign(held.graph.edges.begin(),held.graph.edges.end());
+    held.live_in.assign(held.graph.live_in.begin(),held.graph.live_in.end());
+    held.live_out.assign(held.graph.live_out.begin(),held.graph.live_out.end());
+    held.graph.rows=held.rows;
+    held.graph.edges=held.edges;
+    held.graph.live_in=held.live_in;
+    held.graph.live_out=held.live_out;
+    return held;
+}
+
 // Seven windows in eight arrive in the planted order, which already meets
 // the bound. The eighth has drifted.
 void time(const Architecture architecture,const Count sites,const Count seed,const Count scenes,
@@ -141,8 +166,25 @@ void time(const Architecture architecture,const Count sites,const Count seed,con
             best[kind]=std::min(best[kind],now()-start);
         }
     }
+    std::array<std::vector<Held>,2> graphs{};
+    for (std::size_t kind=0U;kind<2U;++kind)
+        for (const Tape& tape : tapes[kind]) graphs[kind].push_back(hold(tape,architecture));
+    stalls::Planner planner{};
+    std::array<double,2> bare{1e300,1e300};
+    for (Count round=0U;round<rounds;++round) {
+        for (std::size_t kind=0U;kind<2U;++kind) {
+            const double start=now();
+            for (const Held& held : graphs[kind])
+                static_cast<void>(planner.order(held.graph));
+            bare[kind]=std::min(bare[kind],now()-start);
+        }
+    }
+    const char* name=architecture==Architecture::arm64?"arm64":"x86_64";
+    std::printf("graph %s sites %u: mix %.0f ns/site, at the bound %.0f, drifted %.0f\n",name,sites,
+                (bare[0]+bare[1])/static_cast<double>(size[0]+size[1]),bare[0]/static_cast<double>(size[0]),
+                bare[1]/static_cast<double>(size[1]));
     std::printf("tape %s sites %u: mix %.0f ns/site, at the bound %.0f, drifted %.0f (%u of %zu improved)\n",
-                architecture==Architecture::arm64?"arm64":"x86_64",sites,
+                name,sites,
                 (best[0]+best[1])/static_cast<double>(size[0]+size[1]),best[0]/static_cast<double>(size[0]),
                 best[1]/static_cast<double>(size[1]),changed,tapes[1].size());
 }

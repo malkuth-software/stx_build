@@ -1,26 +1,15 @@
 #pragma once
-#include "bound.hpp"
-#include "ready.hpp"
+#include "order.hpp"
+#include <array>
 #include <optional>
 #include <span>
 #include <vector>
 
 namespace stx_priroda::stalls {
-using dispatch::Dates;
-
 // A block summary costs (inputs+1) machine sweeps over its own sites.
 // These limits make that a constant per site.
 inline constexpr Count block_sites=64U;
 inline constexpr Count block_inputs=16U;
-
-// The dates of one window stay below this on both clocks.
-inline constexpr Tick horizon=Tick{1U}<<31U;
-
-// Stands on the long clock for a delay nobody can bound. Each register can
-// cover one known service while such a delay lasts, so this is about the
-// longest delay an order could still hide. A longer one adds its excess
-// to every order alike.
-[[nodiscard]] Tick probe(const Tape& tape,Architecture architecture,std::span<const Bound> services);
 
 struct Range { Count first{}; Count end{}; };
 
@@ -29,68 +18,71 @@ struct Range { Count first{}; Count end{}; };
 struct Read { Count value{}; bool holds{}; };
 struct Reader { Count site{}; bool holds{}; };
 
-// Facts about a whole tape, computed once, that each window needs. Names
-// is scratch for one window at a time and is restored before it returns.
-struct Frame {
-    Frame(const Tape& tape,Architecture architecture,std::span<const Bound> services);
-    Tick unknown{};
-    std::vector<Count> last{};
-    std::vector<Count> demand{};
-    std::vector<Count> names{};
-};
-
-[[nodiscard]] bool fence(Kind kind) noexcept;
-
-// The work between two fences, renumbered from zero. Values below size()
-// are results of the site with the same number. Later ones come from
-// outside. Ordered effects appear as reads that hold no register.
+// A graph indexed both ways for ordering. Values below size() are results
+// of the site with the same number. Later ones come from outside.
 class Window final {
 public:
-    // Services is empty, or one Bound per tape site whose lower cost is
-    // that site's charge. Throws std::length_error if the known work does
-    // not fit the clock.
-    // Slow is the encoding at every upper cost, or baseline itself.
-    Window(const Tape& tape,const Encoder& baseline,const Encoder& slow,Architecture architecture,
-           Frame& frame,Range range,std::span<const Bound> services);
+    // Replaces the previous window and keeps its storage. Checks the graph.
+    // Readers stay unindexed until index() is called.
+    void describe(const Graph& graph);
+    void index();
     [[nodiscard]] Count size() const noexcept { return static_cast<Count>(services_.size()); }
     [[nodiscard]] Count values() const noexcept { return static_cast<Count>(banks_.size()); }
     [[nodiscard]] Count edges() const noexcept { return static_cast<Count>(reads_.size()); }
     [[nodiscard]] Architecture architecture() const noexcept { return architecture_; }
     [[nodiscard]] const dispatch::Service& service(const Count site) const { return services_[site]; }
+    [[nodiscard]] Flow flow(const Count site) const { return flows_[site]; }
     [[nodiscard]] Bank bank(const Count value) const { return banks_[value]; }
     // Live after the window, for a reader or an export further on.
     [[nodiscard]] bool kept(const Count value) const { return kept_[value]!=0U; }
     [[nodiscard]] Count holders(const Count value) const { return holders_[value]; }
-    // A drain or the end of the tape follows, so only the finish matters.
-    // Otherwise the paths beyond a branch may each want a different value.
-    [[nodiscard]] bool drained() const noexcept { return drained_; }
+    [[nodiscard]] bool open() const noexcept { return open_; }
+    // No gate and no drain inside.
+    [[nodiscard]] bool plain() const noexcept { return plain_; }
     // Neither clock differs if no service has padding.
     [[nodiscard]] bool certain() const noexcept { return certain_; }
     [[nodiscard]] bool bounded() const noexcept { return bounded_; }
     [[nodiscard]] bool endless(const Count site) const { return endless_[site]!=0U; }
+    // The longest service with a known upper cost.
+    [[nodiscard]] Tick longest() const noexcept { return longest_; }
     [[nodiscard]] Dates arrival(const Count value) const { return arrivals_[value-size()]; }
     [[nodiscard]] Pressure through() const noexcept { return through_; }
-    [[nodiscard]] std::span<const Read> reads(Count site) const & noexcept;
+    [[nodiscard]] std::span<const LiveOut> exits() const & noexcept { return exits_; }
+    std::span<const LiveOut> exits() const && = delete;
+    [[nodiscard]] Count exit_count() const noexcept { return exit_count_; }
+    [[nodiscard]] std::span<const Read> reads(const Count site) const & noexcept {
+        const std::span<const Read> all(reads_);
+        return all.subspan(reads_at_[site],reads_at_[site+1U]-reads_at_[site]);
+    }
     std::span<const Read> reads(Count) const && = delete;
-    [[nodiscard]] std::span<const Reader> readers(Count value) const & noexcept;
+    [[nodiscard]] std::span<const Reader> readers(const Count value) const & noexcept {
+        const std::span<const Reader> all(readers_);
+        return all.subspan(readers_at_[value],readers_at_[value+1U]-readers_at_[value]);
+    }
     std::span<const Reader> readers(Count) const && = delete;
 private:
-    void connect(const Tape& tape,Range range,std::vector<Count>& names);
-    void index_readers();
+    void connect(const Graph& graph);
     std::vector<dispatch::Service> services_{};
+    std::vector<Flow> flows_{};
     std::vector<Bank> banks_{};
     std::vector<unsigned char> kept_{};
     std::vector<unsigned char> endless_{};
     std::vector<Count> holders_{};
     std::vector<Dates> arrivals_{};
-    std::vector<Count> outside_{};
-    std::vector<Count> reads_end_{};
+    std::vector<LiveOut> exits_{};
+    // One entry more than there are sites or values.
+    std::vector<Count> reads_at_{};
     std::vector<Read> reads_{};
-    std::vector<Count> readers_end_{};
+    std::vector<Count> readers_at_{};
     std::vector<Reader> readers_{};
+    std::vector<Count> cursor_{};
+    std::vector<Count> seen_{};
     Pressure through_{};
+    Tick longest_{};
+    Count exit_count_{};
     Architecture architecture_{};
-    bool drained_{};
+    bool open_{};
+    bool plain_{true};
     bool certain_{true};
     bool bounded_{true};
 };
@@ -126,24 +118,45 @@ inline constexpr std::int64_t unreached=-(std::int64_t{1}<<60U);
 // graph between blocks acyclic without a search.
 class Blocks final {
 public:
-    // Every site alone. The instruction level is this partition.
-    [[nodiscard]] static Blocks singles(const Window& window,std::span<const Count> sequence);
+    // Every site alone. The instruction level is this partition. It has no
+    // summaries: a site's inputs are its reads. Each call replaces the
+    // previous partition and keeps its storage. The window must be indexed
+    // and must outlive the partition.
+    void single(const Window& window,std::span<const Count> sequence);
     // End a block where the next site reads nothing from it, where the
     // next launch follows after more than patience empty ticks on either
     // clock, where the next site reads an endless delay in the block, or
     // where the summary limits are met.
-    [[nodiscard]] static Blocks cut(const Window& window,std::span<const Count> sequence,
-                                    std::span<const Dates> launches,Tick patience);
+    void cut(const Window& window,std::span<const Count> sequence,
+             std::span<const Dates> launches,Tick patience);
 
-    [[nodiscard]] Count size() const noexcept { return static_cast<Count>(blocks_.size()); }
+    [[nodiscard]] bool singles() const noexcept { return singles_; }
+    [[nodiscard]] Count size() const noexcept {
+        return static_cast<Count>(singles_?sequence_.size():blocks_.size());
+    }
+    [[nodiscard]] Range sites(const Count block) const {
+        if (singles_) return Range{block,block+1U};
+        return blocks_[block].sites;
+    }
+    // Only for a partition that was cut.
     [[nodiscard]] const Block& operator[](const Count block) const & { return blocks_[block]; }
     const Block& operator[](Count) const && = delete;
     [[nodiscard]] std::span<const Count> sequence() const & noexcept { return sequence_; }
     std::span<const Count> sequence() const && = delete;
     [[nodiscard]] Count owner(const Count site) const { return owner_[site]; }
-    [[nodiscard]] std::span<const Read> inputs(Count block) const & noexcept;
+    [[nodiscard]] std::span<const Read> inputs(const Count block) const & noexcept {
+        if (singles_) return (*window_).reads(sequence_[block]);
+        const std::span<const Read> all(ports_);
+        const Range range=blocks_[block].inputs;
+        return all.subspan(range.first,range.end-range.first);
+    }
     std::span<const Read> inputs(Count) const && = delete;
-    [[nodiscard]] std::span<const Read> outputs(Count block) const & noexcept;
+    [[nodiscard]] std::span<const Read> outputs(const Count block) const & noexcept {
+        const std::span<const Read> all(ports_);
+        if (singles_) return all.subspan(block,1U);
+        const Range range=blocks_[block].outputs;
+        return all.subspan(range.first,range.end-range.first);
+    }
     std::span<const Read> outputs(Count) const && = delete;
     // Loads and stores in the order they must keep.
     [[nodiscard]] std::span<const Count> effects(Count block) const & noexcept;
@@ -160,7 +173,15 @@ public:
     [[nodiscard]] static constexpr Count output(const Count k) noexcept { return k+2U; }
     [[nodiscard]] Delay delay(Count block,Count row,Count column) const noexcept;
 private:
-    Blocks()=default;
+    // A block's sites with their sources resolved to block positions or
+    // input numbers, so every sweep runs over the same short list.
+    struct Source { Count index{}; bool outside{}; };
+    struct Step {
+        Count sources_end{};
+        dispatch::Lane lane{};
+        Delay cost{};
+    };
+    void sweep(Budget limits,Count row,Delay& final,Delay& complete);
     void divide(const Window& window,std::span<const Dates> launches,Tick patience);
     void summarize(const Window& window);
     std::vector<Count> sequence_{};
@@ -171,6 +192,14 @@ private:
     std::vector<Delay> delays_{};
     // One entry per site, used for a block of that site alone.
     std::vector<Delay> services_{};
+    std::vector<Step> steps_{};
+    std::vector<Source> sources_{};
+    std::array<Delay,block_sites> launches_{};
+    std::vector<Count> port_{};
+    std::vector<Count> stamp_{};
+    std::vector<Count> uses_{};
+    const Window* window_{};
+    bool singles_{};
 };
 
 } // namespace stx_priroda::stalls
