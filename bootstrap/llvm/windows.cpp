@@ -83,6 +83,13 @@ void classify(const Instruction& op,Memory& totals) {
     else ++totals.fence_effect;
 }
 
+void weigh(Dates& total,const Dates& cost,const Visits visits) {
+    constexpr Cost unit=256U;
+    Index ignored=0U;
+    add(total.minimum,scale(cost.minimum*unit,visits),ignored);
+    add(total.padded,scale(cost.padded*unit,visits),ignored);
+}
+
 [[nodiscard]] bool chain(const Op& first,const Op& next) {
     if (first.kind!=Kind::arithmetic || next.kind!=Kind::arithmetic) return false;
     const Instruction& op=*first.instruction;
@@ -402,7 +409,8 @@ void Windows::commit(const std::span<Op> block,Instruction& end,Metrics& totals)
     std::copy(sorted_.begin(),sorted_.end(),block.begin());
 }
 
-Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResults& aliases,Metrics& totals) {
+Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResults& aliases,
+                      const Visits visits,Metrics& totals) {
     Exposure result{};
     Index left=0U;
     for (Index i=0;i<block.size();++i) {
@@ -441,6 +449,9 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
         const bool pressure=kept.peak.integer>limits.integer_values ||
                             kept.peak.vector>limits.vector_values;
         totals.gate.note(decision);
+        weigh(totals.weighted.before,decision.before.finish,visits);
+        weigh(totals.weighted.proposed,decision.proposed.finish,visits);
+        weigh(totals.weighted.committed,kept.finish,visits);
         totals.sites+=length;
         totals.groups+=jobs_.size();
         totals.choices+=decision.choices;

@@ -41,8 +41,17 @@ struct Memory {
     Cost fence_effect{};
 };
 
+// The gate's ticks multiplied by the estimated visits of their block for
+// each entry to its function, in 1/256ths of a tick. For reports only.
+struct Weighted {
+    stx_gate::Dates before{};
+    stx_gate::Dates proposed{};
+    stx_gate::Dates committed{};
+};
+
 struct Metrics {
     stx_gate::Record gate{};
+    Weighted weighted{};
     Memory memory{};
     Cost sites{};
     Cost groups{};
@@ -76,7 +85,8 @@ class Windows final {
 public:
     // The list contains one complete block, including its terminator.
     // Each pass repacks only that block, keeping all barriers and SSA.
-    [[nodiscard]] Exposure run(std::span<Op> block,Phase phase,llvm::AAResults& aliases,Metrics& totals);
+    [[nodiscard]] Exposure run(std::span<Op> block,Phase phase,llvm::AAResults& aliases,Visits visits,
+                               Metrics& totals);
     // Delay pure work to the only branch that needs it, where the price
     // of the paths through the two blocks says so.
     void sink(llvm::Function& function,const llvm::DataLayout& layout,llvm::AAResults& aliases,

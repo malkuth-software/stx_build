@@ -31,6 +31,17 @@ constexpr Index multiple=8U;
 void add(Cost& total,Cost item,Index& flags) noexcept;
 void inherit(Weight& parent,const Weight& child) noexcept;
 
+// How often a block runs for each entry to its function, in 1/65536ths of
+// a visit. This is an estimate. It may rank work and weight a report, but
+// no move is ever allowed because of it.
+struct Visits { Cost parts{}; };
+constexpr Cost one_visit=65536U;
+constexpr Cost visit_limit=Cost{1}<<47U;
+[[nodiscard]] Visits visits(Cost frequency,Cost entry) noexcept;
+// cost times visits, rounded down, in integers alone so that every host
+// gets the same answer.
+[[nodiscard]] Cost scale(Cost cost,Visits visits) noexcept;
+
 struct Summary {
     Index components{};
     Index cycles{};

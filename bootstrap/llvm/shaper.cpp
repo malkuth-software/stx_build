@@ -43,6 +43,8 @@ struct Report {
     Cost global_bodies{};
     Cost unknown_calls{};
     Cost nested_calls{};
+    Cost nested_static{};
+    Cost nested_expected{};
     Cost shaped_children{};
     Cost anchors{};
     Cost cyclic{};
@@ -102,7 +104,11 @@ void print(llvm::raw_ostream& out,const Metrics& data) {
        <<",\"choices\":"<<data.choices<<",\"constrained\":"<<data.constrained
        <<",\"capped\":"<<data.capped<<",\"gate\":";
     print(out,data.gate);
-    out<<",\"memory\":";
+    out<<",\"weighted_x256\":{\"windows\":"<<data.gate.windows;
+    print(out,"before",data.weighted.before);
+    print(out,"proposed",data.weighted.proposed);
+    print(out,"committed",data.weighted.committed);
+    out<<"},\"memory\":";
     print(out,data.memory);
     out<<"}";
 }
@@ -121,6 +127,7 @@ void deliver(const Report& report) {
        <<",\"conditional_inputs\":"<<report.conditional_inputs
        <<",\"external_calls\":"<<report.external_calls<<",\"global_bodies\":"<<report.global_bodies
        <<",\"unknown_calls\":"<<report.unknown_calls<<",\"nested_calls\":"<<report.nested_calls
+       <<",\"nested_static\":"<<report.nested_static<<",\"nested_expected\":"<<report.nested_expected
        <<",\"shaped_children\":"<<report.shaped_children<<",\"anchors\":"<<report.anchors
        <<",\"cyclic\":"<<report.cyclic<<",\"exhausted\":"<<report.exhausted
        <<",\"cfg_cycles\":"<<report.cfg_cycles<<",\"cfg_depth\":"<<report.cfg_depth
@@ -153,13 +160,23 @@ struct Definition {
     Function* body{};
     Weight boundary{};
     Weight revised{};
+    Cost expected{};
     bool changed{};
 };
 struct Result {
     Weight local{};
+    Cost expected{};
     Cost child_chain{};
     Cost local_time{};
     bool changed{};
+};
+
+// A finished callee as its caller sees it. The weight counts each static
+// call site once. expected multiplies every site by its block's estimated
+// visits, all the way down, and is used for priority and reports only.
+struct Child {
+    Weight weight{};
+    Cost expected{};
 };
 
 [[nodiscard]] Index compressed(const Cost cost) noexcept {
@@ -197,18 +214,17 @@ struct Engine {
         index.emplace((*image).getBuffer());
     }
 
-    [[nodiscard]] const Weight* external(const Function& function) {
+    [[nodiscard]] std::optional<Weight> external(const Function& function) {
         const llvm::DenseMap<const Function*,Weight>::iterator cached=imports.find(&function);
-        if (cached!=imports.end()) return (*cached).second.depth?&(*cached).second:nullptr;
+        if (cached!=imports.end()) {
+            const Weight known=(*cached).second;
+            return known.depth?std::optional<Weight>(known):std::nullopt;
+        }
         const std::optional<Weight> found=(*index).lookup(function.getName());
-        const Weight price=found.value_or(Weight{0U,0U,0U,0U,opaque});
-        imports.try_emplace(&function,price);
-        if (!found) return nullptr;
-        report.global_depth=std::max<Cost>(report.global_depth,price.depth);
-        const Weight& answer=(*imports.find(&function)).second;
-        return &answer;
+        imports.try_emplace(&function,found.value_or(Weight{0U,0U,0U,0U,opaque}));
+        if (found) report.global_depth=std::max<Cost>(report.global_depth,(*found).depth);
+        return found;
     }
-    const Weight* external(Function&&)=delete;
 
     void call_graph(llvm::Module& module) {
         for (Function& function : module) {
@@ -218,7 +234,7 @@ struct Engine {
             identifiers.try_emplace(&function,id);
             Definition def{&function};
             if (!function.hasLocalLinkage()) {
-                if (const Weight* seed=external(function)) {
+                if (const std::optional<Weight> seed=external(function)) {
                     def.boundary=*seed;
                     ++report.global_bodies;
                 }
@@ -256,22 +272,23 @@ struct Engine {
 
     // External summaries come from the previous full object graph.
     // Recursive internal calls are open terms. They keep their position.
-    [[nodiscard]] const Weight* lookup(const Function& callee,const Index parent) {
+    [[nodiscard]] std::optional<Child> lookup(const Function& callee,const Index parent) {
         const llvm::DenseMap<const Function*,Unit>::iterator found=identifiers.find(&callee);
         if (found==identifiers.end()) {
-            const Weight* child=external(callee);
-            report.external_calls+=static_cast<Cost>(child!=nullptr);
-            return child;
+            const std::optional<Weight> child=external(callee);
+            if (!child) return std::nullopt;
+            ++report.external_calls;
+            // Object files carry no block frequencies.
+            return Child{*child,(*child).work};
         }
         const Unit id=(*found).second;
-        if (network.component(id)==parent) return nullptr;
+        if (network.component(id)==parent) return std::nullopt;
         if (network.component(id)<parent) llvm::report_fatal_error("caller before child");
         const Definition& child=functions[id.id];
         ++report.nested_calls;
         report.shaped_children+=static_cast<Cost>(child.changed);
-        return &child.revised;
+        return Child{child.revised,child.expected};
     }
-    const Weight* lookup(Function&&,Index)=delete;
 
     void paths_in(Function& body) {
         labels.clear();
@@ -313,12 +330,12 @@ struct Engine {
         (*block.getTerminator()).setMetadata(metadata,marks[key]);
     }
 
-    void attach(Instruction& op,Op& item,Result& result,const Index parent) {
+    void attach(Instruction& op,Op& item,Result& result,const Index parent,const Visits visits) {
         const llvm::CallBase* call=llvm::dyn_cast<llvm::CallBase>(&op);
         if (!call) return;
         const Function* target=(*call).getCalledFunction();
         if (target && (*target).isIntrinsic()) return;
-        const Weight* child=target?lookup(*target,parent):nullptr;
+        const std::optional<Child> child=target?lookup(*target,parent):std::nullopt;
         if (!child) {
             ++report.unknown_calls;
             item.kind=Kind::fixed;
@@ -327,14 +344,22 @@ struct Engine {
         }
         // Use the full nested price in the enclosing summary. Only the
         // priority receives a compressed delay, never a movement license.
-        inherit(result.local,*child);
-        result.child_chain=std::max(result.child_chain,(*child).chain);
+        const Weight& weight=(*child).weight;
+        inherit(result.local,weight);
+        const Cost expected=scale((*child).expected,visits);
+        // An estimate may saturate without a mark. Marks decide whether a
+        // cost is bounded, and an estimate has no say in that.
+        Index unused=0U;
+        add(result.expected,expected,unused);
+        add(report.nested_static,weight.work,unused);
+        add(report.nested_expected,expected,unused);
+        result.child_chain=std::max(result.child_chain,weight.chain);
         if (item.kind!=Kind::call) return;
         ++report.anchors;
-        const Index service=std::max(1U,compressed((*child).chain));
-        const Index demand=compressed((*child).work);
+        const Index service=std::max(1U,compressed(weight.chain));
+        const Index demand=compressed((*child).expected);
         item.service=Service{Lane::ordinary,service,0U,demand};
-        item.bounded=(*child).flags==0U;
+        item.bounded=weight.flags==0U;
         item.hint=std::min(3U,1U+demand/8U);
     }
 
@@ -347,12 +372,15 @@ struct Engine {
                         body.hasFnAttribute(llvm::Attribute::Naked);
         llvm::AAResults& aliases=proofs.aliases(body);
         if (!skip) windows.sink(body,layout,aliases,report.branches);
+        const llvm::BlockFrequencyInfo& frequencies=proofs.frequencies(body);
         paths_in(body);
         const Index incoming=initial[node.id].incoming;
         report.reverse_context+=static_cast<Cost>(incoming!=0U);
         Index number=0U;
         for (BasicBlock& block : body) {
             const Weight& path=paths[number++];
+            const Visits visit=visits(frequencies.getBlockFreq(&block).getFrequency(),
+                                      frequencies.getEntryFreq().getFrequency());
             if (block.size()>stx_priroda::maximum_sites) llvm::report_fatal_error("IR block capacity");
             ops.clear();
             Index boundary=0U;
@@ -361,7 +389,7 @@ struct Engine {
             const bool local=!(skip || block.isEHPad());
             for (Instruction& op : block) {
                 Op item=local?describe(op,layout):Op{&op};
-                attach(op,item,result,component);
+                attach(op,item,result,component,visit);
                 boundary=std::max(boundary,item.hint);
                 if (item.kind==Kind::fixed || item.kind==Kind::call) ++fixed;
                 if (item.kind!=Kind::fixed) {
@@ -381,11 +409,13 @@ struct Engine {
                 }
                 ops.push_back(item);
             }
-            const Exposure outer=windows.run(ops,Phase::anchors,aliases,report.macro);
-            const Exposure inner=windows.run(ops,Phase::stalls,aliases,report.stall);
+            const Exposure outer=windows.run(ops,Phase::anchors,aliases,visit,report.macro);
+            const Exposure inner=windows.run(ops,Phase::stalls,aliases,visit,report.stall);
             const Cost elapsed=inner.fast+fixed;
             add(result.local.work,elapsed,result.local.flags);
             add(result.local_time,elapsed,result.local.flags);
+            Index unused=0U;
+            add(result.expected,scale(elapsed,visit),unused);
             const bool delay=inner.padded>inner.fast || outer.padded>outer.fast;
             const Index tail=std::max(boundary,std::min(3U,inner.downstream));
             if (local) mark(block,Hints{static_cast<Index>(delay),tail});
@@ -407,11 +437,14 @@ struct Engine {
             Weight price{};
             Cost local=0U;
             Cost child=0U;
+            Cost expected=0U;
             const std::span<const Unit> group=network.members(id);
             for (const Unit node : group) {
                 const Result result=process(node,id,layout);
                 functions[node.id].changed=result.changed;
                 add(price.work,result.local.work,price.flags);
+                Index unused=0U;
+                add(expected,result.expected,unused);
                 // Each block's own issue time contributes once, irrespective
                 // of the number of calls it contains.
                 add(local,result.local_time,price.flags);
@@ -425,6 +458,7 @@ struct Engine {
             for (const Unit node : group) {
                 price.incoming=initial[node.id].incoming;
                 functions[node.id].revised=price;
+                functions[node.id].expected=expected;
             }
         }
         if (llvm::verifyModule(module,&llvm::errs())) llvm::report_fatal_error("invalid shaped IR");

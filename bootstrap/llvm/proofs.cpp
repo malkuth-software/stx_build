@@ -1,6 +1,9 @@
 #include "proofs.hpp"
 #include <llvm/Analysis/AssumptionCache.h>
 #include <llvm/Analysis/BasicAliasAnalysis.h>
+#include <llvm/Analysis/BranchProbabilityInfo.h>
+#include <llvm/Analysis/LoopInfo.h>
+#include <llvm/Analysis/PostDominators.h>
 #include <llvm/Analysis/ScopedNoAliasAA.h>
 #include <llvm/Analysis/TargetLibraryInfo.h>
 #include <llvm/Analysis/TargetTransformInfo.h>
@@ -33,6 +36,10 @@ Proofs::Proofs() {
     manager_.registerPass(Default<llvm::TargetLibraryAnalysis>{});
     manager_.registerPass(Default<llvm::AssumptionAnalysis>{});
     manager_.registerPass(Default<llvm::DominatorTreeAnalysis>{});
+    manager_.registerPass(Default<llvm::PostDominatorTreeAnalysis>{});
+    manager_.registerPass(Default<llvm::LoopAnalysis>{});
+    manager_.registerPass(Default<llvm::BranchProbabilityAnalysis>{});
+    manager_.registerPass(Default<llvm::BlockFrequencyAnalysis>{});
     manager_.registerPass(Default<llvm::BasicAA>{});
     manager_.registerPass(Default<llvm::ScopedNoAliasAA>{});
     manager_.registerPass(Default<llvm::TypeBasedAA>{});
@@ -41,6 +48,10 @@ Proofs::Proofs() {
 
 llvm::AAResults& Proofs::aliases(llvm::Function& function) {
     return manager_.getResult<llvm::AAManager>(function);
+}
+
+const llvm::BlockFrequencyInfo& Proofs::frequencies(llvm::Function& function) {
+    return manager_.getResult<llvm::BlockFrequencyAnalysis>(function);
 }
 
 void Proofs::retire(llvm::Function& function) {

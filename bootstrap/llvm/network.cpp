@@ -54,6 +54,31 @@ void inherit(Weight& parent,const Weight& child) noexcept {
     parent.flags|=child.flags;
 }
 
+Visits visits(const Cost frequency,const Cost entry) noexcept {
+    if (!entry) return Visits{one_visit};
+    const Cost whole=frequency/entry;
+    if (whole>=visit_limit/one_visit) return Visits{visit_limit};
+    // Both terms of the remainder lose the same low bits when the shift
+    // would not fit. The fraction stays below one visit.
+    Cost rest=frequency%entry;
+    Cost base=entry;
+    if (base>=visit_limit) {
+        rest/=one_visit;
+        base/=one_visit;
+    }
+    const Cost fraction=std::min(rest*one_visit/base,one_visit-1U);
+    return Visits{whole*one_visit+fraction};
+}
+
+Cost scale(const Cost cost,const Visits visits) noexcept {
+    constexpr Cost limit=std::numeric_limits<Cost>::max();
+    const Cost high=cost/one_visit;
+    const Cost low=cost%one_visit;
+    const Cost small=low*visits.parts/one_visit;
+    if (high && visits.parts>(limit-small)/high) return limit;
+    return high*visits.parts+small;
+}
+
 void Network::build(const Index count,const std::span<const Link> edges) {
     if (count>vertex_limit || edges.size()>edge_limit) throw std::length_error("graph capacity");
     for (const Link link : edges) {

@@ -42,6 +42,8 @@ Each phase's `memory` object counts pairs of accesses with at least one write: `
 
 The report counts work examined, changed IR orders, actual crossings of a call boundary, machine choices with alternatives and the receipt of hints. A guided choice is an opportunity to use a hint. It does not imply the hint alone changed that choice. A changed pre-allocation order does not establish any particular timing on silicon.
 
+Two costs go up from a finished callee. The static cost counts each call site once and is the only one that says whether a cost is bounded. The expected cost multiplies every site by the estimated visits of its block per entry to the function, from [LLVM's block frequencies](llvm/proofs.hpp), in 16-bit fixed point so that every host agrees. It sets the priority of a call and weights the report (`nested_expected` beside `nested_static`, and each phase's `weighted_x256`, in 1/256ths of a tick). It never permits a move. The cross-object index has no frequencies, so an external callee is charged its static cost.
+
 ## What equivalence means here
 
 [The comparison](tools/products.py) reads all Ninja output records and folds only duplicate absolute and relative names for the same path. It compares SHA-256 digests, complete file contents in chunks and the text of symbolic links. It separately checks every entry under the two bin directories. It includes libraries, objects, tools, PCHs and generated files. Differences stay visible by category. The tools, objects and libraries can be distinguished from generated build inputs. Configuration caches and timing logs are outside the Ninja product set. Byte equality establishes reproducibility of the matched outputs under these conditions. It cannot establish equivalence on arbitrary programs.

@@ -164,6 +164,55 @@ def overlap(bench,ir):
     return names
 
 
+FREQUENCY='''target triple = "aarch64-unknown-linux-gnu"
+define i64 @child(i64 %x) nounwind noinline {
+  %a = mul i64 %x, 7
+  %b = add i64 %a, 3
+  ret i64 %b
+}
+define i64 @parent(i64 %n) nounwind {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %j, %next ]
+  %s = phi i64 [ 0, %entry ], [ %t, %next ]
+  %rare = icmp eq i64 %i, 5
+  br i1 %rare, label %call, label %next, !prof !0
+call:
+  %c = call i64 @child(i64 %i)
+  br label %next
+next:
+  %t = phi i64 [ %s, %loop ], [ %c, %call ]
+  %j = add i64 %i, 1
+  %more = icmp ult i64 %j, %n
+  br i1 %more, label %loop, label %done, !prof !1
+done:
+  ret i64 %t
+}
+!0 = !{!"branch_weights", i32 TAKEN, i32 1000}
+!1 = !{!"branch_weights", i32 1000, i32 1}
+'''
+
+
+def frequency(bench,ir):
+    # The same static call, reached a thousand times more or less often.
+    seen=[]
+    for taken in (1,1000,1000000):
+        source=bench.work/f'frequency-{taken}.ll'
+        source.write_text(FREQUENCY.replace('TAKEN',str(taken)))
+        out,record=bench.shape(ir,source,f'frequency-{taken}-shaped')
+        seen.append((record['nested_static'],record['nested_expected'],record['stall']['weighted_x256']))
+        # Weights are advice. Only the advisory mark may follow them here.
+        text=bodies(out.read_text())
+        require(taken==1 or text==first,'a likelihood moved work')
+        first=text
+    static={s for s,_,_ in seen}
+    require(len(static)==1,'static cost follows a likelihood')
+    cold,warm,hot=[e for _,e,_ in seen]
+    require(cold<warm<hot and cold<=2*static.pop()<hot,'expected cost ignores the visits')
+    print('frequency',[(s,e) for s,e,_ in seen])
+
+
 def regions(log,name):
     # Each READY line comes after the bridge has checked every dependence
     # of the final listing, whatever chose it.
@@ -239,6 +288,7 @@ def main(a):
         run([bench.cxx,'-std=c++20','-O2',tests/reference,obj,'-o',answers])
         print(run([answers]).decode(),end='')
         print(name,json.dumps({k:record[k] for k in ('sink','macro','stall')}))
+    frequency(bench,ir)
     names=overlap(bench,ir)
     machine(bench,program,names)
     print('all checks passed')

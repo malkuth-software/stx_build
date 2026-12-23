@@ -68,6 +68,29 @@ void density() {
     check(times.back().incoming==n-1U,"lost upstream demand");
 }
 
+// scale(c,visits(f,e)) against c*f/e wherever that product fits.
+void weights() {
+    constexpr Cost most=std::numeric_limits<Cost>::max();
+    check(visits(7U,7U).parts==one_visit && visits(0U,9U).parts==0U,"whole visits");
+    check(visits(most,1U).parts==visit_limit && visits(most,most).parts==one_visit,"visit extremes");
+    check(scale(most,Visits{one_visit})==most && scale(most,Visits{one_visit+1U})==most,"weight saturation");
+    Cost state=1U;
+    for (Index trial=0U;trial<200000U;++trial) {
+        state=state*6364136223846793005ULL+1442695040888963407ULL;
+        const Cost entry=1U+((state>>20U)&0xffffU);
+        const Cost frequency=(state>>36U)&0xfffffU;
+        const Cost cost=(state>>8U)&0xfffU;
+        const Cost exact=cost*frequency/entry;
+        const Cost weighted=scale(cost,visits(frequency,entry));
+        // Rounding down twice loses less than one tick here.
+        check(weighted<=exact && exact-weighted<=1U,"weighted cost");
+        // The same ratio at the top of the range gives nearly the same visits.
+        const Cost scaled=visits(frequency<<40U,entry<<40U).parts;
+        const Cost plain=visits(frequency,entry).parts;
+        check(plain>=scaled?plain-scaled<=1U:scaled-plain<=1U,"wide frequencies");
+    }
+}
+
 void dictionary() {
     const std::string name="symbol";
     Header h{protocol,2U,sizeof(Header)+2U*sizeof(Slot)+name.size()};
@@ -95,6 +118,7 @@ int main() {
         depths();
         recursive_group();
         density();
+        weights();
         dictionary();
         std::puts("chain, SCC, repeated calls, saturation and exact names checked");
         return 0;
