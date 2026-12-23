@@ -141,8 +141,8 @@ public:
 
     void walk(const std::span<const Count> sequence,Trace& trace) {
         Cursor cursor(window_,storage_,rows_,dates_,trace,sequence);
-        floor_=cursor.clock().floor();
         rank(sequence);
+        bound(sequence,cursor.clock().floor());
         for (const Count site : sequence) cursor.issue(site);
         cursor.close();
     }
@@ -199,7 +199,8 @@ public:
         cursor.close();
         return true;
     }
-    [[nodiscard]] Tick floor() const noexcept { return floor_; }
+    // No order of this window can finish earlier, on either clock.
+    [[nodiscard]] Dates floor() const noexcept { return floor_; }
 
 private:
     void describe() {
@@ -239,6 +240,42 @@ private:
         }
         std::sort(keys_.begin(),keys_.end(),Sooner{});
         for (Count r=0U;r<n;++r) ranks_[keys_[r].site]=r;
+    }
+
+    // The clock's own bound covers slots and dependent paths. Add when the
+    // values from outside arrive, and the paths on the long clock.
+    void bound(const std::span<const Count> sequence,const Tick slots) {
+        const Count n=window_.size();
+        path_.assign(n,Dates{});
+        early_.assign(n,Dates{});
+        for (Count k=n;k>0U;--k) {
+            const Count site=sequence[k-1U];
+            const dispatch::Service& service=window_.service(site);
+            Dates after{};
+            for (const Reader& reader : window_.readers(site)) {
+                after.minimum=std::max(after.minimum,path_[reader.site].minimum);
+                after.padded=std::max(after.padded,path_[reader.site].padded);
+            }
+            path_[site]=Dates{after.minimum+service.minimum,after.padded+service.minimum+service.padding};
+        }
+        floor_=Dates{slots,slots};
+        for (const Count site : sequence) {
+            Dates start{};
+            for (const Read& read : window_.reads(site)) {
+                Dates when{};
+                if (read.value<n) {
+                    const dispatch::Service& service=window_.service(read.value);
+                    when=early_[read.value];
+                    when.minimum+=service.minimum;
+                    when.padded+=Tick{service.minimum}+service.padding;
+                } else when=window_.arrival(read.value);
+                start.minimum=std::max(start.minimum,when.minimum);
+                start.padded=std::max(start.padded,when.padded);
+            }
+            early_[site]=start;
+            floor_.minimum=std::max(floor_.minimum,start.minimum+path_[site].minimum);
+            floor_.padded=std::max(floor_.padded,start.padded+path_[site].padded);
+        }
     }
 
     // Everything the block reads has been issued. Its summary gives the
@@ -402,7 +439,9 @@ private:
 
     const Window& window_;
     Tick lead_{unlimited};
-    Tick floor_{};
+    Dates floor_{};
+    std::vector<Dates> path_{};
+    std::vector<Dates> early_{};
     Residency storage_{};
     Reserve reserve_{};
     std::vector<ReadyRow> rows_{};
@@ -706,9 +745,12 @@ private:
         return result;
     }
 
-    // No order can finish before the clock's own lower bound.
+    // At the bound on both clocks and within the budget. Stop at once, even
+    // if fewer registers or an earlier exit might still be found.
     [[nodiscard]] bool settled() const noexcept {
-        const bool result=window_.certain() && best_.trace.finish.minimum==solver_.floor() &&
+        const Dates floor=solver_.floor();
+        const Dates finish=best_.trace.finish;
+        const bool result=finish.minimum==floor.minimum && finish.padded==floor.padded &&
                           fits(best_.trace.peak,limits_);
         return result;
     }
