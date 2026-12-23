@@ -1,0 +1,68 @@
+{
+  "diag-stock": {
+    "wait": 4791624964,
+    "elapsed": 4824388481,
+    "blocks": 582636662,
+    "conditional": 20917165,
+    "ir_visits": 2932500377,
+    "load": 428672586,
+    "store": 22598249,
+    "br": 544236477,
+    "call": 32793205
+  },
+  "diag-caller": {
+    "wait": 1675051569,
+    "elapsed": 1709002412,
+    "blocks": 192072168,
+    "conditional": 22104443,
+    "ir_visits": 1017518683,
+    "load": 161294852,
+    "store": 23192219,
+    "br": 161497811,
+    "call": 24967377
+  },
+  "diag-indexed": {
+    "wait": 1675051569,
+    "elapsed": 1709002412,
+    "blocks": 192072168,
+    "conditional": 22104443,
+    "ir_visits": 1017518683,
+    "load": 161294852,
+    "store": 23192219,
+    "br": 161497811,
+    "call": 24967377
+  },
+  "order-stock": {
+    "wait": 10734197626,
+    "elapsed": 10808630227,
+    "blocks": 898366105,
+    "conditional": 60833120,
+    "ir_visits": 6764296705,
+    "load": 833497570,
+    "store": 86654950,
+    "br": 861688205,
+    "call": 76179733
+  },
+  "order-caller": {
+    "wait": 10384150372,
+    "elapsed": 10433504424,
+    "blocks": 848280618,
+    "conditional": 35754571,
+    "ir_visits": 6555147398,
+    "load": 808450381,
+    "store": 74114894,
+    "br": 811588379,
+    "call": 51101184
+  },
+  "order-indexed": {
+    "wait": 2795673829,
+    "elapsed": 2845026728,
+    "blocks": 265116768,
+    "conditional": 35753418,
+    "ir_visits": 1872137447,
+    "load": 225615715,
+    "store": 74114979,
+    "br": 228436502,
+    "call": 51100031
+  }
+}

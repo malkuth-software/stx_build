@@ -13,6 +13,7 @@ TOOLS={
     'context':('context','export macro evidence needed by a local machine region'),
     'dna':('dna','encode LLVM observations, quote anchor changes and inspect the ticker'),
     'explore':('explore','build a linked instruction ticker, branch graph and data flow view'),
+    'recursive':('recursive','price all levels and join block profiles without duplicating child costs'),
     'phases':('phases','account for nested Clang time traces'),
     'retired':('retired','read compiler instruction counters from Darwin time reports'),
     'headers':('headers','find repeated source costs within matching compile contexts'),

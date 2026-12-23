@@ -1,0 +1,20 @@
+{
+  "same_input": [
+    "10-arm64.bc",
+    "10-x86_64.bc",
+    "12-arm64.bc",
+    "12-x86_64.bc"
+  ],
+  "tests": {
+    "untouched": {
+      "appends": 24576,
+      "from_element": 4966,
+      "from_element_at_growth": 66
+    },
+    "carry_size": {
+      "appends": 24576,
+      "from_element": 4966,
+      "from_element_at_growth": 66
+    }
+  }
+}

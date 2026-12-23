@@ -1,0 +1,70 @@
+{
+  "arm64": {
+    "cost_graph": {
+      "keys": 3653,
+      "different_orders_same_key": 61,
+      "gain_and_risk_same_key": 0,
+      "seen": 52102,
+      "gain": 2384,
+      "repeated_elsewhere": 42416,
+      "repeated_gains": 1108,
+      "nominated": 1096,
+      "nominated_gain": 1089,
+      "nominated_risk": 0,
+      "nominated_neutral": 6,
+      "nominated_no_change": 1,
+      "nominated_different": 0,
+      "nominated_unknown": 0
+    },
+    "with_opcodes": {
+      "keys": 9135,
+      "different_orders_same_key": 0,
+      "gain_and_risk_same_key": 0,
+      "seen": 52102,
+      "gain": 2384,
+      "repeated_elsewhere": 30114,
+      "repeated_gains": 727,
+      "nominated": 727,
+      "nominated_gain": 727,
+      "nominated_risk": 0,
+      "nominated_neutral": 0,
+      "nominated_no_change": 0,
+      "nominated_different": 0,
+      "nominated_unknown": 0
+    }
+  },
+  "x86_64": {
+    "cost_graph": {
+      "keys": 4036,
+      "different_orders_same_key": 33,
+      "gain_and_risk_same_key": 0,
+      "seen": 50735,
+      "gain": 3153,
+      "repeated_elsewhere": 43206,
+      "repeated_gains": 1848,
+      "nominated": 1923,
+      "nominated_gain": 1840,
+      "nominated_risk": 0,
+      "nominated_neutral": 83,
+      "nominated_no_change": 0,
+      "nominated_different": 0,
+      "nominated_unknown": 0
+    },
+    "with_opcodes": {
+      "keys": 9116,
+      "different_orders_same_key": 4,
+      "gain_and_risk_same_key": 0,
+      "seen": 50735,
+      "gain": 3153,
+      "repeated_elsewhere": 29462,
+      "repeated_gains": 1021,
+      "nominated": 1019,
+      "nominated_gain": 1019,
+      "nominated_risk": 0,
+      "nominated_neutral": 0,
+      "nominated_no_change": 0,
+      "nominated_different": 0,
+      "nominated_unknown": 0
+    }
+  }
+}

@@ -1,0 +1,1567 @@
+{
+  "arm64": {
+    "status": {
+      "priced": 52102,
+      "edge_shape": 1871,
+      "unresolved_predicate": 311,
+      "outside_window": 118,
+      "barrier": 398,
+      "ordered_memory": 260
+    },
+    "screen": {
+      "neutral": 45549,
+      "loses": 3552,
+      "accepted": 2792,
+      "limit": 209
+    },
+    "totals": {
+      "regions": 55060,
+      "instructions": 219004,
+      "pick_calls": 219004,
+      "order_checked": 53071,
+      "instructions_checked": 194999,
+      "regions_with_pressure": 374,
+      "possible_alias_regions": 7283,
+      "unknown_width_regions": 0,
+      "branch_producers_recognized": 18729,
+      "target_line_differs": 53071,
+      "unsupported_memory": 505,
+      "priced_predicates": 18304,
+      "priced_instructions": 191078,
+      "priced_memory": 30016,
+      "priced_with_ties": 2792,
+      "priced_with_conflict": 2702,
+      "eligible_ties": 19720,
+      "baseline_conflicts": 7242,
+      "spread_changes_fixed": 2107,
+      "predicate_changes_spread": 1569,
+      "trial_order_checked": 53071,
+      "matched_priced": 52102,
+      "changed": 2608,
+      "whole_suggestion_realized": 1786,
+      "changed_predicate_regions": 1408,
+      "independent_rechecks": 7795,
+      "promotion_comparable": 1563,
+      "promotion_earlier": 1310,
+      "promotion_later_finish": 238,
+      "may_alias_sole": 17182,
+      "may_alias_screened": 17142,
+      "may_alias_wait": 6406,
+      "may_alias_located": 6265
+    },
+    "inventory": {
+      "anti": 2850,
+      "artificial": 5623,
+      "asm_exits": 0,
+      "atomic": 92,
+      "atomic_exits": 0,
+      "barriers": 421,
+      "bounded": 73973,
+      "branch": 19040,
+      "branch_inputs": 19040,
+      "classes": 301915,
+      "data": 90231,
+      "early_clobber": 1028,
+      "fence_exits": 0,
+      "fixed_exits": 45153,
+      "flag_defs": 16617,
+      "flag_reads": 3398,
+      "implicit_defs": 22234,
+      "implicit_reads": 3406,
+      "live_in": 1624,
+      "live_out": 1455,
+      "may": 33331,
+      "missing_inputs": 311,
+      "must": 0,
+      "ordered": 505,
+      "other": 0,
+      "output": 2576,
+      "overlap": 0,
+      "physical": 103402,
+      "positive_lag": 97893,
+      "pressure_sets": 71060,
+      "reads": 50650,
+      "regmasks": 0,
+      "scalable": 0,
+      "spans": 7949,
+      "subregs": 21113,
+      "tied": 2340,
+      "unknown": 0,
+      "unsafe": 285,
+      "virtual": 301915,
+      "volatile_exits": 0,
+      "weak": 5750,
+      "writes": 23412
+    },
+    "alias_queries": {
+      "may_alias": 23391,
+      "same_origin": 7191,
+      "displaced": 2601,
+      "no_ir_origin": 31,
+      "partial_alias": 82,
+      "must_alias": 35
+    },
+    "comparisons": {
+      "fixed_vs_llvm": {
+        "considered": 52102,
+        "compared": 51891,
+        "finish_ticks_before": 434888,
+        "finish_ticks_after": 417478,
+        "finish_earlier": 5390,
+        "finish_later": 111,
+        "finish_can_lose": 3551,
+        "finish_always_earlier": 1790,
+        "finish_earlier_robust": 2790,
+        "predicate_ticks_before": 192170,
+        "predicate_ticks_after": 180399,
+        "predicate_earlier": 3341,
+        "predicate_later": 77,
+        "predicate_can_lose": 570,
+        "predicate_always_earlier": 2746,
+        "predicate_earlier_robust": 1534,
+        "nominal_pareto": 5508,
+        "nominal_win_but_exposed": 2634,
+        "robust_pareto": 2874,
+        "some_regression": 3577,
+        "unscored_limit": 211
+      },
+      "spread_vs_llvm": {
+        "considered": 52102,
+        "compared": 51894,
+        "finish_ticks_before": 434983,
+        "finish_ticks_after": 419283,
+        "finish_earlier": 4464,
+        "finish_later": 113,
+        "finish_can_lose": 2843,
+        "finish_always_earlier": 1783,
+        "finish_earlier_robust": 2679,
+        "predicate_ticks_before": 192293,
+        "predicate_ticks_after": 181894,
+        "predicate_earlier": 2531,
+        "predicate_later": 94,
+        "predicate_can_lose": 408,
+        "predicate_always_earlier": 2133,
+        "predicate_earlier_robust": 1475,
+        "nominal_pareto": 4577,
+        "nominal_win_but_exposed": 1814,
+        "robust_pareto": 2763,
+        "some_regression": 2870,
+        "unscored_limit": 208
+      },
+      "vs_llvm": {
+        "considered": 52102,
+        "compared": 51893,
+        "finish_ticks_before": 434943,
+        "finish_ticks_after": 418732,
+        "finish_earlier": 5009,
+        "finish_later": 120,
+        "finish_can_lose": 3591,
+        "finish_always_earlier": 1774,
+        "finish_earlier_robust": 2693,
+        "predicate_ticks_before": 192253,
+        "predicate_ticks_after": 179799,
+        "predicate_earlier": 3335,
+        "predicate_later": 24,
+        "predicate_can_lose": 335,
+        "predicate_always_earlier": 2940,
+        "predicate_earlier_robust": 1499,
+        "nominal_pareto": 5394,
+        "nominal_win_but_exposed": 2598,
+        "robust_pareto": 2796,
+        "some_regression": 3592,
+        "unscored_limit": 209
+      },
+      "admitted_vs_llvm": {
+        "considered": 2792,
+        "compared": 2792,
+        "finish_ticks_before": 42646,
+        "finish_ticks_after": 32854,
+        "finish_earlier": 2665,
+        "finish_later": 0,
+        "finish_can_lose": 4,
+        "finish_always_earlier": 1753,
+        "finish_earlier_robust": 2661,
+        "predicate_ticks_before": 25474,
+        "predicate_ticks_after": 18244,
+        "predicate_earlier": 1497,
+        "predicate_later": 0,
+        "predicate_can_lose": 0,
+        "predicate_always_earlier": 1390,
+        "predicate_earlier_robust": 1494,
+        "nominal_pareto": 2768,
+        "nominal_win_but_exposed": 4,
+        "robust_pareto": 2764,
+        "some_regression": 4
+      },
+      "changed_vs_llvm": {
+        "considered": 2608,
+        "compared": 2608,
+        "finish_ticks_before": 40445,
+        "finish_ticks_after": 31382,
+        "finish_earlier": 2341,
+        "finish_later": 7,
+        "finish_can_lose": 120,
+        "finish_always_earlier": 1546,
+        "finish_earlier_robust": 2264,
+        "predicate_ticks_before": 23822,
+        "predicate_ticks_after": 16989,
+        "predicate_earlier": 1313,
+        "predicate_later": 3,
+        "predicate_can_lose": 17,
+        "predicate_always_earlier": 1238,
+        "predicate_earlier_robust": 1240,
+        "nominal_pareto": 2466,
+        "nominal_win_but_exposed": 82,
+        "robust_pareto": 2384,
+        "some_regression": 121,
+        "requires_mixed_test": 80
+      }
+    },
+    "alias_review": [
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "SmallVector.h:582",
+        "receiver": "SmallVector.h:83",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 4129
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "swap.h:44",
+        "receiver": "swap.h:45",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 209
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "swap.h:44",
+        "receiver": "swap.h:45",
+        "finish_saved": 1,
+        "predicate_saved": 1,
+        "occurrences": 108
+      },
+      {
+        "unit": "Sema/SemaLookup.cpp",
+        "sender": "SmallVector.h:582",
+        "receiver": "SmallVector.h:83",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 82
+      },
+      {
+        "unit": "Basic/IdentifierTable.cpp",
+        "sender": "IdentifierTable.h:225",
+        "receiver": "IdentifierTable.h:742",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 62
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "SmallVector.h:524",
+        "receiver": "SmallVector.h:83",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 56
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "raw_ostream.h:207",
+        "receiver": "raw_ostream.h:207",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 54
+      },
+      {
+        "unit": "Sema/SemaLookup.cpp",
+        "sender": "Diagnostic.h:1173",
+        "receiver": "Diagnostic.h:1174",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 48
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "swap.h:45",
+        "receiver": "swap.h:43",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 45
+      },
+      {
+        "unit": "Sema/SemaLookup.cpp",
+        "sender": "Diagnostic.h:210",
+        "receiver": "Diagnostic.h:210",
+        "finish_saved": 1,
+        "predicate_saved": 1,
+        "occurrences": 43
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "DenseMap.h:75",
+        "receiver": "DenseMap.h:899",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 41
+      },
+      {
+        "unit": "Basic/IdentifierTable.cpp",
+        "sender": "IdentifierTable.h:742",
+        "receiver": "IdentifierTable.h:746",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 39
+      },
+      {
+        "unit": "Parse/ParseStmt.cpp",
+        "sender": "Diagnostic.h:1173",
+        "receiver": "Diagnostic.h:1174",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 39
+      },
+      {
+        "unit": "Basic/Diagnostic.cpp",
+        "sender": "raw_ostream.h:234",
+        "receiver": "raw_ostream.h:235",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 38
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "SmallVector.h:574",
+        "receiver": "SmallVector.h:83",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 34
+      }
+    ],
+    "predicate_examples": [
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "producer": "SmallVector.h:580",
+        "predicate_before": 17,
+        "predicate_after": 10,
+        "finish_before": 17,
+        "finish_after": 10,
+        "occurrences": 49
+      },
+      {
+        "unit": "Sema/SemaLookup.cpp",
+        "producer": "SmallVector.h:622",
+        "predicate_before": 11,
+        "predicate_after": 9,
+        "finish_before": 11,
+        "finish_after": 9,
+        "occurrences": 41
+      },
+      {
+        "unit": "Basic/SourceManager.cpp",
+        "producer": "SourceManager.h:1785",
+        "predicate_before": 19,
+        "predicate_after": 17,
+        "finish_before": 19,
+        "finish_after": 17,
+        "occurrences": 32
+      },
+      {
+        "unit": "Sema/SemaLookup.cpp",
+        "producer": "Allocator.h:178",
+        "predicate_before": 17,
+        "predicate_after": 10,
+        "finish_before": 17,
+        "finish_after": 10,
+        "occurrences": 31
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "producer": "SmallVector.h:580",
+        "predicate_before": 34,
+        "predicate_after": 26,
+        "finish_before": 34,
+        "finish_after": 26,
+        "occurrences": 31
+      },
+      {
+        "unit": "AST/Decl.cpp",
+        "producer": "Allocator.h:178",
+        "predicate_before": 17,
+        "predicate_after": 10,
+        "finish_before": 17,
+        "finish_after": 10,
+        "occurrences": 28
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "producer": "DenseMap.h:905",
+        "predicate_before": 10,
+        "predicate_after": 9,
+        "finish_before": 10,
+        "finish_after": 9,
+        "occurrences": 26
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "producer": "SmallVector.h:978",
+        "predicate_before": 19,
+        "predicate_after": 11,
+        "finish_before": 19,
+        "finish_after": 11,
+        "occurrences": 25
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "producer": "shared_ptr.h:560",
+        "predicate_before": 18,
+        "predicate_after": 8,
+        "finish_before": 18,
+        "finish_after": 12,
+        "occurrences": 24
+      },
+      {
+        "unit": "Lex/Lexer.cpp",
+        "producer": "SourceManager.h:1785",
+        "predicate_before": 19,
+        "predicate_after": 17,
+        "finish_before": 19,
+        "finish_after": 17,
+        "occurrences": 20
+      }
+    ],
+    "timing": {
+      "all": {
+        "ns": {
+          "clock": {
+            "sum": 4029023,
+            "median": 42.0,
+            "p95": 168
+          },
+          "dag": {
+            "sum": 284356530,
+            "median": 1333.0,
+            "p95": 8958
+          },
+          "mask": {
+            "sum": 2861742,
+            "median": 42.0,
+            "p95": 166
+          },
+          "picks": {
+            "sum": 58925941,
+            "median": 291.0,
+            "p95": 1751
+          },
+          "properties": {
+            "sum": 12007591,
+            "median": 125.0,
+            "p95": 666
+          },
+          "rank": {
+            "sum": 9922779,
+            "median": 125.0,
+            "p95": 459
+          },
+          "scheduler": {
+            "sum": 107399465,
+            "median": 750.0,
+            "p95": 3792
+          },
+          "screen": {
+            "sum": 16616349,
+            "median": 166.0,
+            "p95": 959
+          }
+        },
+        "regions": 55060,
+        "adjusted_pick_ns": 54896918,
+        "mask_pct_of_pick": 5.21,
+        "handoff_pct_of_pick": 27.09,
+        "full_pct_of_pick": 75.43
+      },
+      "priced": {
+        "ns": {
+          "clock": {
+            "sum": 3570293,
+            "median": 42.0,
+            "p95": 167
+          },
+          "dag": {
+            "sum": 125413310,
+            "median": 1291.0,
+            "p95": 7833
+          },
+          "mask": {
+            "sum": 2637413,
+            "median": 42.0,
+            "p95": 166
+          },
+          "picks": {
+            "sum": 28234436,
+            "median": 251.0,
+            "p95": 1584
+          },
+          "properties": {
+            "sum": 11626592,
+            "median": 125.0,
+            "p95": 666
+          },
+          "rank": {
+            "sum": 9922779,
+            "median": 125.0,
+            "p95": 500
+          },
+          "scheduler": {
+            "sum": 65018398,
+            "median": 750.0,
+            "p95": 3208
+          },
+          "screen": {
+            "sum": 16616349,
+            "median": 167.0,
+            "p95": 1000
+          }
+        },
+        "regions": 52102,
+        "adjusted_pick_ns": 24664143,
+        "mask_pct_of_pick": 10.69,
+        "handoff_pct_of_pick": 57.83,
+        "full_pct_of_pick": 165.44
+      },
+      "accepted": {
+        "ns": {
+          "clock": {
+            "sum": 321848,
+            "median": 124.0,
+            "p95": 250
+          },
+          "dag": {
+            "sum": 14909217,
+            "median": 2875.0,
+            "p95": 12916
+          },
+          "mask": {
+            "sum": 282439,
+            "median": 83.0,
+            "p95": 250
+          },
+          "picks": {
+            "sum": 3933477,
+            "median": 833.0,
+            "p95": 4125
+          },
+          "properties": {
+            "sum": 1184946,
+            "median": 291.0,
+            "p95": 1208
+          },
+          "rank": {
+            "sum": 1036914,
+            "median": 292.0,
+            "p95": 875
+          },
+          "scheduler": {
+            "sum": 7376589,
+            "median": 1750.0,
+            "p95": 7625
+          },
+          "screen": {
+            "sum": 1984789,
+            "median": 500.0,
+            "p95": 2000
+          }
+        },
+        "regions": 2792,
+        "adjusted_pick_ns": 3611629,
+        "mask_pct_of_pick": 7.82,
+        "handoff_pct_of_pick": 40.63,
+        "full_pct_of_pick": 124.3
+      }
+    },
+    "units": [
+      {
+        "unit": "Basic/Diagnostic.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 9455,
+        "trial_disassembly_lines": 9459,
+        "regions": 1494,
+        "changed": 95,
+        "different_input": 0
+      },
+      {
+        "unit": "Basic/SourceManager.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 15316,
+        "trial_disassembly_lines": 15316,
+        "regions": 2362,
+        "changed": 201,
+        "different_input": 0
+      },
+      {
+        "unit": "Lex/TokenLexer.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 3319,
+        "trial_disassembly_lines": 3319,
+        "regions": 506,
+        "changed": 60,
+        "different_input": 0
+      },
+      {
+        "unit": "AST/ASTConsumer.cpp",
+        "object_changed": false,
+        "stock_disassembly_lines": 31,
+        "trial_disassembly_lines": 31,
+        "regions": 4,
+        "changed": 0,
+        "different_input": 0
+      },
+      {
+        "unit": "Basic/FileManager.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 5081,
+        "trial_disassembly_lines": 5074,
+        "regions": 841,
+        "changed": 50,
+        "different_input": 0
+      },
+      {
+        "unit": "Basic/IdentifierTable.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 13597,
+        "trial_disassembly_lines": 13597,
+        "regions": 2255,
+        "changed": 30,
+        "different_input": 0
+      },
+      {
+        "unit": "Lex/Lexer.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 16015,
+        "trial_disassembly_lines": 16053,
+        "regions": 2795,
+        "changed": 239,
+        "different_input": 0
+      },
+      {
+        "unit": "Parse/ParseAST.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 835,
+        "trial_disassembly_lines": 835,
+        "regions": 122,
+        "changed": 8,
+        "different_input": 0
+      },
+      {
+        "unit": "Parse/ParseStmt.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 14190,
+        "trial_disassembly_lines": 14160,
+        "regions": 2411,
+        "changed": 179,
+        "different_input": 0
+      },
+      {
+        "unit": "AST/Decl.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 24669,
+        "trial_disassembly_lines": 24653,
+        "regions": 3688,
+        "changed": 329,
+        "different_input": 0
+      },
+      {
+        "unit": "Sema/SemaLookup.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 51594,
+        "trial_disassembly_lines": 51628,
+        "regions": 9396,
+        "changed": 436,
+        "different_input": 0
+      },
+      {
+        "unit": "CodeGen/CodeGenAction.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 8495,
+        "trial_disassembly_lines": 8495,
+        "regions": 1340,
+        "changed": 80,
+        "different_input": 0
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 145398,
+        "trial_disassembly_lines": 145402,
+        "regions": 27846,
+        "changed": 901,
+        "different_input": 0
+      }
+    ],
+    "priced_by_length": {
+      "3": 8917,
+      "13": 126,
+      "2": 22728,
+      "4": 6668,
+      "7": 1746,
+      "6": 4684,
+      "5": 4760,
+      "8": 710,
+      "10": 311,
+      "9": 619,
+      "12": 161,
+      "16": 51,
+      "11": 264,
+      "24": 5,
+      "23": 20,
+      "19": 27,
+      "15": 85,
+      "28": 4,
+      "14": 56,
+      "20": 14,
+      "18": 67,
+      "29": 6,
+      "22": 13,
+      "17": 33,
+      "21": 11,
+      "27": 8,
+      "26": 4,
+      "25": 4
+    },
+    "path_supports": {
+      "1": 22086,
+      "8": 865,
+      "3": 4320,
+      "2": 12153,
+      "4": 4256,
+      "9": 347,
+      "24": 244,
+      "6": 581,
+      "56": 10,
+      "25": 9,
+      "20": 35,
+      "5": 635,
+      "16": 4400,
+      "12": 191,
+      "10": 70,
+      "40": 66,
+      "21": 48,
+      "48": 131,
+      "7": 594,
+      "11": 66,
+      "34": 2,
+      "18": 58,
+      "15": 103,
+      "32": 63,
+      "36": 84,
+      "26": 61,
+      "14": 28,
+      "13": 224,
+      "27": 10,
+      "28": 17,
+      "23": 3,
+      "37": 1,
+      "60": 4,
+      "17": 27,
+      "51": 4,
+      "50": 10,
+      "35": 6,
+      "22": 5,
+      "44": 2,
+      "30": 5,
+      "64": 39,
+      "54": 3,
+      "42": 4,
+      "33": 5,
+      "63": 1,
+      "29": 10,
+      "43": 2,
+      "55": 1,
+      "39": 1,
+      "41": 3
+    }
+  },
+  "x86_64": {
+    "status": {
+      "priced": 50735,
+      "outside_window": 50,
+      "ordered_memory": 2825,
+      "edge_shape": 1074,
+      "barrier": 326,
+      "unresolved_predicate": 1
+    },
+    "screen": {
+      "neutral": 46150,
+      "loses": 331,
+      "limit": 699,
+      "accepted": 3555
+    },
+    "totals": {
+      "regions": 55011,
+      "instructions": 219836,
+      "pick_calls": 219836,
+      "order_checked": 53887,
+      "instructions_checked": 210163,
+      "regions_with_pressure": 3597,
+      "possible_alias_regions": 10158,
+      "unknown_width_regions": 2556,
+      "branch_producers_recognized": 19187,
+      "target_line_differs": 53887,
+      "unsupported_memory": 3012,
+      "priced_predicates": 18665,
+      "priced_instructions": 196245,
+      "priced_memory": 27082,
+      "priced_with_ties": 3534,
+      "priced_with_conflict": 3350,
+      "eligible_ties": 24359,
+      "baseline_conflicts": 8540,
+      "spread_changes_fixed": 622,
+      "predicate_changes_spread": 85,
+      "trial_order_checked": 53887,
+      "matched_priced": 50735,
+      "may_alias_sole": 12692,
+      "may_alias_screened": 11841,
+      "may_alias_wait": 3653,
+      "may_alias_located": 3519,
+      "changed": 3350,
+      "whole_suggestion_realized": 2781,
+      "changed_predicate_regions": 1908,
+      "independent_rechecks": 10036,
+      "promotion_comparable": 85,
+      "promotion_earlier": 13,
+      "promotion_later_finish": 1
+    },
+    "inventory": {
+      "anti": 7626,
+      "artificial": 6189,
+      "asm_exits": 0,
+      "atomic": 15,
+      "atomic_exits": 0,
+      "barriers": 585,
+      "bounded": 72554,
+      "branch": 19188,
+      "branch_inputs": 19188,
+      "classes": 330581,
+      "data": 102488,
+      "early_clobber": 0,
+      "fence_exits": 0,
+      "fixed_exits": 40004,
+      "flag_defs": 57943,
+      "flag_reads": 2957,
+      "implicit_defs": 58642,
+      "implicit_reads": 3378,
+      "live_in": 14908,
+      "live_out": 14472,
+      "may": 73760,
+      "missing_inputs": 1,
+      "must": 0,
+      "ordered": 3126,
+      "other": 0,
+      "output": 44045,
+      "overlap": 0,
+      "physical": 119003,
+      "positive_lag": 112634,
+      "pressure_sets": 129492,
+      "reads": 50181,
+      "regmasks": 0,
+      "scalable": 0,
+      "spans": 10013,
+      "subregs": 39692,
+      "tied": 66554,
+      "unknown": 2666,
+      "unsafe": 145,
+      "virtual": 330581,
+      "volatile_exits": 0,
+      "weak": 0,
+      "writes": 27718
+    },
+    "alias_queries": {
+      "no_alias": 29150,
+      "displaced": 14494,
+      "may_alias": 19212,
+      "same_origin": 4119,
+      "no_location": 6325,
+      "partial_alias": 45,
+      "no_ir_origin": 383,
+      "must_alias": 32
+    },
+    "comparisons": {
+      "fixed_vs_llvm": {
+        "considered": 50735,
+        "compared": 50037,
+        "finish_ticks_before": 385199,
+        "finish_ticks_after": 374644,
+        "finish_earlier": 3669,
+        "finish_later": 1,
+        "finish_can_lose": 285,
+        "finish_always_earlier": 2264,
+        "finish_earlier_robust": 3403,
+        "predicate_ticks_before": 200870,
+        "predicate_ticks_after": 192988,
+        "predicate_earlier": 2225,
+        "predicate_later": 1,
+        "predicate_can_lose": 74,
+        "predicate_always_earlier": 1592,
+        "predicate_earlier_robust": 2085,
+        "nominal_pareto": 3767,
+        "nominal_win_but_exposed": 274,
+        "robust_pareto": 3493,
+        "some_regression": 286,
+        "unscored_limit": 698
+      },
+      "spread_vs_llvm": {
+        "considered": 50735,
+        "compared": 50036,
+        "finish_ticks_before": 385180,
+        "finish_ticks_after": 374687,
+        "finish_earlier": 3658,
+        "finish_later": 13,
+        "finish_can_lose": 328,
+        "finish_always_earlier": 2256,
+        "finish_earlier_robust": 3390,
+        "predicate_ticks_before": 200870,
+        "predicate_ticks_after": 193007,
+        "predicate_earlier": 2217,
+        "predicate_later": 3,
+        "predicate_can_lose": 93,
+        "predicate_always_earlier": 1581,
+        "predicate_earlier_robust": 2075,
+        "nominal_pareto": 3755,
+        "nominal_win_but_exposed": 276,
+        "robust_pareto": 3479,
+        "some_regression": 329,
+        "unscored_limit": 699
+      },
+      "vs_llvm": {
+        "considered": 50735,
+        "compared": 50036,
+        "finish_ticks_before": 385180,
+        "finish_ticks_after": 374684,
+        "finish_earlier": 3660,
+        "finish_later": 13,
+        "finish_can_lose": 334,
+        "finish_always_earlier": 2256,
+        "finish_earlier_robust": 3392,
+        "predicate_ticks_before": 200870,
+        "predicate_ticks_after": 192993,
+        "predicate_earlier": 2227,
+        "predicate_later": 2,
+        "predicate_can_lose": 90,
+        "predicate_always_earlier": 1589,
+        "predicate_earlier_robust": 2076,
+        "nominal_pareto": 3762,
+        "nominal_win_but_exposed": 282,
+        "robust_pareto": 3480,
+        "some_regression": 334,
+        "unscored_limit": 699
+      },
+      "admitted_vs_llvm": {
+        "considered": 3555,
+        "compared": 3555,
+        "finish_ticks_before": 47660,
+        "finish_ticks_after": 38027,
+        "finish_earlier": 3377,
+        "finish_later": 0,
+        "finish_can_lose": 2,
+        "finish_always_earlier": 2251,
+        "finish_earlier_robust": 3375,
+        "predicate_ticks_before": 34895,
+        "predicate_ticks_after": 27614,
+        "predicate_earlier": 2072,
+        "predicate_later": 0,
+        "predicate_can_lose": 0,
+        "predicate_always_earlier": 1527,
+        "predicate_earlier_robust": 2072,
+        "nominal_pareto": 3465,
+        "nominal_win_but_exposed": 2,
+        "robust_pareto": 3463,
+        "some_regression": 2
+      },
+      "changed_vs_llvm": {
+        "considered": 3350,
+        "compared": 3350,
+        "finish_ticks_before": 45308,
+        "finish_ticks_after": 36762,
+        "finish_earlier": 3074,
+        "finish_later": 1,
+        "finish_can_lose": 18,
+        "finish_always_earlier": 2130,
+        "finish_earlier_robust": 3065,
+        "predicate_ticks_before": 32989,
+        "predicate_ticks_after": 26534,
+        "predicate_earlier": 1832,
+        "predicate_later": 0,
+        "predicate_can_lose": 1,
+        "predicate_always_earlier": 1434,
+        "predicate_earlier_robust": 1827,
+        "nominal_pareto": 3162,
+        "nominal_win_but_exposed": 9,
+        "robust_pareto": 3153,
+        "some_regression": 18,
+        "requires_mixed_test": 9
+      }
+    },
+    "alias_review": [
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "SmallVector.h:582",
+        "receiver": "SmallVector.h:83",
+        "finish_saved": 2,
+        "predicate_saved": 0,
+        "occurrences": 2058
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "swap.h:44",
+        "receiver": "swap.h:45",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 188
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "swap.h:44",
+        "receiver": "swap.h:45",
+        "finish_saved": 1,
+        "predicate_saved": 1,
+        "occurrences": 90
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "uninitialized_algorithms.h:68",
+        "receiver": "uninitialized_algorithms.h:68",
+        "finish_saved": 2,
+        "predicate_saved": 2,
+        "occurrences": 63
+      },
+      {
+        "unit": "Basic/IdentifierTable.cpp",
+        "sender": "IdentifierTable.h:225",
+        "receiver": "IdentifierTable.h:742",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 62
+      },
+      {
+        "unit": "Parse/ParseStmt.cpp",
+        "sender": "Diagnostic.h:1173",
+        "receiver": "Diagnostic.h:1174",
+        "finish_saved": 2,
+        "predicate_saved": 0,
+        "occurrences": 41
+      },
+      {
+        "unit": "Basic/IdentifierTable.cpp",
+        "sender": "IdentifierTable.h:742",
+        "receiver": "IdentifierTable.h:746",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 39
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "SmallVector.h:60",
+        "receiver": "SmallVector.h:83",
+        "finish_saved": 2,
+        "predicate_saved": 0,
+        "occurrences": 32
+      },
+      {
+        "unit": "Parse/ParseStmt.cpp",
+        "sender": "Diagnostic.h:210",
+        "receiver": "Diagnostic.h:210",
+        "finish_saved": 2,
+        "predicate_saved": 2,
+        "occurrences": 31
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "SmallVector.h:964",
+        "receiver": "SmallVector.h:964",
+        "finish_saved": 2,
+        "predicate_saved": 2,
+        "occurrences": 28
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "SmallPtrSet.h:177",
+        "receiver": "SmallPtrSet.h:177",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 23
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "swap.h:43",
+        "receiver": "swap.h:44",
+        "finish_saved": 2,
+        "predicate_saved": 0,
+        "occurrences": 21
+      },
+      {
+        "unit": "Sema/SemaLookup.cpp",
+        "sender": "Diagnostic.h:1173",
+        "receiver": "Diagnostic.h:1174",
+        "finish_saved": 2,
+        "predicate_saved": 0,
+        "occurrences": 20
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "sender": "swap.h:44",
+        "receiver": "swap.h:45",
+        "finish_saved": 2,
+        "predicate_saved": 0,
+        "occurrences": 20
+      },
+      {
+        "unit": "Basic/SourceManager.cpp",
+        "sender": "swap.h:44",
+        "receiver": "swap.h:45",
+        "finish_saved": 1,
+        "predicate_saved": 0,
+        "occurrences": 17
+      }
+    ],
+    "predicate_examples": [
+      {
+        "unit": "Sema/SemaLookup.cpp",
+        "producer": "SmallVector.h:683",
+        "predicate_before": 20,
+        "predicate_after": 13,
+        "finish_before": 20,
+        "finish_after": 13,
+        "occurrences": 162
+      },
+      {
+        "unit": "Basic/IdentifierTable.cpp",
+        "producer": "StringRef.h:920",
+        "predicate_before": 11,
+        "predicate_after": 10,
+        "finish_before": 11,
+        "finish_after": 10,
+        "occurrences": 106
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "producer": "DenseMap.h:768",
+        "predicate_before": 15,
+        "predicate_after": 13,
+        "finish_before": 15,
+        "finish_after": 13,
+        "occurrences": 73
+      },
+      {
+        "unit": "Basic/SourceManager.cpp",
+        "producer": "BitVector.h:146",
+        "predicate_before": 18,
+        "predicate_after": 17,
+        "finish_before": 18,
+        "finish_after": 17,
+        "occurrences": 39
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "producer": "SmallVector.h:580",
+        "predicate_before": 41,
+        "predicate_after": 32,
+        "finish_before": 41,
+        "finish_after": 32,
+        "occurrences": 28
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "producer": "SmallVector.h:580",
+        "predicate_before": 17,
+        "predicate_after": 16,
+        "finish_before": 17,
+        "finish_after": 16,
+        "occurrences": 23
+      },
+      {
+        "unit": "Lex/Lexer.cpp",
+        "producer": "BitVector.h:146",
+        "predicate_before": 18,
+        "predicate_after": 17,
+        "finish_before": 18,
+        "finish_after": 17,
+        "occurrences": 21
+      },
+      {
+        "unit": "AST/Decl.cpp",
+        "producer": "Allocator.h:178",
+        "predicate_before": 18,
+        "predicate_after": 17,
+        "finish_before": 18,
+        "finish_after": 17,
+        "occurrences": 21
+      },
+      {
+        "unit": "Sema/SemaLookup.cpp",
+        "producer": "DenseMap.h:768",
+        "predicate_before": 15,
+        "predicate_after": 13,
+        "finish_before": 15,
+        "finish_after": 13,
+        "occurrences": 20
+      },
+      {
+        "unit": "Sema/SemaLookup.cpp",
+        "producer": "Diagnostic.h:219",
+        "predicate_before": 6,
+        "predicate_after": 5,
+        "finish_before": 6,
+        "finish_after": 5,
+        "occurrences": 19
+      }
+    ],
+    "timing": {
+      "all": {
+        "ns": {
+          "clock": {
+            "sum": 4076431,
+            "median": 42,
+            "p95": 168
+          },
+          "dag": {
+            "sum": 129999006,
+            "median": 1042,
+            "p95": 7083
+          },
+          "mask": {
+            "sum": 3206795,
+            "median": 42,
+            "p95": 167
+          },
+          "picks": {
+            "sum": 15568438,
+            "median": 126,
+            "p95": 876
+          },
+          "properties": {
+            "sum": 14254826,
+            "median": 167,
+            "p95": 667
+          },
+          "rank": {
+            "sum": 10281431,
+            "median": 125,
+            "p95": 500
+          },
+          "scheduler": {
+            "sum": 86776396,
+            "median": 750,
+            "p95": 4500
+          },
+          "screen": {
+            "sum": 15883202,
+            "median": 166,
+            "p95": 875
+          }
+        },
+        "regions": 55011,
+        "adjusted_pick_ns": 11492007,
+        "mask_pct_of_pick": 27.9,
+        "handoff_pct_of_pick": 151.95,
+        "full_pct_of_pick": 379.62
+      },
+      "priced": {
+        "ns": {
+          "clock": {
+            "sum": 3658686,
+            "median": 42,
+            "p95": 167
+          },
+          "dag": {
+            "sum": 94170938,
+            "median": 1000,
+            "p95": 6416
+          },
+          "mask": {
+            "sum": 2820139,
+            "median": 42,
+            "p95": 167
+          },
+          "picks": {
+            "sum": 13590116,
+            "median": 126,
+            "p95": 834
+          },
+          "properties": {
+            "sum": 13261803,
+            "median": 167,
+            "p95": 667
+          },
+          "rank": {
+            "sum": 10281431,
+            "median": 125,
+            "p95": 500
+          },
+          "scheduler": {
+            "sum": 62074636,
+            "median": 750,
+            "p95": 3833
+          },
+          "screen": {
+            "sum": 15883202,
+            "median": 167,
+            "p95": 958
+          }
+        },
+        "regions": 50735,
+        "adjusted_pick_ns": 9931430,
+        "mask_pct_of_pick": 28.4,
+        "handoff_pct_of_pick": 161.93,
+        "full_pct_of_pick": 425.38
+      },
+      "accepted": {
+        "ns": {
+          "clock": {
+            "sum": 442035,
+            "median": 124,
+            "p95": 251
+          },
+          "dag": {
+            "sum": 13514637,
+            "median": 1875,
+            "p95": 12500
+          },
+          "mask": {
+            "sum": 341065,
+            "median": 83,
+            "p95": 250
+          },
+          "picks": {
+            "sum": 2376936,
+            "median": 456,
+            "p95": 2040
+          },
+          "properties": {
+            "sum": 1282471,
+            "median": 250,
+            "p95": 959
+          },
+          "rank": {
+            "sum": 1129813,
+            "median": 250,
+            "p95": 708
+          },
+          "scheduler": {
+            "sum": 9203217,
+            "median": 1541,
+            "p95": 7042
+          },
+          "screen": {
+            "sum": 2015980,
+            "median": 375,
+            "p95": 1500
+          }
+        },
+        "regions": 3555,
+        "adjusted_pick_ns": 1934901,
+        "mask_pct_of_pick": 17.63,
+        "handoff_pct_of_pick": 83.91,
+        "full_pct_of_pick": 246.49
+      }
+    },
+    "units": [
+      {
+        "unit": "Basic/Diagnostic.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 10158,
+        "trial_disassembly_lines": 10157,
+        "regions": 1592,
+        "changed": 76,
+        "different_input": 0
+      },
+      {
+        "unit": "Basic/SourceManager.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 17061,
+        "trial_disassembly_lines": 17058,
+        "regions": 2495,
+        "changed": 187,
+        "different_input": 0
+      },
+      {
+        "unit": "Lex/TokenLexer.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 3656,
+        "trial_disassembly_lines": 3651,
+        "regions": 522,
+        "changed": 42,
+        "different_input": 0
+      },
+      {
+        "unit": "AST/ASTConsumer.cpp",
+        "object_changed": false,
+        "stock_disassembly_lines": 116,
+        "trial_disassembly_lines": 116,
+        "regions": 3,
+        "changed": 0,
+        "different_input": 0
+      },
+      {
+        "unit": "Basic/FileManager.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 5389,
+        "trial_disassembly_lines": 5394,
+        "regions": 864,
+        "changed": 47,
+        "different_input": 0
+      },
+      {
+        "unit": "Basic/IdentifierTable.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 13749,
+        "trial_disassembly_lines": 13775,
+        "regions": 2313,
+        "changed": 591,
+        "different_input": 0
+      },
+      {
+        "unit": "Lex/Lexer.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 18277,
+        "trial_disassembly_lines": 18261,
+        "regions": 2903,
+        "changed": 196,
+        "different_input": 0
+      },
+      {
+        "unit": "Parse/ParseAST.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 906,
+        "trial_disassembly_lines": 906,
+        "regions": 136,
+        "changed": 5,
+        "different_input": 0
+      },
+      {
+        "unit": "Parse/ParseStmt.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 15281,
+        "trial_disassembly_lines": 15282,
+        "regions": 2437,
+        "changed": 67,
+        "different_input": 0
+      },
+      {
+        "unit": "AST/Decl.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 28665,
+        "trial_disassembly_lines": 28646,
+        "regions": 4227,
+        "changed": 169,
+        "different_input": 0
+      },
+      {
+        "unit": "Sema/SemaLookup.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 52741,
+        "trial_disassembly_lines": 52798,
+        "regions": 9379,
+        "changed": 977,
+        "different_input": 0
+      },
+      {
+        "unit": "CodeGen/CodeGenAction.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 9161,
+        "trial_disassembly_lines": 9161,
+        "regions": 1353,
+        "changed": 63,
+        "different_input": 0
+      },
+      {
+        "unit": "Serialization/ASTWriter.cpp",
+        "object_changed": true,
+        "stock_disassembly_lines": 149125,
+        "trial_disassembly_lines": 149155,
+        "regions": 26787,
+        "changed": 930,
+        "different_input": 0
+      }
+    ],
+    "priced_by_length": {
+      "3": 12855,
+      "7": 2258,
+      "4": 5932,
+      "11": 207,
+      "5": 4350,
+      "2": 18326,
+      "26": 105,
+      "6": 3826,
+      "8": 1002,
+      "9": 620,
+      "10": 328,
+      "17": 82,
+      "13": 140,
+      "14": 103,
+      "12": 229,
+      "24": 20,
+      "23": 22,
+      "25": 14,
+      "15": 99,
+      "19": 28,
+      "28": 29,
+      "29": 33,
+      "16": 56,
+      "27": 9,
+      "21": 14,
+      "18": 23,
+      "22": 16,
+      "20": 9
+    },
+    "path_supports": {
+      "1": 23653,
+      "6": 413,
+      "34": 3,
+      "3": 2661,
+      "2": 11275,
+      "4": 4985,
+      "32": 367,
+      "8": 1916,
+      "16": 2576,
+      "64": 200,
+      "24": 79,
+      "5": 343,
+      "12": 189,
+      "10": 145,
+      "7": 344,
+      "48": 124,
+      "54": 3,
+      "18": 31,
+      "11": 5,
+      "40": 7,
+      "20": 94,
+      "60": 1,
+      "21": 24,
+      "19": 10,
+      "13": 6,
+      "27": 3,
+      "14": 15,
+      "9": 334,
+      "36": 13,
+      "25": 2,
+      "30": 1,
+      "33": 2,
+      "31": 1,
+      "22": 7,
+      "17": 175,
+      "23": 3,
+      "38": 1,
+      "43": 3,
+      "52": 1,
+      "63": 1,
+      "28": 3,
+      "46": 1,
+      "26": 2,
+      "56": 2,
+      "42": 2,
+      "41": 1,
+      "15": 9
+    }
+  }
+}

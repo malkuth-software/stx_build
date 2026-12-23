@@ -1,0 +1,1158 @@
+{
+  "rounds": 10,
+  "units": [
+    "Basic/Diagnostic.cpp",
+    "Basic/SourceManager.cpp",
+    "Lex/TokenLexer.cpp",
+    "AST/ASTConsumer.cpp",
+    "Basic/FileManager.cpp",
+    "Basic/IdentifierTable.cpp",
+    "Lex/Lexer.cpp",
+    "Parse/ParseAST.cpp"
+  ],
+  "modes": [
+    "stock",
+    "off",
+    "masks",
+    "dry",
+    "apply"
+  ],
+  "warmups": 1,
+  "outputs_verified": 800,
+  "summaries": {
+    "arm64": {
+      "rounds": [
+        {
+          "stock": {
+            "retired": 11026408853,
+            "cycles": 3405024457,
+            "elapsed_ns": 1355399582
+          },
+          "off": {
+            "retired": 11042725769,
+            "cycles": 3422717664,
+            "elapsed_ns": 1187462375
+          },
+          "masks": {
+            "retired": 11057907257,
+            "cycles": 3453171972,
+            "elapsed_ns": 1177978084
+          },
+          "dry": {
+            "retired": 11121722302,
+            "cycles": 3438680638,
+            "elapsed_ns": 1054784418
+          },
+          "apply": {
+            "retired": 11136791765,
+            "cycles": 3448542732,
+            "elapsed_ns": 1086015790
+          }
+        },
+        {
+          "stock": {
+            "retired": 11037410842,
+            "cycles": 3640911080,
+            "elapsed_ns": 1767282251
+          },
+          "off": {
+            "retired": 11061679909,
+            "cycles": 3977721463,
+            "elapsed_ns": 1767249166
+          },
+          "masks": {
+            "retired": 11072981800,
+            "cycles": 3772256472,
+            "elapsed_ns": 1766377123
+          },
+          "dry": {
+            "retired": 11146864915,
+            "cycles": 3718425988,
+            "elapsed_ns": 1411960749
+          },
+          "apply": {
+            "retired": 11148603910,
+            "cycles": 3837694531,
+            "elapsed_ns": 1362855251
+          }
+        },
+        {
+          "masks": {
+            "retired": 11068986293,
+            "cycles": 3676331440,
+            "elapsed_ns": 1385905750
+          },
+          "dry": {
+            "retired": 11135361499,
+            "cycles": 3717523156,
+            "elapsed_ns": 1594250169
+          },
+          "apply": {
+            "retired": 11156085937,
+            "cycles": 3696553593,
+            "elapsed_ns": 1603021751
+          },
+          "stock": {
+            "retired": 11046411965,
+            "cycles": 3720297520,
+            "elapsed_ns": 1346506748
+          },
+          "off": {
+            "retired": 11055980699,
+            "cycles": 3569268783,
+            "elapsed_ns": 1243785835
+          }
+        },
+        {
+          "masks": {
+            "retired": 11062528962,
+            "cycles": 3556612385,
+            "elapsed_ns": 965840250
+          },
+          "dry": {
+            "retired": 11121325032,
+            "cycles": 3441994858,
+            "elapsed_ns": 903115084
+          },
+          "apply": {
+            "retired": 11139722662,
+            "cycles": 3433044114,
+            "elapsed_ns": 900145167
+          },
+          "stock": {
+            "retired": 11032440830,
+            "cycles": 3791646378,
+            "elapsed_ns": 1084018002
+          },
+          "off": {
+            "retired": 11044018240,
+            "cycles": 3677431343,
+            "elapsed_ns": 1025257000
+          }
+        },
+        {
+          "apply": {
+            "retired": 11149250247,
+            "cycles": 3489336587,
+            "elapsed_ns": 918694874
+          },
+          "stock": {
+            "retired": 11033134038,
+            "cycles": 3488059520,
+            "elapsed_ns": 928734960
+          },
+          "off": {
+            "retired": 11041834526,
+            "cycles": 3456426820,
+            "elapsed_ns": 924173625
+          },
+          "masks": {
+            "retired": 11054685581,
+            "cycles": 3401011479,
+            "elapsed_ns": 891793125
+          },
+          "dry": {
+            "retired": 11123712622,
+            "cycles": 3431429393,
+            "elapsed_ns": 900647293
+          }
+        },
+        {
+          "dry": {
+            "retired": 11125546052,
+            "cycles": 3477086488,
+            "elapsed_ns": 1004075165
+          },
+          "masks": {
+            "retired": 11061013667,
+            "cycles": 3524240069,
+            "elapsed_ns": 976742334
+          },
+          "off": {
+            "retired": 11046616325,
+            "cycles": 3417310887,
+            "elapsed_ns": 899728082
+          },
+          "stock": {
+            "retired": 11028057630,
+            "cycles": 3436817722,
+            "elapsed_ns": 904488750
+          },
+          "apply": {
+            "retired": 11141999533,
+            "cycles": 3498166982,
+            "elapsed_ns": 944469708
+          }
+        },
+        {
+          "stock": {
+            "retired": 11036586812,
+            "cycles": 3413049057,
+            "elapsed_ns": 901411124
+          },
+          "apply": {
+            "retired": 11137163554,
+            "cycles": 3430085813,
+            "elapsed_ns": 900463250
+          },
+          "dry": {
+            "retired": 11124972236,
+            "cycles": 3471888679,
+            "elapsed_ns": 1073466833
+          },
+          "masks": {
+            "retired": 11054821864,
+            "cycles": 3414396538,
+            "elapsed_ns": 900503625
+          },
+          "off": {
+            "retired": 11049035468,
+            "cycles": 3410531258,
+            "elapsed_ns": 895339250
+          }
+        },
+        {
+          "stock": {
+            "retired": 11062608762,
+            "cycles": 4679291121,
+            "elapsed_ns": 1550944625
+          },
+          "apply": {
+            "retired": 11155697272,
+            "cycles": 4500528061,
+            "elapsed_ns": 1466873708
+          },
+          "dry": {
+            "retired": 11138432830,
+            "cycles": 4137762427,
+            "elapsed_ns": 1426844999
+          },
+          "masks": {
+            "retired": 11073876090,
+            "cycles": 4242304094,
+            "elapsed_ns": 1343429084
+          },
+          "off": {
+            "retired": 11058797057,
+            "cycles": 4499833939,
+            "elapsed_ns": 1456973333
+          }
+        },
+        {
+          "masks": {
+            "retired": 11076368250,
+            "cycles": 4350854466,
+            "elapsed_ns": 1421990707
+          },
+          "off": {
+            "retired": 11062276237,
+            "cycles": 4263429604,
+            "elapsed_ns": 1449694042
+          },
+          "stock": {
+            "retired": 11050971561,
+            "cycles": 4345673525,
+            "elapsed_ns": 1440800291
+          },
+          "apply": {
+            "retired": 11162150130,
+            "cycles": 4408394310,
+            "elapsed_ns": 1430191292
+          },
+          "dry": {
+            "retired": 11146229440,
+            "cycles": 4492613954,
+            "elapsed_ns": 1465424958
+          }
+        },
+        {
+          "masks": {
+            "retired": 11075645004,
+            "cycles": 4559301393,
+            "elapsed_ns": 1506529083
+          },
+          "off": {
+            "retired": 11068126223,
+            "cycles": 4606834405,
+            "elapsed_ns": 1526281250
+          },
+          "stock": {
+            "retired": 11046199091,
+            "cycles": 4330261842,
+            "elapsed_ns": 1424445750
+          },
+          "apply": {
+            "retired": 11159480602,
+            "cycles": 4648795952,
+            "elapsed_ns": 1580748711
+          },
+          "dry": {
+            "retired": 11138751695,
+            "cycles": 4532438498,
+            "elapsed_ns": 1505423167
+          }
+        }
+      ],
+      "comparisons": {
+        "off_over_stock": {
+          "retired": {
+            "median_pct": 0.1089,
+            "min_pct": -0.0345,
+            "max_pct": 0.2199
+          },
+          "cycles": {
+            "median_pct": -0.7372,
+            "min_pct": -4.0596,
+            "max_pct": 9.2507
+          },
+          "elapsed_ns": {
+            "median_pct": -0.6,
+            "min_pct": -12.3902,
+            "max_pct": 7.1491
+          }
+        },
+        "masks_over_off": {
+          "retired": {
+            "median_pct": 0.1225,
+            "min_pct": 0.0524,
+            "max_pct": 0.1676
+          },
+          "cycles": {
+            "median_pct": -0.4592,
+            "min_pct": -5.7231,
+            "max_pct": 3.129
+          },
+          "elapsed_ns": {
+            "median_pct": -1.0464,
+            "min_pct": -7.7932,
+            "max_pct": 11.4264
+          }
+        },
+        "dry_over_off": {
+          "retired": {
+            "median_pct": 0.7167,
+            "min_pct": 0.6381,
+            "max_pct": 0.7701
+          },
+          "cycles": {
+            "median_pct": -0.1284,
+            "min_pct": -8.0463,
+            "max_pct": 5.3756
+          },
+          "elapsed_ns": {
+            "median_pct": -1.7172,
+            "min_pct": -20.104,
+            "max_pct": 28.1772
+          }
+        },
+        "apply_over_off": {
+          "retired": {
+            "median_pct": 0.865,
+            "min_pct": 0.7858,
+            "max_pct": 0.9728
+          },
+          "cycles": {
+            "median_pct": 0.8327,
+            "min_pct": -6.6456,
+            "max_pct": 3.5661
+          },
+          "elapsed_ns": {
+            "median_pct": -0.0103,
+            "min_pct": -22.8827,
+            "max_pct": 28.8825
+          }
+        },
+        "apply_over_stock": {
+          "retired": {
+            "median_pct": 1.0036,
+            "min_pct": 0.8415,
+            "max_pct": 1.0524
+          },
+          "cycles": {
+            "median_pct": 0.8886,
+            "min_pct": -9.4577,
+            "max_pct": 7.356
+          },
+          "elapsed_ns": {
+            "median_pct": -0.9087,
+            "min_pct": -22.8841,
+            "max_pct": 19.0504
+          }
+        },
+        "dry_over_masks": {
+          "retired": {
+            "median_pct": 0.5915,
+            "min_pct": 0.5315,
+            "max_pct": 0.6672
+          },
+          "cycles": {
+            "median_pct": -0.5044,
+            "min_pct": -3.2227,
+            "max_pct": 3.2582
+          },
+          "elapsed_ns": {
+            "median_pct": 1.8956,
+            "min_pct": -20.0646,
+            "max_pct": 19.2074
+          }
+        }
+      }
+    },
+    "x86_64": {
+      "rounds": [
+        {
+          "off": {
+            "retired": 10815172555,
+            "cycles": 3447904636,
+            "elapsed_ns": 1169556916
+          },
+          "masks": {
+            "retired": 10815921859,
+            "cycles": 3414619037,
+            "elapsed_ns": 930180832
+          },
+          "dry": {
+            "retired": 10884570430,
+            "cycles": 3430590717,
+            "elapsed_ns": 1156088375
+          },
+          "apply": {
+            "retired": 10909318040,
+            "cycles": 3461900159,
+            "elapsed_ns": 979459498
+          },
+          "stock": {
+            "retired": 10792135821,
+            "cycles": 3416166646,
+            "elapsed_ns": 1031336876
+          }
+        },
+        {
+          "off": {
+            "retired": 10817631402,
+            "cycles": 3689291713,
+            "elapsed_ns": 1846850959
+          },
+          "masks": {
+            "retired": 10841138399,
+            "cycles": 3824874011,
+            "elapsed_ns": 1523803166
+          },
+          "dry": {
+            "retired": 10900348635,
+            "cycles": 3766538951,
+            "elapsed_ns": 1548851292
+          },
+          "apply": {
+            "retired": 10917442841,
+            "cycles": 3710903829,
+            "elapsed_ns": 1375930419
+          },
+          "stock": {
+            "retired": 10798230072,
+            "cycles": 3635699337,
+            "elapsed_ns": 1781969666
+          }
+        },
+        {
+          "dry": {
+            "retired": 10900926504,
+            "cycles": 3623712447,
+            "elapsed_ns": 1277493750
+          },
+          "apply": {
+            "retired": 10911486276,
+            "cycles": 3680011169,
+            "elapsed_ns": 1251917917
+          },
+          "stock": {
+            "retired": 10804224860,
+            "cycles": 3599328321,
+            "elapsed_ns": 1472085416
+          },
+          "off": {
+            "retired": 10815819229,
+            "cycles": 3614890009,
+            "elapsed_ns": 1219674917
+          },
+          "masks": {
+            "retired": 10826396694,
+            "cycles": 3582902622,
+            "elapsed_ns": 1226281625
+          }
+        },
+        {
+          "dry": {
+            "retired": 10887091063,
+            "cycles": 3407853778,
+            "elapsed_ns": 893112375
+          },
+          "apply": {
+            "retired": 10902869646,
+            "cycles": 3437353144,
+            "elapsed_ns": 900041583
+          },
+          "stock": {
+            "retired": 10785712359,
+            "cycles": 3645495484,
+            "elapsed_ns": 1006577458
+          },
+          "off": {
+            "retired": 10802368692,
+            "cycles": 3404120978,
+            "elapsed_ns": 893557332
+          },
+          "masks": {
+            "retired": 10814781103,
+            "cycles": 3409839397,
+            "elapsed_ns": 894588334
+          }
+        },
+        {
+          "stock": {
+            "retired": 10798264548,
+            "cycles": 3514842908,
+            "elapsed_ns": 947069206
+          },
+          "off": {
+            "retired": 10803071122,
+            "cycles": 3446429139,
+            "elapsed_ns": 919505918
+          },
+          "masks": {
+            "retired": 10817594784,
+            "cycles": 3397516502,
+            "elapsed_ns": 893193209
+          },
+          "dry": {
+            "retired": 10884404053,
+            "cycles": 3457966410,
+            "elapsed_ns": 926365041
+          },
+          "apply": {
+            "retired": 10900763702,
+            "cycles": 3496879682,
+            "elapsed_ns": 944375082
+          }
+        },
+        {
+          "apply": {
+            "retired": 10900570647,
+            "cycles": 3422605566,
+            "elapsed_ns": 898321667
+          },
+          "dry": {
+            "retired": 10888774588,
+            "cycles": 3445526393,
+            "elapsed_ns": 913992460
+          },
+          "masks": {
+            "retired": 10826314988,
+            "cycles": 3552427132,
+            "elapsed_ns": 971727085
+          },
+          "off": {
+            "retired": 10807709180,
+            "cycles": 3662455143,
+            "elapsed_ns": 1088715418
+          },
+          "stock": {
+            "retired": 10791602932,
+            "cycles": 3480983738,
+            "elapsed_ns": 937370833
+          }
+        },
+        {
+          "off": {
+            "retired": 10816523722,
+            "cycles": 3613266534,
+            "elapsed_ns": 1021114917
+          },
+          "stock": {
+            "retired": 10793524935,
+            "cycles": 3483141786,
+            "elapsed_ns": 936693002
+          },
+          "apply": {
+            "retired": 10905594511,
+            "cycles": 3500205170,
+            "elapsed_ns": 1098493292
+          },
+          "dry": {
+            "retired": 10891712034,
+            "cycles": 3449078950,
+            "elapsed_ns": 924144502
+          },
+          "masks": {
+            "retired": 10824101775,
+            "cycles": 3503713389,
+            "elapsed_ns": 950494417
+          }
+        },
+        {
+          "off": {
+            "retired": 10824992323,
+            "cycles": 4692889205,
+            "elapsed_ns": 1559110999
+          },
+          "stock": {
+            "retired": 10809527348,
+            "cycles": 4655034081,
+            "elapsed_ns": 1665476666
+          },
+          "apply": {
+            "retired": 10923042963,
+            "cycles": 4214912889,
+            "elapsed_ns": 1302766458
+          },
+          "dry": {
+            "retired": 10904331060,
+            "cycles": 4515855505,
+            "elapsed_ns": 1484900251
+          },
+          "masks": {
+            "retired": 10833595878,
+            "cycles": 4621693163,
+            "elapsed_ns": 1531668251
+          }
+        },
+        {
+          "dry": {
+            "retired": 10913087105,
+            "cycles": 4226669833,
+            "elapsed_ns": 1503107209
+          },
+          "masks": {
+            "retired": 10832766514,
+            "cycles": 4255298679,
+            "elapsed_ns": 1451211251
+          },
+          "off": {
+            "retired": 10822310496,
+            "cycles": 4646619654,
+            "elapsed_ns": 1586433916
+          },
+          "stock": {
+            "retired": 10809329180,
+            "cycles": 4400326297,
+            "elapsed_ns": 1472215582
+          },
+          "apply": {
+            "retired": 10915692450,
+            "cycles": 4441493861,
+            "elapsed_ns": 1443750417
+          }
+        },
+        {
+          "dry": {
+            "retired": 10906963947,
+            "cycles": 4615006706,
+            "elapsed_ns": 1555112249
+          },
+          "masks": {
+            "retired": 10841852599,
+            "cycles": 4487623405,
+            "elapsed_ns": 1488777625
+          },
+          "off": {
+            "retired": 10814969643,
+            "cycles": 4229634953,
+            "elapsed_ns": 1360786750
+          },
+          "stock": {
+            "retired": 10814539233,
+            "cycles": 4310381053,
+            "elapsed_ns": 1428985583
+          },
+          "apply": {
+            "retired": 10921865094,
+            "cycles": 4430242202,
+            "elapsed_ns": 1442628584
+          }
+        }
+      ],
+      "comparisons": {
+        "off_over_stock": {
+          "retired": {
+            "median_pct": 0.1462,
+            "min_pct": 0.004,
+            "max_pct": 0.2135
+          },
+          "cycles": {
+            "median_pct": 0.8711,
+            "min_pct": -6.6212,
+            "max_pct": 5.5972
+          },
+          "elapsed_ns": {
+            "median_pct": 0.3653,
+            "min_pct": -17.1465,
+            "max_pct": 16.1456
+          }
+        },
+        "masks_over_off": {
+          "retired": {
+            "median_pct": 0.1064,
+            "min_pct": 0.0069,
+            "max_pct": 0.2486
+          },
+          "cycles": {
+            "median_pct": -1.1923,
+            "min_pct": -8.4216,
+            "max_pct": 6.0995
+          },
+          "elapsed_ns": {
+            "median_pct": -4.8888,
+            "min_pct": -20.4672,
+            "max_pct": 9.4057
+          }
+        },
+        "dry_over_off": {
+          "retired": {
+            "median_pct": 0.7588,
+            "min_pct": 0.6417,
+            "max_pct": 0.8506
+          },
+          "cycles": {
+            "median_pct": -0.1963,
+            "min_pct": -9.0377,
+            "max_pct": 9.1112
+          },
+          "elapsed_ns": {
+            "median_pct": -2.9557,
+            "min_pct": -16.1356,
+            "max_pct": 14.2804
+          }
+        },
+        "apply_over_off": {
+          "retired": {
+            "median_pct": 0.8944,
+            "min_pct": 0.8235,
+            "max_pct": 0.9884
+          },
+          "cycles": {
+            "median_pct": 0.4959,
+            "min_pct": -10.1851,
+            "max_pct": 4.7429
+          },
+          "elapsed_ns": {
+            "median_pct": -4.1342,
+            "min_pct": -25.4986,
+            "max_pct": 7.5778
+          }
+        },
+        "apply_over_stock": {
+          "retired": {
+            "median_pct": 1.024,
+            "min_pct": 0.9492,
+            "max_pct": 1.104
+          },
+          "cycles": {
+            "median_pct": 0.7127,
+            "min_pct": -9.4547,
+            "max_pct": 2.7808
+          },
+          "elapsed_ns": {
+            "median_pct": -4.598,
+            "min_pct": -22.786,
+            "max_pct": 17.2736
+          }
+        },
+        "dry_over_masks": {
+          "retired": {
+            "median_pct": 0.6297,
+            "min_pct": 0.5462,
+            "max_pct": 0.7415
+          },
+          "cycles": {
+            "median_pct": -0.3655,
+            "min_pct": -3.0092,
+            "max_pct": 2.8385
+          },
+          "elapsed_ns": {
+            "median_pct": 2.6099,
+            "min_pct": -5.9414,
+            "max_pct": 24.2864
+          }
+        }
+      }
+    },
+    "all": {
+      "rounds": [
+        {
+          "stock": {
+            "retired": 21818544674,
+            "cycles": 6821191103,
+            "elapsed_ns": 2386736458
+          },
+          "off": {
+            "retired": 21857898324,
+            "cycles": 6870622300,
+            "elapsed_ns": 2357019291
+          },
+          "masks": {
+            "retired": 21873829116,
+            "cycles": 6867791009,
+            "elapsed_ns": 2108158916
+          },
+          "dry": {
+            "retired": 22006292732,
+            "cycles": 6869271355,
+            "elapsed_ns": 2210872793
+          },
+          "apply": {
+            "retired": 22046109805,
+            "cycles": 6910442891,
+            "elapsed_ns": 2065475288
+          }
+        },
+        {
+          "off": {
+            "retired": 21879311311,
+            "cycles": 7667013176,
+            "elapsed_ns": 3614100125
+          },
+          "masks": {
+            "retired": 21914120199,
+            "cycles": 7597130483,
+            "elapsed_ns": 3290180289
+          },
+          "dry": {
+            "retired": 22047213550,
+            "cycles": 7484964939,
+            "elapsed_ns": 2960812041
+          },
+          "apply": {
+            "retired": 22066046751,
+            "cycles": 7548598360,
+            "elapsed_ns": 2738785670
+          },
+          "stock": {
+            "retired": 21835640914,
+            "cycles": 7276610417,
+            "elapsed_ns": 3549251917
+          }
+        },
+        {
+          "masks": {
+            "retired": 21895382987,
+            "cycles": 7259234062,
+            "elapsed_ns": 2612187375
+          },
+          "dry": {
+            "retired": 22036288003,
+            "cycles": 7341235603,
+            "elapsed_ns": 2871743919
+          },
+          "apply": {
+            "retired": 22067572213,
+            "cycles": 7376564762,
+            "elapsed_ns": 2854939668
+          },
+          "stock": {
+            "retired": 21850636825,
+            "cycles": 7319625841,
+            "elapsed_ns": 2818592164
+          },
+          "off": {
+            "retired": 21871799928,
+            "cycles": 7184158792,
+            "elapsed_ns": 2463460752
+          }
+        },
+        {
+          "dry": {
+            "retired": 22008416095,
+            "cycles": 6849848636,
+            "elapsed_ns": 1796227459
+          },
+          "apply": {
+            "retired": 22042592308,
+            "cycles": 6870397258,
+            "elapsed_ns": 1800186750
+          },
+          "stock": {
+            "retired": 21818153189,
+            "cycles": 7437141862,
+            "elapsed_ns": 2090595460
+          },
+          "off": {
+            "retired": 21846386932,
+            "cycles": 7081552321,
+            "elapsed_ns": 1918814332
+          },
+          "masks": {
+            "retired": 21877310065,
+            "cycles": 6966451782,
+            "elapsed_ns": 1860428584
+          }
+        },
+        {
+          "apply": {
+            "retired": 22050013949,
+            "cycles": 6986216269,
+            "elapsed_ns": 1863069956
+          },
+          "stock": {
+            "retired": 21831398586,
+            "cycles": 7002902428,
+            "elapsed_ns": 1875804166
+          },
+          "off": {
+            "retired": 21844905648,
+            "cycles": 6902855959,
+            "elapsed_ns": 1843679543
+          },
+          "masks": {
+            "retired": 21872280365,
+            "cycles": 6798527981,
+            "elapsed_ns": 1784986334
+          },
+          "dry": {
+            "retired": 22008116675,
+            "cycles": 6889395803,
+            "elapsed_ns": 1827012334
+          }
+        },
+        {
+          "apply": {
+            "retired": 22042570180,
+            "cycles": 6920772548,
+            "elapsed_ns": 1842791375
+          },
+          "dry": {
+            "retired": 22014320640,
+            "cycles": 6922612881,
+            "elapsed_ns": 1918067625
+          },
+          "masks": {
+            "retired": 21887328655,
+            "cycles": 7076667201,
+            "elapsed_ns": 1948469419
+          },
+          "off": {
+            "retired": 21854325505,
+            "cycles": 7079766030,
+            "elapsed_ns": 1988443500
+          },
+          "stock": {
+            "retired": 21819660562,
+            "cycles": 6917801460,
+            "elapsed_ns": 1841859583
+          }
+        },
+        {
+          "stock": {
+            "retired": 21830111747,
+            "cycles": 6896190843,
+            "elapsed_ns": 1838104126
+          },
+          "apply": {
+            "retired": 22042758065,
+            "cycles": 6930290983,
+            "elapsed_ns": 1998956542
+          },
+          "dry": {
+            "retired": 22016684270,
+            "cycles": 6920967629,
+            "elapsed_ns": 1997611335
+          },
+          "masks": {
+            "retired": 21878923639,
+            "cycles": 6918109927,
+            "elapsed_ns": 1850998042
+          },
+          "off": {
+            "retired": 21865559190,
+            "cycles": 7023797792,
+            "elapsed_ns": 1916454167
+          }
+        },
+        {
+          "off": {
+            "retired": 21883789380,
+            "cycles": 9192723144,
+            "elapsed_ns": 3016084332
+          },
+          "stock": {
+            "retired": 21872136110,
+            "cycles": 9334325202,
+            "elapsed_ns": 3216421291
+          },
+          "apply": {
+            "retired": 22078740235,
+            "cycles": 8715440950,
+            "elapsed_ns": 2769640166
+          },
+          "dry": {
+            "retired": 22042763890,
+            "cycles": 8653617932,
+            "elapsed_ns": 2911745250
+          },
+          "masks": {
+            "retired": 21907471968,
+            "cycles": 8863997257,
+            "elapsed_ns": 2875097335
+          }
+        },
+        {
+          "masks": {
+            "retired": 21909134764,
+            "cycles": 8606153145,
+            "elapsed_ns": 2873201958
+          },
+          "off": {
+            "retired": 21884586733,
+            "cycles": 8910049258,
+            "elapsed_ns": 3036127958
+          },
+          "stock": {
+            "retired": 21860300741,
+            "cycles": 8745999822,
+            "elapsed_ns": 2913015873
+          },
+          "apply": {
+            "retired": 22077842580,
+            "cycles": 8849888171,
+            "elapsed_ns": 2873941709
+          },
+          "dry": {
+            "retired": 22059316545,
+            "cycles": 8719283787,
+            "elapsed_ns": 2968532167
+          }
+        },
+        {
+          "dry": {
+            "retired": 22045715642,
+            "cycles": 9147445204,
+            "elapsed_ns": 3060535416
+          },
+          "masks": {
+            "retired": 21917497603,
+            "cycles": 9046924798,
+            "elapsed_ns": 2995306708
+          },
+          "off": {
+            "retired": 21883095866,
+            "cycles": 8836469358,
+            "elapsed_ns": 2887068000
+          },
+          "stock": {
+            "retired": 21860738324,
+            "cycles": 8640642895,
+            "elapsed_ns": 2853431333
+          },
+          "apply": {
+            "retired": 22081345696,
+            "cycles": 9079038154,
+            "elapsed_ns": 3023377295
+          }
+        }
+      ],
+      "comparisons": {
+        "off_over_stock": {
+          "retired": {
+            "median_pct": 0.1203,
+            "min_pct": 0.0533,
+            "max_pct": 0.2
+          },
+          "cycles": {
+            "median_pct": 1.2875,
+            "min_pct": -4.7813,
+            "max_pct": 5.3652
+          },
+          "elapsed_ns": {
+            "median_pct": -0.0331,
+            "min_pct": -12.5996,
+            "max_pct": 7.9585
+          }
+        },
+        "masks_over_off": {
+          "retired": {
+            "median_pct": 0.1187,
+            "min_pct": 0.0611,
+            "max_pct": 0.1591
+          },
+          "cycles": {
+            "median_pct": -1.2081,
+            "min_pct": -3.5759,
+            "max_pct": 2.3817
+          },
+          "elapsed_ns": {
+            "median_pct": -3.2995,
+            "min_pct": -10.5583,
+            "max_pct": 6.0373
+          }
+        },
+        "dry_over_off": {
+          "retired": {
+            "median_pct": 0.7424,
+            "min_pct": 0.6789,
+            "max_pct": 0.7984
+          },
+          "cycles": {
+            "median_pct": -1.8025,
+            "min_pct": -5.8645,
+            "max_pct": 3.5192
+          },
+          "elapsed_ns": {
+            "median_pct": -2.8429,
+            "min_pct": -18.0761,
+            "max_pct": 16.5736
+          }
+        },
+        "apply_over_off": {
+          "retired": {
+            "median_pct": 0.887,
+            "min_pct": 0.8104,
+            "max_pct": 0.9389
+          },
+          "cycles": {
+            "median_pct": -1.0032,
+            "min_pct": -5.192,
+            "max_pct": 2.7451
+          },
+          "elapsed_ns": {
+            "median_pct": -5.7621,
+            "min_pct": -24.2194,
+            "max_pct": 15.8914
+          }
+        },
+        "apply_over_stock": {
+          "retired": {
+            "median_pct": 1.0053,
+            "min_pct": 0.9446,
+            "max_pct": 1.0552
+          },
+          "cycles": {
+            "median_pct": 0.6362,
+            "min_pct": -7.6205,
+            "max_pct": 5.0736
+          },
+          "elapsed_ns": {
+            "median_pct": -1.0101,
+            "min_pct": -22.8348,
+            "max_pct": 8.751
+          }
+        },
+        "dry_over_masks": {
+          "retired": {
+            "median_pct": 0.6125,
+            "min_pct": 0.5802,
+            "max_pct": 0.6855
+          },
+          "cycles": {
+            "median_pct": 0.0314,
+            "min_pct": -2.3734,
+            "max_pct": 1.3366
+          },
+          "elapsed_ns": {
+            "median_pct": 2.2661,
+            "min_pct": -10.0106,
+            "max_pct": 9.9364
+          }
+        }
+      }
+    }
+  }
+}

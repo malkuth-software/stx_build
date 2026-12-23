@@ -1,0 +1,12 @@
+{
+  "cases": 30,
+  "passed": {
+    "transitions": 1,
+    "macro_line_directive": 9,
+    "nested_include": 5,
+    "preprocessor": 5,
+    "object_bytes": 5,
+    "pch_bytes": 1,
+    "pch_reader_writer": 4
+  }
+}

@@ -6,7 +6,21 @@ The [live scheduler experiment](scheduler/README.md) puts Priroda in charge of t
 
 Find where a C++ program waits and check which source changes might help. Inspect optimized LLVM IR, reconstruct one recorded invocation, compare alternative costs at the same call boundary and see which delays reach the caller. Use the tool on demand in an isolated build.
 
-[Instruction viewer](docs/explorer.md) · [Clang study](docs/clang.md) · [Pricing commands](docs/dna.md) · [Model and limits](docs/model.md) · [Design](DESIGN.md) · [Contributor rules](AGENTS.md)
+[Recursive analysis](docs/recursive.md) · [Compiler measurements](docs/clang-results.md) · [Instruction viewer](docs/explorer.md) · [First Clang study](docs/clang.md) · [Pricing commands](docs/dna.md) · [Model and limits](docs/model.md) · [Design](DESIGN.md) · [Contributor rules](AGENTS.md)
+
+## From a repeated block to a Clang refactor
+
+On eight observed compilation jobs, 203,862 lookups of included source locations took 288,098,863 additional linear steps. Changing only the starting bucket policy of that table brought the count to 482,126. A second change avoids repeated diagnostic tree lookups.
+
+The [two changes together](docs/clang-results.md) cut retired instructions by 3.42% and wall time by 1.60% at the paired median on 16 fresh macOS Arm64 jobs. The program built with each compiler was byte-identical in the separate Priroda test. The [reproduction guide](docs/clang-reproduction.md) covers the isolated compiler builds, cases and raw pair summaries.
+
+With a retained scan and matching block profiles, use the new command on a worker.
+
+```sh
+stx-analysis recursive scan profiles out/recursive --arch arm64
+```
+
+Read `out/recursive/nested.json` to find repeated work, local changes, proposed call neighbors and costs inherited from children. Read [how to make the profiles and interpret the numbers](docs/recursive.md) before acting on a suggestion.
 
 ## One finding
 
@@ -16,7 +30,7 @@ In Clang's `ASTWriter.cpp`, `AddSourceRange` calls `AddSourceLocation` twice. Co
 
 The inspector owns IR extraction, path and source mapping, workload inspection and presentation. [stx_priroda](https://github.com/malkuth-software/stx_priroda) owns the separate C++ cost engine. Its input is the order that already exists. The optional `dna` commands ask how much a specified edit costs. A quote leaves the source and binary alone.
 
-For the standard inspector, build this repository only. For `explore` and `dna`, install both projects under the same prefix or place `stx-extract`, `stx-flow` and `stx-priroda` on PATH. On a build worker with a matching LLVM installation, start with the following commands.
+For the standard inspector, build this repository only. For `explore`, `dna` and `recursive`, install both projects under the same prefix or place `stx-extract`, `stx-flow`, `stx-count`, `stx-hierarchy` and `stx-priroda` on PATH. On a build worker with a matching LLVM installation, start with the following commands.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
@@ -88,6 +102,7 @@ The scan emits optimized IR and line tables. It strips selected instrumentation 
 
 - `src/extract.cpp` and `src/record.cpp` expose static and dynamic observations.
 - `src/flow.cpp` preserves SSA identities, path visits and direct-call bindings for the cost engine.
+- `src/count.cpp`, `tools/recursive.py` and `tools/stx/rollup.py` connect measured blocks to the hierarchy and reconcile the work across recursive components.
 - `tools/stx/` handles memory order, region composition, surrounding context and repeated work.
 - `tools/explore.py` links a full branch graph to priced paths, individual instruction timing, data flow and SVG export.
 - `tools/dna.py` coordinates the two installed programs and writes self-contained offline reports.

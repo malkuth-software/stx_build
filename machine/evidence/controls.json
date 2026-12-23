@@ -1,0 +1,1306 @@
+{
+  "arm64": {
+    "observers_equal": true,
+    "quiet_equal": true,
+    "invalid_line_refused": true,
+    "object_changed": true,
+    "windows": [
+      {
+        "kernel": "maybe_alias",
+        "status": "priced",
+        "instructions": 11,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 1,
+        "predicates": 0,
+        "aliases": [
+          "may_alias"
+        ],
+        "screen": "accepted",
+        "line_bytes": 128,
+        "actual_vs_stock": {
+          "before": 21,
+          "after": 21,
+          "worst_finish": 0,
+          "low_finish": 0,
+          "high_finish": 0,
+          "predicate_before": 0,
+          "predicate_after": 0,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 20,
+        "predicate_proposal": 0,
+        "changed": true
+      },
+      {
+        "kernel": "disjoint",
+        "status": "priced",
+        "instructions": 11,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": [],
+        "screen": "accepted",
+        "line_bytes": 128,
+        "actual_vs_stock": {
+          "before": 20,
+          "after": 15,
+          "worst_finish": 0,
+          "low_finish": -5,
+          "high_finish": -5,
+          "predicate_before": 0,
+          "predicate_after": 0,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 14,
+        "predicate_proposal": 0,
+        "changed": true
+      },
+      {
+        "kernel": "fixed_divide",
+        "status": "priced",
+        "instructions": 12,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": [],
+        "registers": [
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "W3",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "X2",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "X1",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "X0",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "EORWrr",
+            "operands": [
+              {
+                "def": true,
+                "implicit": false,
+                "name": "W0",
+                "read": false,
+                "tied": false
+              }
+            ]
+          }
+        ],
+        "screen": "accepted",
+        "line_bytes": 128,
+        "actual_vs_stock": {
+          "before": 31,
+          "after": 24,
+          "worst_finish": -3,
+          "low_finish": -3,
+          "high_finish": -589,
+          "predicate_before": 0,
+          "predicate_after": 0,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 23,
+        "predicate_proposal": 0,
+        "changed": true
+      },
+      {
+        "kernel": "choose_path",
+        "status": "priced",
+        "instructions": 14,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 1,
+        "aliases": [],
+        "screen": "accepted",
+        "line_bytes": 128,
+        "actual_vs_stock": {
+          "before": 29,
+          "after": 15,
+          "worst_finish": -6,
+          "low_finish": -6,
+          "high_finish": -598,
+          "predicate_before": 29,
+          "predicate_after": 13,
+          "worst_predicate": -8,
+          "low_predicate": -8,
+          "high_predicate": -600
+        },
+        "nominal_proposal": 14,
+        "predicate_proposal": 12,
+        "changed": true
+      },
+      {
+        "kernel": "predicate_work",
+        "status": "priced",
+        "instructions": 12,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 1,
+        "aliases": [],
+        "screen": "accepted",
+        "line_bytes": 128,
+        "actual_vs_stock": {
+          "before": 29,
+          "after": 15,
+          "worst_finish": -5,
+          "low_finish": -6,
+          "high_finish": -598,
+          "predicate_before": 29,
+          "predicate_after": 14,
+          "worst_predicate": -7,
+          "low_predicate": -7,
+          "high_predicate": -599
+        },
+        "nominal_proposal": 14,
+        "predicate_proposal": 13,
+        "changed": true
+      },
+      {
+        "kernel": "narrow_then_return",
+        "status": "priced",
+        "instructions": 10,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": [],
+        "screen": "accepted",
+        "line_bytes": 128,
+        "actual_vs_stock": {
+          "before": 23,
+          "after": 17,
+          "worst_finish": -2,
+          "low_finish": -2,
+          "high_finish": -298,
+          "predicate_before": 0,
+          "predicate_after": 0,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 17,
+        "predicate_proposal": 0,
+        "changed": true
+      },
+      {
+        "kernel": "atom",
+        "status": "barrier",
+        "instructions": 8,
+        "atomic": 1,
+        "ordered": 1,
+        "blocked": 1,
+        "barriers": 2,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": []
+      },
+      {
+        "kernel": "fence",
+        "status": "barrier",
+        "instructions": 10,
+        "atomic": 0,
+        "ordered": 1,
+        "blocked": 1,
+        "barriers": 4,
+        "unbounded": 1,
+        "may": 1,
+        "predicates": 0,
+        "aliases": [
+          "may_alias"
+        ]
+      },
+      {
+        "kernel": "opaque_asm",
+        "status": "barrier",
+        "instructions": 10,
+        "atomic": 0,
+        "ordered": 1,
+        "blocked": 1,
+        "barriers": 4,
+        "unbounded": 1,
+        "may": 1,
+        "predicates": 0,
+        "aliases": [
+          "may_alias"
+        ]
+      },
+      {
+        "kernel": "ordered_read",
+        "status": "barrier",
+        "instructions": 8,
+        "atomic": 0,
+        "ordered": 2,
+        "blocked": 0,
+        "barriers": 1,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": []
+      },
+      {
+        "kernel": "guarded_load",
+        "status": "priced",
+        "instructions": 4,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 1,
+        "aliases": [],
+        "screen": "neutral",
+        "line_bytes": 128,
+        "actual_vs_stock": {
+          "before": 2,
+          "after": 2,
+          "worst_finish": 0,
+          "low_finish": 0,
+          "high_finish": 0,
+          "predicate_before": 2,
+          "predicate_after": 2,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 2,
+        "predicate_proposal": 2,
+        "changed": false
+      },
+      {
+        "kernel": "guarded_load",
+        "status": "priced",
+        "instructions": 2,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": [],
+        "screen": "neutral",
+        "line_bytes": 128,
+        "actual_vs_stock": {
+          "before": 9,
+          "after": 9,
+          "worst_finish": 0,
+          "low_finish": 0,
+          "high_finish": 0,
+          "predicate_before": 0,
+          "predicate_after": 0,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 9,
+        "predicate_proposal": 0,
+        "changed": false
+      }
+    ]
+  },
+  "x86_64": {
+    "observers_equal": true,
+    "quiet_equal": true,
+    "invalid_line_refused": true,
+    "object_changed": true,
+    "windows": [
+      {
+        "kernel": "maybe_alias",
+        "status": "priced",
+        "instructions": 10,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 1,
+        "predicates": 0,
+        "aliases": [
+          "may_alias"
+        ],
+        "screen": "neutral",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 19,
+          "after": 19,
+          "worst_finish": 0,
+          "low_finish": 0,
+          "high_finish": 0,
+          "predicate_before": 0,
+          "predicate_after": 0,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 19,
+        "predicate_proposal": 0,
+        "changed": false
+      },
+      {
+        "kernel": "disjoint",
+        "status": "priced",
+        "instructions": 10,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": [],
+        "screen": "accepted",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 17,
+          "after": 13,
+          "worst_finish": 0,
+          "low_finish": -4,
+          "high_finish": -4,
+          "predicate_before": 0,
+          "predicate_after": 0,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 16,
+        "predicate_proposal": 0,
+        "changed": true
+      },
+      {
+        "kernel": "fixed_divide",
+        "status": "barrier",
+        "instructions": 18,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 1,
+        "barriers": 3,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": [],
+        "registers": [
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "ECX",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "RDX",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "RSI",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "RDI",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "OR32ri",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": true,
+                "implicit": false,
+                "name": "EAX",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "MOV32r0",
+            "operands": [
+              {
+                "def": true,
+                "implicit": false,
+                "name": "EDX",
+                "read": false,
+                "tied": false
+              },
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "DIV32r",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EAX",
+                "read": false,
+                "tied": false
+              },
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EDX",
+                "read": false,
+                "tied": false
+              },
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              },
+              {
+                "def": false,
+                "implicit": true,
+                "name": "EAX",
+                "read": true,
+                "tied": false
+              },
+              {
+                "def": false,
+                "implicit": true,
+                "name": "EDX",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "EAX",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "SHL32ri",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "ADD32rr",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "ADD32rr",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "XOR32rr",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": true,
+                "implicit": false,
+                "name": "EAX",
+                "read": false,
+                "tied": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "kernel": "choose_path",
+        "status": "priced",
+        "instructions": 12,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 1,
+        "aliases": [],
+        "screen": "accepted",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 21,
+          "after": 14,
+          "worst_finish": -3,
+          "low_finish": -3,
+          "high_finish": -299,
+          "predicate_before": 21,
+          "predicate_after": 14,
+          "worst_predicate": -3,
+          "low_predicate": -3,
+          "high_predicate": -299
+        },
+        "nominal_proposal": 13,
+        "predicate_proposal": 13,
+        "changed": true
+      },
+      {
+        "kernel": "predicate_work",
+        "status": "priced",
+        "instructions": 14,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 1,
+        "aliases": [],
+        "screen": "accepted",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 31,
+          "after": 26,
+          "worst_finish": -5,
+          "low_finish": -5,
+          "high_finish": -5,
+          "predicate_before": 31,
+          "predicate_after": 26,
+          "worst_predicate": -5,
+          "low_predicate": -5,
+          "high_predicate": -5
+        },
+        "nominal_proposal": 26,
+        "predicate_proposal": 26,
+        "changed": true
+      },
+      {
+        "status": "edge_shape",
+        "instructions": 10
+      },
+      {
+        "kernel": "atom",
+        "status": "barrier",
+        "instructions": 8,
+        "atomic": 1,
+        "ordered": 1,
+        "blocked": 0,
+        "barriers": 2,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": []
+      },
+      {
+        "kernel": "fence",
+        "status": "barrier",
+        "instructions": 9,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 1,
+        "barriers": 4,
+        "unbounded": 0,
+        "may": 1,
+        "predicates": 0,
+        "aliases": [
+          "may_alias"
+        ]
+      },
+      {
+        "kernel": "opaque_asm",
+        "status": "barrier",
+        "instructions": 9,
+        "atomic": 0,
+        "ordered": 1,
+        "blocked": 1,
+        "barriers": 4,
+        "unbounded": 1,
+        "may": 1,
+        "predicates": 0,
+        "aliases": [
+          "may_alias"
+        ]
+      },
+      {
+        "kernel": "ordered_read",
+        "status": "barrier",
+        "instructions": 6,
+        "atomic": 0,
+        "ordered": 2,
+        "blocked": 0,
+        "barriers": 1,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": []
+      },
+      {
+        "kernel": "guarded_load",
+        "status": "priced",
+        "instructions": 5,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 1,
+        "aliases": [],
+        "screen": "neutral",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 2,
+          "after": 2,
+          "worst_finish": 0,
+          "low_finish": 0,
+          "high_finish": 0,
+          "predicate_before": 2,
+          "predicate_after": 2,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 2,
+        "predicate_proposal": 2,
+        "changed": false
+      },
+      {
+        "kernel": "guarded_load",
+        "status": "priced",
+        "instructions": 5,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": [],
+        "screen": "neutral",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 12,
+          "after": 12,
+          "worst_finish": 0,
+          "low_finish": 0,
+          "high_finish": 0,
+          "predicate_before": 0,
+          "predicate_after": 0,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 12,
+        "predicate_proposal": 0,
+        "changed": false
+      }
+    ]
+  },
+  "linux": {
+    "observers_equal": true,
+    "quiet_equal": true,
+    "invalid_line_refused": true,
+    "object_changed": true,
+    "windows": [
+      {
+        "kernel": "maybe_alias",
+        "status": "priced",
+        "instructions": 10,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 1,
+        "predicates": 0,
+        "aliases": [
+          "may_alias"
+        ],
+        "screen": "neutral",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 19,
+          "after": 19,
+          "worst_finish": 0,
+          "low_finish": 0,
+          "high_finish": 0,
+          "predicate_before": 0,
+          "predicate_after": 0,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 19,
+        "predicate_proposal": 0,
+        "changed": false
+      },
+      {
+        "kernel": "disjoint",
+        "status": "priced",
+        "instructions": 10,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": [],
+        "screen": "accepted",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 17,
+          "after": 13,
+          "worst_finish": 0,
+          "low_finish": -4,
+          "high_finish": -4,
+          "predicate_before": 0,
+          "predicate_after": 0,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 16,
+        "predicate_proposal": 0,
+        "changed": true
+      },
+      {
+        "kernel": "fixed_divide",
+        "status": "barrier",
+        "instructions": 18,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 1,
+        "barriers": 3,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": [],
+        "registers": [
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "ECX",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "RDX",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "RSI",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "RDI",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "OR32ri",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": true,
+                "implicit": false,
+                "name": "EAX",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "MOV32r0",
+            "operands": [
+              {
+                "def": true,
+                "implicit": false,
+                "name": "EDX",
+                "read": false,
+                "tied": false
+              },
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "DIV32r",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EAX",
+                "read": false,
+                "tied": false
+              },
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EDX",
+                "read": false,
+                "tied": false
+              },
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              },
+              {
+                "def": false,
+                "implicit": true,
+                "name": "EAX",
+                "read": true,
+                "tied": false
+              },
+              {
+                "def": false,
+                "implicit": true,
+                "name": "EDX",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": false,
+                "implicit": false,
+                "name": "EAX",
+                "read": true,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "SHL32ri",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "ADD32rr",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "ADD32rr",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "XOR32rr",
+            "operands": [
+              {
+                "def": true,
+                "implicit": true,
+                "name": "EFLAGS",
+                "read": false,
+                "tied": false
+              }
+            ]
+          },
+          {
+            "instruction": "COPY",
+            "operands": [
+              {
+                "def": true,
+                "implicit": false,
+                "name": "EAX",
+                "read": false,
+                "tied": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "kernel": "choose_path",
+        "status": "priced",
+        "instructions": 12,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 1,
+        "aliases": [],
+        "screen": "accepted",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 21,
+          "after": 14,
+          "worst_finish": -3,
+          "low_finish": -3,
+          "high_finish": -299,
+          "predicate_before": 21,
+          "predicate_after": 14,
+          "worst_predicate": -3,
+          "low_predicate": -3,
+          "high_predicate": -299
+        },
+        "nominal_proposal": 13,
+        "predicate_proposal": 13,
+        "changed": true
+      },
+      {
+        "kernel": "predicate_work",
+        "status": "priced",
+        "instructions": 14,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 1,
+        "aliases": [],
+        "screen": "accepted",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 31,
+          "after": 26,
+          "worst_finish": -5,
+          "low_finish": -5,
+          "high_finish": -5,
+          "predicate_before": 31,
+          "predicate_after": 26,
+          "worst_predicate": -5,
+          "low_predicate": -5,
+          "high_predicate": -5
+        },
+        "nominal_proposal": 26,
+        "predicate_proposal": 26,
+        "changed": true
+      },
+      {
+        "status": "edge_shape",
+        "instructions": 10
+      },
+      {
+        "kernel": "atom",
+        "status": "barrier",
+        "instructions": 8,
+        "atomic": 1,
+        "ordered": 1,
+        "blocked": 0,
+        "barriers": 2,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": []
+      },
+      {
+        "kernel": "fence",
+        "status": "barrier",
+        "instructions": 9,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 1,
+        "barriers": 4,
+        "unbounded": 0,
+        "may": 1,
+        "predicates": 0,
+        "aliases": [
+          "may_alias"
+        ]
+      },
+      {
+        "kernel": "opaque_asm",
+        "status": "barrier",
+        "instructions": 9,
+        "atomic": 0,
+        "ordered": 1,
+        "blocked": 1,
+        "barriers": 4,
+        "unbounded": 1,
+        "may": 1,
+        "predicates": 0,
+        "aliases": [
+          "may_alias"
+        ]
+      },
+      {
+        "kernel": "ordered_read",
+        "status": "barrier",
+        "instructions": 6,
+        "atomic": 0,
+        "ordered": 2,
+        "blocked": 0,
+        "barriers": 1,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": []
+      },
+      {
+        "kernel": "guarded_load",
+        "status": "priced",
+        "instructions": 5,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 1,
+        "aliases": [],
+        "screen": "neutral",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 2,
+          "after": 2,
+          "worst_finish": 0,
+          "low_finish": 0,
+          "high_finish": 0,
+          "predicate_before": 2,
+          "predicate_after": 2,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 2,
+        "predicate_proposal": 2,
+        "changed": false
+      },
+      {
+        "kernel": "guarded_load",
+        "status": "priced",
+        "instructions": 5,
+        "atomic": 0,
+        "ordered": 0,
+        "blocked": 0,
+        "barriers": 0,
+        "unbounded": 0,
+        "may": 0,
+        "predicates": 0,
+        "aliases": [],
+        "screen": "neutral",
+        "line_bytes": 64,
+        "actual_vs_stock": {
+          "before": 12,
+          "after": 12,
+          "worst_finish": 0,
+          "low_finish": 0,
+          "high_finish": 0,
+          "predicate_before": 0,
+          "predicate_after": 0,
+          "worst_predicate": 0,
+          "low_predicate": 0,
+          "high_predicate": 0
+        },
+        "nominal_proposal": 12,
+        "predicate_proposal": 0,
+        "changed": false
+      }
+    ]
+  }
+}

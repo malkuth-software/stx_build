@@ -1,0 +1,22 @@
+{
+  "arm64": {
+    "priced": 52102,
+    "branches": 18304,
+    "stock_finish": 443711,
+    "stock_predicate": 196171,
+    "selected_finish": 435631,
+    "selected_predicate": 190597,
+    "unfiltered_finish": 434648,
+    "unfiltered_predicate": 189338
+  },
+  "x86_64": {
+    "priced": 50735,
+    "branches": 18665,
+    "stock_finish": 410038,
+    "stock_predicate": 211919,
+    "selected_finish": 401536,
+    "selected_predicate": 205478,
+    "unfiltered_finish": 401492,
+    "unfiltered_predicate": 205464
+  }
+}

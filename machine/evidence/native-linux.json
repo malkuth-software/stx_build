@@ -1,0 +1,17 @@
+{
+  "target": "linux",
+  "results": {
+    "stock": {
+      "cases": 1032768,
+      "choose_right": 512625,
+      "predicate_right": 514039,
+      "passed": 1032768
+    },
+    "apply": {
+      "cases": 1032768,
+      "choose_right": 512625,
+      "predicate_right": 514039,
+      "passed": 1032768
+    }
+  }
+}

@@ -1,0 +1,160 @@
+{
+  "commands": 8,
+  "rounds": 4,
+  "measured_pairs": 32,
+  "identical": true,
+  "by_group": {
+    "object": {
+      "wall_ns": {
+        "stock_median": 1112176145.5,
+        "trial_median": 1115842208.5,
+        "median_reduction_pct": 0.5986882493558499,
+        "improved": 3,
+        "paired_reductions_pct": [
+          6.404891918352162,
+          -1.5772472581296437,
+          0.20687247759582084,
+          0.9905040211158678
+        ]
+      },
+      "instructions": {
+        "stock_median": 10267049493.0,
+        "trial_median": 10238291930.0,
+        "median_reduction_pct": 0.29435233035801645,
+        "improved": 2,
+        "paired_reductions_pct": [
+          -0.010704685234519395,
+          0.5994093459505634,
+          -0.12798258722326317,
+          0.6016859618110271
+        ]
+      },
+      "cycles": {
+        "stock_median": 4043243191.0,
+        "trial_median": 4058857406.5,
+        "median_reduction_pct": 0.38399010614975637,
+        "improved": 3,
+        "paired_reductions_pct": [
+          4.218300236361284,
+          -1.1745271159695037,
+          0.3341732948338949,
+          0.43380691746561784
+        ]
+      }
+    },
+    "pch": {
+      "wall_ns": {
+        "stock_median": 349442312.5,
+        "trial_median": 383658688.0,
+        "median_reduction_pct": -5.575181541286955,
+        "improved": 1,
+        "paired_reductions_pct": [
+          -7.350780412383995,
+          -3.7995826701899382,
+          -11.903539847649093,
+          4.378456783727957
+        ]
+      },
+      "instructions": {
+        "stock_median": 2074996202.5,
+        "trial_median": 2073999113.0,
+        "median_reduction_pct": 0.07122939746788681,
+        "improved": 3,
+        "paired_reductions_pct": [
+          0.3894732435114179,
+          -0.036157170965478436,
+          0.0015486376503615062,
+          0.14091015728541212
+        ]
+      },
+      "cycles": {
+        "stock_median": 752835774.5,
+        "trial_median": 798390498.5,
+        "median_reduction_pct": -5.438941450413148,
+        "improved": 1,
+        "paired_reductions_pct": [
+          -17.798442958512496,
+          -2.517197339706523,
+          -8.360685561119773,
+          6.278876492092289
+        ]
+      }
+    },
+    "syntax": {
+      "wall_ns": {
+        "stock_median": 12061867437.0,
+        "trial_median": 12444533876.0,
+        "median_reduction_pct": -3.4912482827660796,
+        "improved": 0,
+        "paired_reductions_pct": [
+          -3.3596403577309975,
+          -1.837047425572358,
+          -3.622856207801184,
+          -4.617091461535394
+        ]
+      },
+      "instructions": {
+        "stock_median": 94846168958.5,
+        "trial_median": 94653135158.0,
+        "median_reduction_pct": 0.1194633237713627,
+        "improved": 4,
+        "paired_reductions_pct": [
+          0.2689425191881756,
+          0.0820105395365256,
+          0.05749678706565842,
+          0.15691610800619982
+        ]
+      },
+      "cycles": {
+        "stock_median": 42841964208.0,
+        "trial_median": 43681120929.0,
+        "median_reduction_pct": -1.883781045231614,
+        "improved": 0,
+        "paired_reductions_pct": [
+          -1.4857347992226932,
+          -1.0329841831454134,
+          -2.2818272912405346,
+          -2.9330985395062292
+        ]
+      }
+    },
+    "all": {
+      "wall_ns": {
+        "stock_median": 13589356957.5,
+        "trial_median": 13968283001.5,
+        "median_reduction_pct": -3.066158984095435,
+        "improved": 0,
+        "paired_reductions_pct": [
+          -2.586011085103168,
+          -1.8528398350446507,
+          -3.546306883087702,
+          -3.773857828841032
+        ]
+      },
+      "instructions": {
+        "stock_median": 107195724835.5,
+        "trial_median": 106976349393.0,
+        "median_reduction_pct": 0.16432715687608734,
+        "improved": 4,
+        "paired_reductions_pct": [
+          0.24458124320111407,
+          0.1293291046304601,
+          0.0386741336580676,
+          0.1993252091217257
+        ]
+      },
+      "cycles": {
+        "stock_median": 47660881015.0,
+        "trial_median": 48501315937.5,
+        "median_reduction_pct": -1.682595349784033,
+        "improved": 0,
+        "paired_reductions_pct": [
+          -1.2110600100780244,
+          -1.0686775677178906,
+          -2.1541306894900414,
+          -2.4933769937462102
+        ]
+      }
+    }
+  }
+}

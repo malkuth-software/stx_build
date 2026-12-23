@@ -1,0 +1,206 @@
+[
+  {
+    "unit": 987,
+    "function": 168,
+    "symbol": "_ZN4llvm12DenseMapBaseINS_8DenseMapIN5clang6FileIDENSt3__14pairIS3_jEENS_12DenseMapInfoIS3_vEENS_6detail12DenseMapPairIS3_S6_EEEES3_S6_S8_SB_E24lookupOrInsertIntoBucketIRKS3_JEEENS5_IPSB_bEEOT_DpOT0_",
+    "label": "f168.b2",
+    "location": [
+      "DenseMap.h",
+      780,
+      28
+    ],
+    "entries": 203862,
+    "visits": 288098863,
+    "repeated_at_least": 287895001,
+    "repeated_work": 4606320016,
+    "own_before": 16,
+    "visits_per_entry": 1413.20532026567
+  },
+  {
+    "unit": 987,
+    "function": 168,
+    "symbol": "_ZN4llvm12DenseMapBaseINS_8DenseMapIN5clang6FileIDENSt3__14pairIS3_jEENS_12DenseMapInfoIS3_vEENS_6detail12DenseMapPairIS3_S6_EEEES3_S6_S8_SB_E24lookupOrInsertIntoBucketIRKS3_JEEENS5_IPSB_bEEOT_DpOT0_",
+    "label": "f168.b3",
+    "location": [
+      "DenseMap.h",
+      774,
+      46
+    ],
+    "entries": 203862,
+    "visits": 288100757,
+    "repeated_at_least": 287896895,
+    "repeated_work": 2878968950,
+    "own_before": 10,
+    "visits_per_entry": 1413.214610864212
+  },
+  {
+    "unit": 963,
+    "function": 23,
+    "symbol": "_ZNK5clang17DiagnosticsEngine12DiagStateMap7getFileERNS_13SourceManagerENS_6FileIDE",
+    "label": "f23.b1",
+    "location": [
+      "__tree",
+      606,
+      97
+    ],
+    "entries": 8619622,
+    "visits": 148865469,
+    "repeated_at_least": 140245847,
+    "repeated_work": 1542704317,
+    "own_before": 11,
+    "visits_per_entry": 17.270533325011236
+  },
+  {
+    "unit": 963,
+    "function": 23,
+    "symbol": "_ZNK5clang17DiagnosticsEngine12DiagStateMap7getFileERNS_13SourceManagerENS_6FileIDE",
+    "label": "f23.b5",
+    "location": [
+      "__tree",
+      2352,
+      15
+    ],
+    "entries": 8619622,
+    "visits": 140447823,
+    "repeated_at_least": 131828201,
+    "repeated_work": 1318282010,
+    "own_before": 10,
+    "visits_per_entry": 16.29396544303219
+  },
+  {
+    "unit": 1036,
+    "function": 25,
+    "symbol": "_ZN5clang5Lexer21LexIdentifierContinueERNS_5TokenEPKc",
+    "label": "f25.b1",
+    "location": [
+      "CharInfo.h",
+      75,
+      10
+    ],
+    "entries": 5228849,
+    "visits": 49950020,
+    "repeated_at_least": 44721171,
+    "repeated_work": 894423420,
+    "own_before": 20,
+    "visits_per_entry": 9.552775381350656
+  },
+  {
+    "unit": 1080,
+    "function": 735,
+    "symbol": "_ZN4llvm12DenseMapBaseINS_8DenseMapIPKN5clang4DeclEPNS_11SmallVectorIPNS2_4AttrELj4EEENS_12DenseMapInfoIS5_vEENS_6detail12DenseMapPairIS5_SA_EEEES5_SA_SC_SF_E24lookupOrInsertIntoBucketIRKS5_JEEENSt3__14pairIPSF_bEEOT_DpOT0_",
+    "label": "f735.b2",
+    "location": [
+      "DenseMap.h",
+      774,
+      58
+    ],
+    "entries": 31281367,
+    "visits": 88305890,
+    "repeated_at_least": 57024523,
+    "repeated_work": 570245230,
+    "own_before": 10,
+    "visits_per_entry": 2.8229549559007445
+  },
+  {
+    "unit": 1102,
+    "function": 45,
+    "symbol": "_ZNK5clang4Decl8getAttrsEv",
+    "label": "f45.b5",
+    "location": [
+      "DeclBase.h",
+      2837,
+      31
+    ],
+    "entries": 26144375,
+    "visits": 62527265,
+    "repeated_at_least": 36382890,
+    "repeated_work": 472977570,
+    "own_before": 13,
+    "visits_per_entry": 2.3916144486146638
+  },
+  {
+    "unit": 1102,
+    "function": 7,
+    "symbol": "_ZNK5clang4Decl13getASTContextEv",
+    "label": "f7.b5",
+    "location": [
+      "DeclBase.h",
+      2837,
+      31
+    ],
+    "entries": 28467173,
+    "visits": 64644923,
+    "repeated_at_least": 36177750,
+    "repeated_work": 470310750,
+    "own_before": 13,
+    "visits_per_entry": 2.2708585429259167
+  },
+  {
+    "unit": 1102,
+    "function": 45,
+    "symbol": "_ZNK5clang4Decl8getAttrsEv",
+    "label": "f45.b8",
+    "location": [
+      "DeclBase.h",
+      2120,
+      36
+    ],
+    "entries": 26144375,
+    "visits": 62527265,
+    "repeated_at_least": 36382890,
+    "repeated_work": 436594680,
+    "own_before": 12,
+    "visits_per_entry": 2.3916144486146638
+  },
+  {
+    "unit": 1102,
+    "function": 7,
+    "symbol": "_ZNK5clang4Decl13getASTContextEv",
+    "label": "f7.b8",
+    "location": [
+      "DeclBase.h",
+      2120,
+      36
+    ],
+    "entries": 28467173,
+    "visits": 64644923,
+    "repeated_at_least": 36177750,
+    "repeated_work": 434133000,
+    "own_before": 12,
+    "visits_per_entry": 2.2708585429259167
+  },
+  {
+    "unit": 1080,
+    "function": 735,
+    "symbol": "_ZN4llvm12DenseMapBaseINS_8DenseMapIPKN5clang4DeclEPNS_11SmallVectorIPNS2_4AttrELj4EEENS_12DenseMapInfoIS5_vEENS_6detail12DenseMapPairIS5_SA_EEEES5_SA_SC_SF_E24lookupOrInsertIntoBucketIRKS5_JEEENSt3__14pairIPSF_bEEOT_DpOT0_",
+    "label": "f735.b3",
+    "location": [
+      "DenseMap.h",
+      780,
+      28
+    ],
+    "entries": 31281367,
+    "visits": 57405353,
+    "repeated_at_least": 26123986,
+    "repeated_work": 417983776,
+    "own_before": 16,
+    "visits_per_entry": 1.835129295979936
+  },
+  {
+    "unit": 987,
+    "function": 56,
+    "symbol": "_ZNK5clang13SourceManager14getFileIDLocalEj",
+    "label": "f56.b12",
+    "location": [
+      "SourceManager.cpp",
+      890,
+      5
+    ],
+    "entries": 3634165,
+    "visits": 24022610,
+    "repeated_at_least": 20388445,
+    "repeated_work": 366992010,
+    "own_before": 18,
+    "visits_per_entry": 6.610214450912383
+  }
+]

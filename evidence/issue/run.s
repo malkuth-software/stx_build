@@ -1,0 +1,190 @@
+.text
+.p2align 7
+.globl _a53_stock
+_a53_stock:
+  .long 0xb9400088
+  .long 0xb9400029
+  .long 0xb940006a
+  .long 0xb940004b
+  .long 0x4b080129
+  .long 0x1b087d2c
+  .long 0x4b080148
+  .long 0xf940000a
+  .long 0x1b0c2d08
+  .long 0x4b09016b
+  .long 0x1b097d89
+  .long 0xb940014a
+  .long 0x1b0b7d0b
+  .long 0x3200012c
+  .long 0x4b090108
+  .long 0x1acc096b
+  .long 0x1b0a2160
+  .long 0xd65f03c0
+.p2align 7
+.globl _a53_control
+_a53_control:
+  .long 0xb9400088
+  .long 0xb9400029
+  .long 0xb940006a
+  .long 0xb9400041
+  .long 0x4b080129
+  .long 0x1b087d22
+  .long 0x4b080143
+  .long 0xf9400000
+  .long 0x1b020468
+  .long 0x4b090021
+  .long 0x1b097c49
+  .long 0xb940000a
+  .long 0x1b017d00
+  .long 0x32000121
+  .long 0x4b090108
+  .long 0x1ac10800
+  .long 0x1b0a2000
+  .long 0xd65f03c0
+.p2align 7
+.globl _a53_scheduled
+_a53_scheduled:
+  .long 0xb9400088
+  .long 0xb9400029
+  .long 0xb940006a
+  .long 0xb9400041
+  .long 0xf9400000
+  .long 0x4b080129
+  .long 0x4b080143
+  .long 0x1b087d22
+  .long 0xb940000a
+  .long 0x1b020468
+  .long 0x4b090021
+  .long 0x1b097c49
+  .long 0x1b017d00
+  .long 0x32000121
+  .long 0x4b090108
+  .long 0x1ac10800
+  .long 0x1b0a2000
+  .long 0xd65f03c0
+.p2align 7
+.globl _a55_stock
+_a55_stock:
+  .long 0xb9400088
+  .long 0xb9400029
+  .long 0xb940006a
+  .long 0xb940004b
+  .long 0x4b080129
+  .long 0x1b087d2c
+  .long 0x4b080148
+  .long 0x4b09016a
+  .long 0x1b0c2d08
+  .long 0x1b097d89
+  .long 0x1b0a7d0a
+  .long 0x3200012b
+  .long 0x4b090108
+  .long 0x1acb094a
+  .long 0xf940000b
+  .long 0xb940016b
+  .long 0x1b0b2140
+  .long 0xd65f03c0
+.p2align 7
+.globl _a55_control
+_a55_control:
+  .long 0xb9400088
+  .long 0xb9400029
+  .long 0xb940006a
+  .long 0xb9400041
+  .long 0x4b080129
+  .long 0x1b087d22
+  .long 0x4b080143
+  .long 0x4b09002a
+  .long 0x1b020468
+  .long 0x1b097c49
+  .long 0x1b0a7d0a
+  .long 0x32000121
+  .long 0x4b090108
+  .long 0x1ac1094a
+  .long 0xf9400000
+  .long 0xb9400000
+  .long 0x1b002140
+  .long 0xd65f03c0
+.p2align 7
+.globl _a55_scheduled
+_a55_scheduled:
+  .long 0xb9400088
+  .long 0xb9400029
+  .long 0xb940006a
+  .long 0xb9400041
+  .long 0xf9400000
+  .long 0x4b080129
+  .long 0x4b080143
+  .long 0x1b087d22
+  .long 0xb9400000
+  .long 0x1b020468
+  .long 0x4b09002a
+  .long 0x1b097c49
+  .long 0x1b0a7d0a
+  .long 0x32000121
+  .long 0x4b090108
+  .long 0x1ac1094a
+  .long 0x1b002140
+  .long 0xd65f03c0
+.p2align 7
+.globl _m4_stock
+_m4_stock:
+  .long 0xb9400088
+  .long 0xf9400009
+  .long 0xb940002a
+  .long 0xb940004b
+  .long 0xb940006c
+  .long 0x4b08018c
+  .long 0xb9400129
+  .long 0x4b08014a
+  .long 0x4b0a016d
+  .long 0x1b087d48
+  .long 0x1b0a7d0a
+  .long 0x3200014e
+  .long 0x1b082d88
+  .long 0x1b0d7d0b
+  .long 0x1ace096b
+  .long 0x4b0a0108
+  .long 0x1b092160
+  .long 0xd65f03c0
+.p2align 7
+.globl _m4_control
+_m4_control:
+  .long 0xb9400088
+  .long 0xf9400009
+  .long 0xb940002a
+  .long 0xb9400041
+  .long 0xb9400063
+  .long 0x4b080060
+  .long 0xb9400129
+  .long 0x4b08014a
+  .long 0x4b0a0022
+  .long 0x1b087d48
+  .long 0x1b0a7d0a
+  .long 0x32000143
+  .long 0x1b080400
+  .long 0x1b027c01
+  .long 0x1ac30821
+  .long 0x4b0a0008
+  .long 0x1b092020
+  .long 0xd65f03c0
+.p2align 7
+.globl _m4_scheduled
+_m4_scheduled:
+  .long 0xb9400088
+  .long 0xb940002a
+  .long 0xb9400063
+  .long 0xb9400041
+  .long 0xf9400009
+  .long 0x4b08014a
+  .long 0x4b080060
+  .long 0x1b087d48
+  .long 0xb9400129
+  .long 0x1b080400
+  .long 0x4b0a0022
+  .long 0x1b0a7d0a
+  .long 0x1b027c01
+  .long 0x32000143
+  .long 0x4b0a0008
+  .long 0x1ac30821
+  .long 0x1b092020
+  .long 0xd65f03c0

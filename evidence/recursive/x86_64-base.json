@@ -1,0 +1,500 @@
+{
+  "static": {
+    "visits": 1853216,
+    "events": 12754566,
+    "before": 21823767,
+    "after": 21172726,
+    "micro": 629921,
+    "group": 6818,
+    "calls": 14302,
+    "moved_calls": 15608,
+    "bindings": 4563,
+    "conditional": 836090,
+    "without_pressure_proof": 155167,
+    "changed": 190124,
+    "time_certificates": 879953,
+    "joint_certificates": 430229,
+    "guided_calls": 0
+  },
+  "weighted": {
+    "visits": 16037801204,
+    "events": 110325079915,
+    "before": 175600296207,
+    "after": 171508904592,
+    "micro": 4011707278,
+    "group": 39517730,
+    "calls": 40166607,
+    "moved_calls": 59038812,
+    "bindings": 204080468,
+    "conditional": 2890199145,
+    "without_pressure_proof": 1334089212,
+    "changed": 1276556591,
+    "time_certificates": 11885285297,
+    "joint_certificates": 4588629216,
+    "guided_calls": 0
+  },
+  "depths": {
+    "1": 1848932,
+    "2": 4282,
+    "3": 2
+  },
+  "leaves": {
+    "windows": 1455516,
+    "blocked": 219186,
+    "changed": 491648,
+    "accepted": 182999
+  },
+  "islands": {
+    "windows": 696283,
+    "blocked": 0,
+    "changed": 277858,
+    "accepted": 7190
+  },
+  "calls": {
+    "windows": 438430,
+    "blocked": 111291,
+    "changed": 99119,
+    "accepted": 10538
+  },
+  "observed": 125480,
+  "units": 891,
+  "architecture": "x86_64",
+  "samples": [
+    "0-syntax-Lexer.cpp.txt",
+    "1-syntax-Decl.cpp.txt",
+    "2-syntax-ParseExpr.cpp.txt",
+    "3-syntax-SemaLookup.cpp.txt",
+    "4-syntax-CGExpr.cpp.txt",
+    "5-object-dispatch.cpp.txt",
+    "6-object-encoder.cpp.txt",
+    "7-pch-program.hpp.txt"
+  ],
+  "workloads": [
+    {
+      "visits": 1254739020,
+      "events": 8553732346,
+      "before": 13628233147,
+      "after": 13300620282,
+      "micro": 321707574,
+      "group": 2796285,
+      "calls": 3109006,
+      "moved_calls": 4418103,
+      "bindings": 17930604,
+      "conditional": 232307509,
+      "without_pressure_proof": 109924951,
+      "changed": 102052894,
+      "time_certificates": 918122805,
+      "joint_certificates": 353285809,
+      "guided_calls": 0
+    },
+    {
+      "visits": 2259762828,
+      "events": 15486241197,
+      "before": 24688527673,
+      "after": 24089818974,
+      "micro": 587391875,
+      "group": 5544882,
+      "calls": 5771942,
+      "moved_calls": 8364195,
+      "bindings": 26467481,
+      "conditional": 415593345,
+      "without_pressure_proof": 189549424,
+      "changed": 183738413,
+      "time_certificates": 1664729999,
+      "joint_certificates": 638339763,
+      "guided_calls": 0
+    },
+    {
+      "visits": 3433030101,
+      "events": 23754734995,
+      "before": 37773527796,
+      "after": 36919249039,
+      "micro": 837676546,
+      "group": 8057580,
+      "calls": 8544631,
+      "moved_calls": 12390851,
+      "bindings": 42505687,
+      "conditional": 608886089,
+      "without_pressure_proof": 277662145,
+      "changed": 267038368,
+      "time_certificates": 2562098543,
+      "joint_certificates": 994924223,
+      "guided_calls": 0
+    },
+    {
+      "visits": 3340088881,
+      "events": 22965084573,
+      "before": 36638245426,
+      "after": 35799742962,
+      "micro": 822487189,
+      "group": 7420769,
+      "calls": 8594506,
+      "moved_calls": 12190265,
+      "bindings": 42498615,
+      "conditional": 605452425,
+      "without_pressure_proof": 274307574,
+      "changed": 263352041,
+      "time_certificates": 2477159614,
+      "joint_certificates": 953725660,
+      "guided_calls": 0
+    },
+    {
+      "visits": 4709643143,
+      "events": 32488803008,
+      "before": 51668715525,
+      "after": 50488455678,
+      "micro": 1158115902,
+      "group": 10312994,
+      "calls": 11830951,
+      "moved_calls": 16812231,
+      "bindings": 61012525,
+      "conditional": 839089285,
+      "without_pressure_proof": 383855176,
+      "changed": 367889741,
+      "time_certificates": 3510391789,
+      "joint_certificates": 1358514727,
+      "guided_calls": 0
+    },
+    {
+      "visits": 276943488,
+      "events": 1874029159,
+      "before": 2978644480,
+      "after": 2903246704,
+      "micro": 74296805,
+      "group": 549151,
+      "calls": 551820,
+      "moved_calls": 746016,
+      "bindings": 3442680,
+      "conditional": 50491053,
+      "without_pressure_proof": 25057819,
+      "changed": 22962504,
+      "time_certificates": 201523375,
+      "joint_certificates": 78175668,
+      "guided_calls": 0
+    },
+    {
+      "visits": 484837860,
+      "events": 3285737723,
+      "before": 5264497782,
+      "after": 5138173905,
+      "micro": 124148813,
+      "group": 961681,
+      "calls": 1213383,
+      "moved_calls": 1575680,
+      "bindings": 7621646,
+      "conditional": 89278050,
+      "without_pressure_proof": 44024510,
+      "changed": 40195803,
+      "time_certificates": 353835263,
+      "joint_certificates": 135740755,
+      "guided_calls": 0
+    },
+    {
+      "visits": 278755883,
+      "events": 1916716914,
+      "before": 2959904378,
+      "after": 2869597048,
+      "micro": 85882574,
+      "group": 3874388,
+      "calls": 550368,
+      "moved_calls": 2541471,
+      "bindings": 2601230,
+      "conditional": 49101389,
+      "without_pressure_proof": 29707613,
+      "changed": 29326827,
+      "time_certificates": 197423909,
+      "joint_certificates": 75922611,
+      "guided_calls": 0
+    }
+  ],
+  "call_graph": [
+    {
+      "sample": "0-syntax-Lexer.cpp.txt",
+      "ambiguous_or_missing_calls": 8812196,
+      "observed_functions": 7185,
+      "components": 6059,
+      "recursive_components": 139,
+      "recursive_members": 1265,
+      "largest_cycle": 546,
+      "depth": 41,
+      "matched_edges": 19173,
+      "matched_calls": 186002145,
+      "inconsistent": 0,
+      "excluded_calls": 0,
+      "without_entries": 0,
+      "exclusive": [
+        13628233147,
+        13300620282
+      ],
+      "expanded": [
+        13628233147.000002,
+        13300620282.000002
+      ]
+    },
+    {
+      "sample": "1-syntax-Decl.cpp.txt",
+      "ambiguous_or_missing_calls": 14900000,
+      "observed_functions": 7240,
+      "components": 6083,
+      "recursive_components": 145,
+      "recursive_members": 1302,
+      "largest_cycle": 566,
+      "depth": 42,
+      "matched_edges": 19514,
+      "matched_calls": 325431884,
+      "inconsistent": 0,
+      "excluded_calls": 0,
+      "without_entries": 0,
+      "exclusive": [
+        24688527673,
+        24089818974
+      ],
+      "expanded": [
+        24688527673.0,
+        24089818974.000004
+      ]
+    },
+    {
+      "sample": "2-syntax-ParseExpr.cpp.txt",
+      "ambiguous_or_missing_calls": 22413339,
+      "observed_functions": 7315,
+      "components": 6135,
+      "recursive_components": 145,
+      "recursive_members": 1325,
+      "largest_cycle": 574,
+      "depth": 41,
+      "matched_edges": 19774,
+      "matched_calls": 486217346,
+      "inconsistent": 0,
+      "excluded_calls": 0,
+      "without_entries": 0,
+      "exclusive": [
+        37773527796,
+        36919249039
+      ],
+      "expanded": [
+        37773527796.0,
+        36919249039.0
+      ]
+    },
+    {
+      "sample": "3-syntax-SemaLookup.cpp.txt",
+      "ambiguous_or_missing_calls": 22171609,
+      "observed_functions": 7319,
+      "components": 6148,
+      "recursive_components": 146,
+      "recursive_members": 1317,
+      "largest_cycle": 569,
+      "depth": 41,
+      "matched_edges": 19755,
+      "matched_calls": 484108721,
+      "inconsistent": 0,
+      "excluded_calls": 0,
+      "without_entries": 0,
+      "exclusive": [
+        36638245426,
+        35799742962
+      ],
+      "expanded": [
+        36638245426.0,
+        35799742962.0
+      ]
+    },
+    {
+      "sample": "4-syntax-CGExpr.cpp.txt",
+      "ambiguous_or_missing_calls": 30706659,
+      "observed_functions": 7389,
+      "components": 6200,
+      "recursive_components": 146,
+      "recursive_members": 1335,
+      "largest_cycle": 578,
+      "depth": 41,
+      "matched_edges": 20099,
+      "matched_calls": 675724371,
+      "inconsistent": 0,
+      "excluded_calls": 0,
+      "without_entries": 0,
+      "exclusive": [
+        51668715525,
+        50488455678
+      ],
+      "expanded": [
+        51668715525.0,
+        50488455678.0
+      ]
+    },
+    {
+      "sample": "5-object-dispatch.cpp.txt",
+      "ambiguous_or_missing_calls": 2026553,
+      "observed_functions": 7360,
+      "components": 6341,
+      "recursive_components": 136,
+      "recursive_members": 1155,
+      "largest_cycle": 458,
+      "depth": 46,
+      "matched_edges": 18353,
+      "matched_calls": 37278076,
+      "inconsistent": 0,
+      "excluded_calls": 0,
+      "without_entries": 0,
+      "exclusive": [
+        2978644480,
+        2903246704
+      ],
+      "expanded": [
+        2978644479.9999995,
+        2903246704.0000005
+      ]
+    },
+    {
+      "sample": "6-object-encoder.cpp.txt",
+      "ambiguous_or_missing_calls": 4510739,
+      "observed_functions": 8087,
+      "components": 6873,
+      "recursive_components": 153,
+      "recursive_members": 1367,
+      "largest_cycle": 546,
+      "depth": 43,
+      "matched_edges": 20639,
+      "matched_calls": 69824268,
+      "inconsistent": 0,
+      "excluded_calls": 0,
+      "without_entries": 0,
+      "exclusive": [
+        5264497782,
+        5138173905
+      ],
+      "expanded": [
+        5264497782.0,
+        5138173905.0
+      ]
+    },
+    {
+      "sample": "7-pch-program.hpp.txt",
+      "ambiguous_or_missing_calls": 2463298,
+      "observed_functions": 6732,
+      "components": 5891,
+      "recursive_components": 117,
+      "recursive_members": 958,
+      "largest_cycle": 376,
+      "depth": 44,
+      "matched_edges": 16252,
+      "matched_calls": 37870668,
+      "inconsistent": 0,
+      "excluded_calls": 0,
+      "without_entries": 0,
+      "exclusive": [
+        2959904378,
+        2869597048
+      ],
+      "expanded": [
+        2959904378.0,
+        2869597048.0
+      ]
+    }
+  ],
+  "top_source": [
+    {
+      "unit": 1271,
+      "symbol": "_ZN5clang20OverloadCandidateSet12addCandidateEjN4llvm15MutableArrayRefINS_26ImplicitConversionSequenceEEE",
+      "weighted_estimate": 14107564,
+      "hot_block": "f209.b19",
+      "visits": 7053782
+    },
+    {
+      "unit": 963,
+      "symbol": "_ZNK5clang17DiagnosticsEngine12DiagStateMap6lookupERNS_13SourceManagerENS_14SourceLocationE",
+      "weighted_estimate": 8417160,
+      "hot_block": "f24.b2",
+      "visits": 8417160
+    },
+    {
+      "unit": 1198,
+      "symbol": "_ZN5clang8DeclSpec6FinishERNS_4SemaERKNS_14PrintingPolicyE",
+      "weighted_estimate": 7197390,
+      "hot_block": "f62.b0",
+      "visits": 1199565
+    },
+    {
+      "unit": 1274,
+      "symbol": "_ZN5clang13TreeTransformIN12_GLOBAL__N_120TemplateInstantiatorEE25TransformTemplateArgumentERKNS_19TemplateArgumentLocERS4_b",
+      "weighted_estimate": 3865642,
+      "hot_block": "f175.b25",
+      "visits": 1682556
+    },
+    {
+      "unit": 1562,
+      "symbol": "_ZN4llvm15BitstreamWriter10EmitRecordINS_15SmallVectorImplIyEEEEvjRKT_j",
+      "weighted_estimate": 3244222,
+      "hot_block": "f35.b7",
+      "visits": 1579561
+    },
+    {
+      "unit": 1271,
+      "symbol": "_ZN5clang4Sema25CheckTemplateArgumentListEPNS_12TemplateDeclEPNS_21TemplateParameterListENS_14SourceLocationERNS_24TemplateArgumentListInfoERKNS_16DefaultArgume",
+      "weighted_estimate": 2310332,
+      "hot_block": "f152.b140",
+      "visits": 2288520
+    },
+    {
+      "unit": 1235,
+      "symbol": "_ZN5clang20OverloadCandidateSetD2Ev",
+      "weighted_estimate": 1731502,
+      "hot_block": "f478.b0",
+      "visits": 1731502
+    },
+    {
+      "unit": 990,
+      "symbol": "_ZN5clang22StackExhaustionHandler26warnOnStackNearlyExhaustedENS_14SourceLocationE",
+      "weighted_estimate": 1618184,
+      "hot_block": "f1.b0",
+      "visits": 1618184
+    },
+    {
+      "unit": 1110,
+      "symbol": "_ZNK5clang12TemplateDecl24getAssociatedConstraintsERN4llvm15SmallVectorImplINS_20AssociatedConstraintEEE",
+      "weighted_estimate": 1436515,
+      "hot_block": "f17.b0",
+      "visits": 1436515
+    },
+    {
+      "unit": 1260,
+      "symbol": "_ZN5clang4Sema20AddOverloadCandidateEPNS_12FunctionDeclENS_14DeclAccessPairEN4llvm8ArrayRefIPNS_4ExprEEERNS_20OverloadCandidateSetEbbbbNS_8CallExpr11ADLCallKind",
+      "weighted_estimate": 1150432,
+      "hot_block": "f120.b74",
+      "visits": 916056
+    }
+  ],
+  "top_work": [
+    {
+      "unit": 987,
+      "symbol": "_ZN4llvm12DenseMapBaseINS_8DenseMapIN5clang6FileIDENSt3__14pairIS3_jEENS_12DenseMapInfoIS3_vEENS_6detail12DenseMapPairIS3_S6_EEEES3_S6_S8_SB_E24lookupOrInsertIn",
+      "weighted_work": 7512476564
+    },
+    {
+      "unit": 1102,
+      "symbol": "_ZN5clang4Decl19castFromDeclContextEPKNS_11DeclContextE",
+      "weighted_work": 4949309750
+    },
+    {
+      "unit": 963,
+      "symbol": "_ZNK5clang17DiagnosticsEngine12DiagStateMap7getFileERNS_13SourceManagerENS_6FileIDE",
+      "weighted_work": 3586197081
+    },
+    {
+      "unit": 1080,
+      "symbol": "_ZN4llvm12DenseMapBaseINS_8DenseMapIPKN5clang4DeclEPNS_11SmallVectorIPNS2_4AttrELj4EEENS_12DenseMapInfoIS5_vEENS_6detail12DenseMapPairIS5_SA_EEEES5_SA_SC_SF_E24",
+      "weighted_work": 3262576362
+    },
+    {
+      "unit": 1102,
+      "symbol": "_ZNK5clang4Decl13getASTContextEv",
+      "weighted_work": 3049919757
+    },
+    {
+      "unit": 1052,
+      "symbol": "_ZN5clang12Preprocessor3LexERNS_5TokenE",
+      "weighted_work": 3031099404
+    }
+  ]
+}
