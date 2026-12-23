@@ -6,7 +6,7 @@ The [live scheduler experiment](scheduler/README.md) puts Priroda in charge of t
 
 Find where a C++ program waits and check which source changes might help. Inspect optimized LLVM IR, reconstruct one recorded invocation, compare alternative costs at the same call boundary and see which delays reach the caller. Use the tool on demand in an isolated build.
 
-[Recursive analysis](docs/recursive.md) · [Compiler measurements](docs/clang-results.md) · [Instruction viewer](docs/explorer.md) · [First Clang study](docs/clang.md) · [Pricing commands](docs/dna.md) · [Model and limits](docs/model.md) · [Design](DESIGN.md) · [Contributor rules](AGENTS.md)
+[Recursive analysis](docs/recursive.md) · [Fence costs](docs/fences.md) · [Compiler measurements](docs/clang-results.md) · [Instruction viewer](docs/explorer.md) · [First Clang study](docs/clang.md) · [Pricing commands](docs/dna.md) · [Model and limits](docs/model.md) · [Design](DESIGN.md) · [Contributor rules](AGENTS.md)
 
 ## From a repeated block to a Clang refactor
 
