@@ -1,5 +1,7 @@
 # stx_priroda
 
+The [live scheduler](docs/ready.md) chooses the next instruction from a compiler's ready queue. It carries a second clock for possible transport delays, with stable incoming order on ties. The [Clang experiment](https://github.com/malkuth-software/stx_analysis/tree/main/scheduler) measures both compile cost and the resulting program.
+
 **[When an Early Load Matters](paper/priroda.pdf)** · [TeX and reproducibility files](paper/README.md). The revised paper traces the project from slow builds to a 19-operation graph with ten million dependency-valid orders. It shows why LLVM reproduced the original Arm64 order and how ideas from job shops, cutting stock and railway dispatch shaped Priroda. A separate experiment tests what an out-of-order processor can hide.
 
 Turn a fixed instruction stream into a reusable cost model. Ask what changes if a call moves, a load arrives earlier, an ordering dependency is added, or a helper is replaced. The encoder returns a price and leaves the order and source alone.
