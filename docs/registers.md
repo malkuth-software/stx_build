@@ -136,6 +136,40 @@ These are kept:
 2. **Run time.** Twelve rounds under the lock: d with greedy against d with budget, with the renamed stock for noise.
 3. **Stock bytes without switches, determinism over two runs, and the tests plain and sanitized.**
 
+### What the build added to the design
+
+The code is scheduler/llvm/budget.cpp (the solver, which knows no LLVM) and the third version's part of scheduler/llvm/registers.cpp. It follows the design above, and adds these details, each forced by the twelve Clang files or by the lower bound:
+
+- **Two points per instruction.** Each instruction has a use side and a definition side. A value read for the last time takes the use side only, a definition takes the definition side, and a value live through takes both. So the budget at an instruction is what is live as it reads or as it writes. Only a call's definition side is across the call: its budget is the callee-saved count.
+- **One state for a loop a value passes unused.** In a pair, a value live through a child and unused in it is one place over all that child's points, priced also by the duals of the grandchildren under it. The final plan therefore keeps such a value in a register through the whole loop, or in memory through all of it. This is what makes the grandparent's lower bound hold for the plan that is bound: with a different state in places, a plan could undercut the curve.
+- **Curves at the full callee-saved count.** Every budget depends on the callee-saved count m and the units kept through h only by m − h. A curve is computed once, at the full count M, over h = 0…H+M, and read at h + M − m. The first build computed it at M and read it at h. The root's choice of m then did not see what deep loops would lose with fewer registers: one DenseMap move kept m at 0 and put a recomputation 400 visits deep.
+- **Fewer curve points, still a bound.** A curve is solved at h = 0…4 and then at steps of half again. Between two solved points it keeps the lower point's bound, which is still a lower bound because the least cost never falls as h grows.
+- **Decisions use repaired costs.** Each curve also carries the repaired plan's cost. The choice of m and a pair's repaired cost use that, while the bound uses only the dual value.
+- **Leaving a level, valid memory does no harm.** In the down pass, a place where a value enters a level takes both its residence and its memory's validity from the level around. Where it leaves, it takes its residence, and memory's validity only where the level around relies on it. The level around bounds a grandchild without imposing a state at its edges, so it can mark memory invalid on leaving where the child cannot lose validity without a definition.
+- **Price steps.** λ and μ move by Polyak's step towards the best repaired cost, halved after three steps without a better bound, in integer arithmetic. λ is capped at 2^24 per point, so that no sum of prices reaches the cost that forbids. The bound is at least zero, since every cost is. The first build used a fixed schedule, and its dual values fell far below zero.
+- **The repair ranks before it cuts.** At a point over its budget, candidates are ranked by what their neighbours alone say lowering costs: a raising back, and a store if memory is not yet valid. Only the candidate chosen is cut exactly. This, and 16 price steps (8 for curves), brought compile time from 33 times greedy's to 2–9 times on the files tried.
+- **Binding.** Regions across a call go first, since only the chosen callee-saved registers suit them; then the levels top-down along the line. The registers of copy partners are hints. The count model cannot see register identity. A region that crosses one call needs a callee-saved register over its whole life, so eleven such regions can overlap away from any call although no call has more than ten across it. Where no register fits, the budget is one unit less on that region's points and the whole plan is solved again (the design's "λ raised by one step", applied to the budget). The fourth try splits the region along the line into parts that each find a register, with a forced move where two parts meet, never across a critical edge that was not split. Splitting at once put moves in hot blocks: in `MachineSchedulerBase::scheduleRegions` they were 6,770 of the 6,953 visits per entry of copies above greedy's.
+- **Residences as code.** Each region becomes a register of its own. A memory register receives the stores, as copies, and gives the raisings, and is then spilled by LLVM's spiller, so the copies become stores and reloads in the original's stack slot. A recomputation is LLVM's `reMaterialize` of the original's definition at the raising. A recomputable definition left without readers is removed: AArch64's pseudo expansion turns a dead `MOVi64imm` into a lone `MOVK` that reads an undefined register. At one anchor, changes go in three passes: at the top of a block an edge reaches, inside blocks, at the end of a block an edge leaves.
+- **Values with lane-tracked sub-ranges** are held in a register at every place.
+
+### What it showed
+
+Twelve Clang files with `-verify-machineinstrs`, weighted by LLVM's estimated block frequencies, in visits per entry (bootstrap/results/registers-budget-2026-12-23.txt). The target's sum is spills + reloads + copies + recomputations. The saves are the callee-saved saves, two instructions per register written, per entry.
+
+| Order, allocator | Spills | Reloads | Copies | Recomputations | Sum | With saves |
+|---|---|---|---|---|---|---|
+| LLVM's, greedy | 2,684.7 | 9,261.0 | 244,258.1 | 0 | 256,203.8 | 280,965.8 |
+| LLVM's, budget | 7,894.3 | 13,296.0 | 242,758.4 | 3,045.2 | 266,993.9 (+4.2%) | 279,945.9 (−0.4%) |
+| d, greedy | 2,361.3 | 8,663.2 | 244,884.2 | 0 | 255,908.6 | 280,680.6 |
+| d, budget | 7,568.0 | 12,753.1 | 243,412.2 | 3,080.9 | 266,814.2 (+4.3%) | 279,722.2 (−0.3%) |
+
+- **Coverage.** In LLVM's order the plan was bound in 2,960 of 3,049 functions. 87 went to greedy before any code changed (binding 54, plan 32, class 1), and 2 were abandoned after the residences had become code.
+- **The bound held.** The lower bound was at most the plan's cost in every planned function.
+- **Forced moves.** 2,884 in LLVM's order (1,211.8 visits per entry), against the second version's 64,123 edge copies.
+- **Compile time.** 274.8 seconds against greedy's 32.0 over the twelve files (8.6 times); ValueTracking 55.8 against 4.7, Verifier 81.6 against 5.8.
+
+The target's sum is not met. The model prices a callee-saved register at its save and restore and trades it against stores and reloads in colder blocks: spills are about three times greedy's and saves half. With the saves counted, the third version is slightly below greedy in both orders, by 0.4% and 0.3%. Run time was not measured.
+
 ## The second version, bottom-up by loops (`STX_REGISTERS=loops`)
 
 The owner, 2026-12-23, asked whether to rebuild the allocator bottom-up by loops, inner loops solved first with their register cost passed up: "Rebuild bottom-up". This section is the design, written before the code.

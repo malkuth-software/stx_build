@@ -87,7 +87,7 @@ def static(job):
     p=subprocess.run(['nice',*c],cwd=d,env=environment(o,a,True,obj.stem),capture_output=True,text=True)
     elapsed=time.monotonic()-began
     if p.returncode: raise RuntimeError(f'{w} {o} {a} failed:\n'+p.stderr[-4000:])
-    functions={}; totals={}; slide=collections.Counter(); spread=collections.Counter(); per={}; loops={}; budget={}
+    functions={}; totals={}; slide=collections.Counter(); spread=collections.Counter(); per={}; loops={}; planned={}
     for line in p.stderr.splitlines():
         t=line.split()
         if t and t[0]=='SLIDE':
@@ -120,14 +120,14 @@ def static(job):
             for k,v in zip(t[1::2],t[2::2]): totals['moves_'+k]=totals.get('moves_'+k,0)+int(v)
         elif t and t[0]=='STX-BUDGET':
             rest=t[3:]
-            budget[t[1]]=dict(status=t[2],**{k:int(v) for k,v in zip(rest[0::2],rest[1::2])})
+            planned[t[1]]=dict(status=t[2],**{k:int(v) for k,v in zip(rest[0::2],rest[1::2])})
         elif t and t[0]=='STX-LOOPS':
             loops[t[1]]={k:int(v) for k,v in zip(t[2::2],t[3::2])}
         elif t and t[0]=='STX-LOOPS-INSIDE':
             totals.setdefault('inside_list',[]).append(t[1:])
         elif t and t[0]=='STX-REGISTERS-ABANDONED':
             totals.setdefault('abandoned_list',[]).append(t[1:])
-    return dict(file=w,order=o,alloc=a,kinds=kinds(obj),functions=functions,totals=totals,slide=dict(slide),loops=loops,budget=budget,elapsed=elapsed,
+    return dict(file=w,order=o,alloc=a,kinds=kinds(obj),functions=functions,totals=totals,slide=dict(slide),loops=loops,budget=planned,elapsed=elapsed,
                 spread={f'{k[0]}|{k[1]}':v for k,v in spread.items()},per={k:dict(v) for k,v in per.items()},
                 digest=subprocess.check_output(['shasum','-a','256',obj],text=True).split()[0])
 
@@ -177,7 +177,7 @@ def report_static(res):
     for k in keys: print(f"{k:24}"+''.join(f"{K[v][k]:>10} {K[v][k]-K[base][k]:+7}" for v in VERSIONS))
     print('\nallocator counts by who allocated the function (greedy counts its remarks the same way)')
     for v in VERSIONS:
-        for who in('greedy','own','loops','abandoned'):
+        for who in('greedy','own','loops','budget','abandoned'):
             n=A[v][(who,'functions')]
             if not n: continue
             print(f"  {v[0]+'+'+v[1]:16} {who:9} functions {n:6}  "+'  '.join(f"{k} {A[v][(who,k)]}" for k in('copies','spills','reloads','folded_spills','folded_reloads'))
@@ -246,7 +246,7 @@ def budget_report(res,F):
         print(f'\nbudget {v[0]}: functions by status',dict(sorted(status.items())))
         tot=collections.Counter()
         for c in B.values():
-            for k in ('raises','stores','remats','remat_weight','forced','moved','extra','dead','solves','tries'): tot[k]+=c.get(k,0)
+            for k in ('raises','stores','remats','remat_weight','forced','forced_weight','moved','extra','dead','solves','tries'): tot[k]+=c.get(k,0)
         print('  totals',dict(tot))
         rows=[]; bad=0; floor=[]
         for (w,n),c in B.items():

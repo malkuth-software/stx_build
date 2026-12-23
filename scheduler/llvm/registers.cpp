@@ -3414,21 +3414,36 @@ bool Assignment::budget_realize(const std::vector<Region>& regions,const std::ve
     }
     // A recomputable value lowered right after its definition and read
     // there by nothing leaves that definition dead: it goes.
+    // Removing one can leave the piece its move read without readers too,
+    // so this runs until nothing changes.
+    bool removed=true;
+    for (std::size_t round=0U;removed && round<=regions.size();++round) {
+    removed=false;
     for (std::uint32_t r=0U;r<regions.size();++r) {
         if (!piece[r] || !(*MRI).use_nodbg_empty(piece[r])) continue;
         llvm::SmallVector<MachineInstr*,4> dead{};
         bool removable=true;
         for (MachineInstr& definition : (*MRI).def_instructions(piece[r])) {
-            if (!info.isTriviallyReMaterializable(definition) || definition.getNumDefs()!=1U) removable=false;
+            // Its raisings and moves (copies the realization put there) or
+            // a recomputable definition: nothing reads what they write.
+            bool ours=false;
+            for (const MachineInstr* made : inserted) ours=ours || made==&definition;
+            const bool copy=ours && definition.isFullCopy();
+            if (!copy && (!info.isTriviallyReMaterializable(definition) || definition.getNumDefs()!=1U)) removable=false;
             dead.push_back(&definition);
         }
         if (!removable) continue;
         for (MachineInstr* definition : dead) {
+            for (MachineInstr*& made : inserted) {
+                if (made==definition) made=nullptr;
+            }
             (*LIS).RemoveMachineInstrFromMaps(*definition);
             (*definition).eraseFromParent();
             ++budget_counts_.dead;
         }
         piece[r]=Register();
+        removed=true;
+    }
     }
     // Intervals from the code.
     std::vector<Register> spill{};

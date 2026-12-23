@@ -1,0 +1,186 @@
+# Priroda's third allocator (STX_REGISTERS=budget), 2026-12-23. M4, compiler at d59ccc7 (plus the study's report fixes), twelve Clang 23.1.7 files, -verify-machineinstrs.
+# Commands, on the M4 in /Volumes/Storage/priroda/regalloc with env.sh sourced:
+#   python3 guard.py b.log nice python3 -B tree/bootstrap/tools/compiler.py $STOCK tree/scheduler core engine shaper --reuse --llc
+#   REGISTERS_OUT=study-budget python3 guard.py study-budget.log python3 -B tree/bootstrap/study/registers.py static --verify versions:off+greedy,off+budget,d+greedy,d+budget
+# off is LLVM's order (STX_SHAPING=demands); d is STX_SHAPING=demands STX_READY=live. Weighted by LLVM's estimated block frequencies, visits per entry.
+
+the target's sum (weighted spills + reloads + copies + recomputations), and with the callee-saved saves (two instructions per register written, per entry)
+                 spills     reloads    copies       recomputations  sum                saves      sum with saves
+  off greedy     2,684.7    9,261.0    244,258.1        0.0         256,203.8          24,762.0   280,965.8
+  off budget     7,894.3   13,296.0    242,758.4    3,045.2         266,993.9 (+4.2%)  12,952.0   279,945.9 (-0.4%)
+  d   greedy     2,361.3    8,663.2    244,884.2        0.0         255,908.6          24,772.0   280,680.6
+  d   budget     7,568.0   12,753.1    243,412.2    3,080.9         266,814.2 (+4.3%)  12,908.0   279,722.2 (-0.3%)
+budget counts every allocator's functions: those it planned and the ones it left to greedy (87 in LLVM's order, 82 in d) or abandoned (2).
+The target is not met; run time was not measured.
+
+compile time, wall seconds over the twelve files (the study compiles with stats on, four jobs at once):
+  off greedy 32.0, off budget 274.8 (8.6x); d greedy 32.2, d budget 281.9 (8.8x).
+  per file, LLVM's order, greedy / budget: Decl 2.1/3.2, ValueTracking 4.7/55.8, Diagnostic 1.0/4.1, CGExpr 3.6/23.3,
+  MachineScheduler 1.9/5.0, Verifier 5.8/81.6, Lexer 1.6/7.5, PPExpressions 1.0/43.3, MCAssembler 0.6/1.4, ParseExpr 3.4/14.2,
+  SemaStmt 4.7/28.1, APInt 1.6/7.3.
+
+forced moves (the second version left 64,123 edge copies, each a move unless its two sides shared a register):
+  LLVM's order 2,884 forced moves, 1,211.8 visits per entry; d 2,209, 1,126.6.
+
+the report of the study run follows. "greedy" in the per-function lists is greedy's cost in the same model: weighted spills and
+reloads, and 2 instructions (512 in 1/256 visits) per callee-saved register written.
+
+static instructions, all twelve objects
+                                off+greedy        off+budget          d+greedy          d+budget
+total                       383253  +0.00%    391850  +2.24%    383332  +0.02%    392314  +2.36%
+mov reg                      30851      +0     24018   -6833     30898     +47     24077   -6774
+subs                           998      +0       990      -8       998      +0       990      -8
+cmp                          20189      +0     20195      +6     20180      -9     20205     +16
+ldp                           2816      +0      3172    +356      2816      +0      3182    +366
+stp                           4791      +0      5105    +314      4796      +5      5119    +328
+ldp [sp]                     14403      +0     10360   -4043     14433     +30     10375   -4028
+stp [sp]                      9459      +0      7517   -1942      9460      +1      7512   -1947
+ldr [sp]                      6397      +0     13063   +6666      6400      +3     13111   +6714
+str [sp]                      5759      +0      9750   +3991      5760      +1      9751   +3992
+nop                           1231      +0      1307     +76      1250     +19      1355    +124
+(targets)                    50996      +0     51586    +590     50974     -22     51592    +596
+b                            11680      +0     11624     -56     11668     -12     11633     -47
+branches (all kinds)         48855      +0     48813     -42     48846      -9     48834     -21
+  largest other changes
+ldur                          4895      +0      7705   +2810      4890      -5      7751   +2856
+add                          27396      +0     29928   +2532     27373     -23     29874   +2478
+sub                           9418      +0     11714   +2296      9419      +1     11770   +2352
+stur                          2426      +0      4103   +1677      2422      -4      4147   +1721
+mov                          21574      +0     21221    -353     21581      +7     21252    -322
+ret                           4464      +0      4700    +236      4472      +8      4714    +250
+sturh                          242      +0       373    +131       242      +0       392    +150
+strh                          1445      +0      1334    -111      1448      +3      1322    -123
+sturb                          136      +0       241    +105       136      +0       245    +109
+ldurb                          211      +0       294     +83       211      +0       302     +91
+
+allocator counts by who allocated the function (greedy counts its remarks the same way)
+allocator counts by who allocated the function (greedy counts its remarks the same way)
+  off+greedy       greedy    functions   3049  copies 37429  spills 877  reloads 1614  folded_spills 0  folded_reloads 1  weighted (visits per entry) copies 244258.1  spills 2684.7  reloads 9261.0
+  off+budget       greedy    functions     87  copies 7982  spills 504  reloads 1048  folded_spills 0  folded_reloads 0  weighted (visits per entry) copies 150547.9  spills 2490.9  reloads 8714.3
+  off+budget       abandoned functions      2  copies 303  spills 18  reloads 22  folded_spills 0  folded_reloads 0  weighted (visits per entry) copies 34.7  spills 2.0  reloads 1.5
+  d+greedy         greedy    functions   3049  copies 37494  spills 879  reloads 1608  folded_spills 0  folded_reloads 1  weighted (visits per entry) copies 244884.2  spills 2361.3  reloads 8663.2
+  d+budget         greedy    functions     82  copies 7457  spills 456  reloads 896  folded_spills 0  folded_reloads 0  weighted (visits per entry) copies 149052.7  spills 2162.8  reloads 8147.4
+  d+budget         abandoned functions      2  copies 290  spills 18  reloads 20  folded_spills 0  folded_reloads 0  weighted (visits per entry) copies 33.4  spills 2.3  reloads 1.3
+
+machine stage: winning plans priced for moves, refused, moves counted (plan, LLVM-like reference)
+budget off: functions by status {'assign': 2, 'binding': 54, 'class': 1, 'ok': 2960, 'plan': 32}
+  totals {'raises': 16088, 'stores': 12046, 'remats': 921, 'remat_weight': 779580, 'forced': 2884, 'forced_weight': 310230, 'moved': 3640, 'extra': 3530, 'dead': 361, 'solves': 39098, 'tries': 3659}
+  functions ok 2960; lower above plan in 0; sum lower 12540.2 plan 20148.4 greedy 23553.8 (visits per entry)
+  largest gaps (plan - lower), visits per entry: lower, plan, greedy
+       755.7      294.8    1050.5     145.2  CodeGen/MachineScheduler.cpp _ZN4llvm11impl_detail20MachineSchedulerBase15scheduleRegionsERNS_17Sch
+       432.5        2.6     435.1       6.0  IR/Verifier.cpp        _ZN4llvm12DenseMapBaseINS_13SmallDenseMapIjNS_6detail13DenseSetEmptyEL
+       432.5        1.2     433.8       6.0  CodeGen/MachineScheduler.cpp _ZN4llvm12DenseMapBaseINS_8DenseMapIjNSt3__14pairIjjEENS_12DenseMapInf
+       400.0        1.2     401.2       4.0  Basic/Diagnostic.cpp   _ZN4llvm12DenseMapBaseINS_8DenseMapIjN5clang17DiagnosticMappingENS_12D
+       400.0        1.2     401.2       4.0  Basic/Diagnostic.cpp   _ZN4llvm12DenseMapBaseINS_8DenseMapIjPKNS_15SpecialCaseList7SectionENS
+       400.0        1.2     401.2       4.0  IR/Verifier.cpp        _ZN4llvm12DenseMapBaseINS_8DenseMapIjPNS_15DILocalVariableENS_12DenseM
+       155.0       16.0     171.0      97.0  Sema/SemaStmt.cpp      _ZNSt3__111__sort_heapB9nqn210106INS_17_ClassicAlgPolicyERNS_6__lessIv
+       130.8       10.0     140.8      22.0  IR/Verifier.cpp        _ZN12_GLOBAL__N_18Verifier20verifyAttributeTypesEN4llvm12AttributeSetE
+        88.7       18.0     106.7      94.4  IR/Verifier.cpp        _ZN12_GLOBAL__N_18Verifier6verifyERKN4llvm8FunctionE
+        75.4       10.0      85.4      32.6  Basic/Diagnostic.cpp   _ZL25EscapeStringForDiagnosticN4llvm9StringRefERNS_15SmallVectorImplIc
+        71.2       23.6      94.9      64.5  CodeGen/MachineScheduler.cpp _ZN4llvm8DenseMapIjNS_11SmallVectorIN12_GLOBAL__N_124BaseMemOpClusterM
+        69.8       15.9      85.7      42.9  Basic/Diagnostic.cpp   _ZN5clang17DiagnosticsEngine25setDiagSuppressionMappingERN4llvm12Memor
+  functions where greedy costs no more than our lower bound: 629
+   lower     294.8 greedy     145.2  CodeGen/MachineScheduler.cpp _ZN4llvm11impl_detail20MachineSchedulerBase15scheduleRegionsERNS_17ScheduleDAGIn
+   lower      22.0 greedy      22.0  MC/MCAssembler.cpp     _ZN4llvm11MCAssembler9relaxOnceEj
+   lower      16.0 greedy      16.0  CodeGen/MachineScheduler.cpp _ZN4llvm14SchedRemainder4initEPNS_13ScheduleDAGMIEPKNS_16TargetSchedModelE
+   lower      12.0 greedy      12.0  CodeGen/MachineScheduler.cpp _ZN4llvm13SchedBoundary14findMaxLatencyENS_8ArrayRefIPNS_5SUnitEEE
+   lower      12.0 greedy      12.0  CodeGen/MachineScheduler.cpp _ZN4llvm23SmallVectorTemplateBaseINS_11SmallPtrSetIPNS_5SUnitELj8EEELb0EE4growEm
+   lower      10.0 greedy      10.0  Sema/SemaStmt.cpp      _ZNSt3__126__insertion_sort_unguardedB9nqn210106INS_17_ClassicAlgPolicyERNS_6__l
+   lower       8.0 greedy       8.0  MC/MCAssembler.cpp     _ZN4llvm11MCAssembler13layoutSectionERNS_9MCSectionE
+   lower       8.0 greedy       8.0  CodeGen/MachineScheduler.cpp _ZN4llvm20MachineSchedulerPassC1EPKNS_13TargetMachineE
+   lower       8.0 greedy       8.0  CodeGen/MachineScheduler.cpp _ZN4llvm20MachineSchedulerPassC2EPKNS_13TargetMachineE
+   lower       8.0 greedy       8.0  CodeGen/MachineScheduler.cpp _ZN4llvm24PostMachineSchedulerPassC1EPKNS_13TargetMachineE
+   lower       8.0 greedy       8.0  CodeGen/MachineScheduler.cpp _ZN4llvm24PostMachineSchedulerPassC2EPKNS_13TargetMachineE
+   lower       8.0 greedy       8.0  Lex/Lexer.cpp          _ZN5clang5Lexer15ReadToEndOfLineEPN4llvm15SmallVectorImplIcEE
+   lower       8.0 greedy       8.0  Parse/ParseExpr.cpp    _ZN5clang6Parser25ParseSimpleExpressionListERN4llvm15SmallVectorImplIPNS_4ExprEE
+   lower       8.0 greedy       8.0  AST/Decl.cpp           _ZNK5clang10RecordDecl24findFirstNamedDataMemberEv
+   lower       6.0 greedy       6.0  IR/Verifier.cpp        _ZL25getParameterABIAttributesRN4llvm11LLVMContextEjNS_13AttributeListE
+   lower       6.0 greedy       6.0  Sema/SemaStmt.cpp      _ZN12_GLOBAL__N_113DeclExtractor24VisitConditionalOperatorEPN5clang19Conditional
+   lower       6.0 greedy       6.0  CodeGen/MachineScheduler.cpp _ZN4llvm13SchedBoundary14pickOnlyChoiceEv
+   lower       6.0 greedy       6.0  CodeGen/MachineScheduler.cpp _ZN4llvm16GenericScheduler10initializeEPNS_13ScheduleDAGMIE
+   lower       6.0 greedy       6.0  CodeGen/MachineScheduler.cpp _ZN4llvm16ResourceSegments12sortAndMergeEv
+   lower       6.0 greedy       6.0  CodeGen/MachineScheduler.cpp _ZN4llvm20PostGenericScheduler10initializeEPNS_13ScheduleDAGMIE
+   lower       6.0 greedy       6.0  Analysis/ValueTracking.cpp _ZN4llvm41onlyUsedByLifetimeMarkersOrDroppableInstsEPKNS_5ValueE
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZN5clang7VarDecl13getDefinitionERNS_10ASTContextE
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZN5clang7VarDecl19getActingDefinitionEv
+   lower       6.0 greedy       6.0  CodeGen/MachineScheduler.cpp _ZNK12_GLOBAL__N_126PostMachineSchedulerLegacy16getAnalysisUsageERN4llvm13Analys
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZNK5clang12FunctionDecl18getFunctionTypeLocEv
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZNK5clang12FunctionDecl27getExceptionSpecSourceRangeEv
+   lower       6.0 greedy       6.0  Sema/SemaStmt.cpp      _ZNK5clang4Sema16getReturnTypeLocEPNS_12FunctionDeclE
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZNK5clang7VarDecl13hasDefinitionERNS_10ASTContextE
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZNK5clang7VarDecl18isKnownToBeDefinedEv
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZNK5clang9FieldDecl19setCachedFieldIndexEv
+   lower       4.5 greedy       4.0  CodeGen/CGExpr.cpp     _ZNK5clang13CXXRecordDecl31needsImplicitDefaultConstructorEv
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZL40initializeMachineSchedulerLegacyPassOnceRN4llvm12PassRegistryE
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZL44initializePostMachineSchedulerLegacyPassOnceRN4llvm12PassRegistryE
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZN4llvm15callDefaultCtorIN12_GLOBAL__N_122MachineSchedulerLegacyEEEPNS_4PassEv
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZN4llvm15callDefaultCtorIN12_GLOBAL__N_126PostMachineSchedulerLegacyEEEPNS_4Pas
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZN4llvm19MachineSchedContextC1Ev
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZN4llvm19MachineSchedContextC2Ev
+   lower       4.0 greedy       4.0  Analysis/ValueTracking.cpp _ZN4llvm25onlyUsedByLifetimeMarkersEPKNS_5ValueE
+   lower       4.0 greedy       4.0  AST/Decl.cpp           _ZN5clang12FunctionDecl18CreateDeserializedERNS_10ASTContextENS_12GlobalDeclIDE
+   lower       4.0 greedy       4.0  Basic/Diagnostic.cpp   _ZN5clang20DiagStorageAllocatorD2Ev
+
+budget d: functions by status {'assign': 2, 'binding': 48, 'class': 1, 'ok': 2965, 'plan': 33}
+  totals {'raises': 16387, 'stores': 12154, 'remats': 1084, 'remat_weight': 788718, 'forced': 2209, 'forced_weight': 288404, 'moved': 3720, 'extra': 3609, 'dead': 438, 'solves': 38922, 'tries': 3668}
+  functions ok 2965; lower above plan in 0; sum lower 12627.2 plan 20260.5 greedy 23641.5 (visits per entry)
+  largest gaps (plan - lower), visits per entry: lower, plan, greedy
+       755.7      294.8    1050.5     145.2  CodeGen/MachineScheduler.cpp _ZN4llvm11impl_detail20MachineSchedulerBase15scheduleRegionsERNS_17Sch
+       432.5        2.6     435.1       6.0  IR/Verifier.cpp        _ZN4llvm12DenseMapBaseINS_13SmallDenseMapIjNS_6detail13DenseSetEmptyEL
+       432.5        1.2     433.8       6.0  CodeGen/MachineScheduler.cpp _ZN4llvm12DenseMapBaseINS_8DenseMapIjNSt3__14pairIjjEENS_12DenseMapInf
+       400.0        1.2     401.2       4.0  Basic/Diagnostic.cpp   _ZN4llvm12DenseMapBaseINS_8DenseMapIjN5clang17DiagnosticMappingENS_12D
+       400.0        1.2     401.2       4.0  Basic/Diagnostic.cpp   _ZN4llvm12DenseMapBaseINS_8DenseMapIjPKNS_15SpecialCaseList7SectionENS
+       400.0        1.2     401.2       4.0  IR/Verifier.cpp        _ZN4llvm12DenseMapBaseINS_8DenseMapIjPNS_15DILocalVariableENS_12DenseM
+       155.0       16.0     171.0      97.0  Sema/SemaStmt.cpp      _ZNSt3__111__sort_heapB9nqn210106INS_17_ClassicAlgPolicyERNS_6__lessIv
+       114.0       18.0     132.0      22.0  IR/Verifier.cpp        _ZN12_GLOBAL__N_18Verifier20verifyAttributeTypesEN4llvm12AttributeSetE
+       108.7       20.1     128.7      25.9  IR/Verifier.cpp        _ZN12_GLOBAL__N_18Verifier6verifyEv
+        78.8        8.0      86.8      32.6  Basic/Diagnostic.cpp   _ZL25EscapeStringForDiagnosticN4llvm9StringRefERNS_15SmallVectorImplIc
+        71.2       23.6      94.9      64.5  CodeGen/MachineScheduler.cpp _ZN4llvm8DenseMapIjNS_11SmallVectorIN12_GLOBAL__N_124BaseMemOpClusterM
+        64.4        8.0      72.4      16.0  Sema/SemaStmt.cpp      _ZNSt3__116__insertion_sortB9nqn210106INS_17_ClassicAlgPolicyERNS_6__l
+  functions where greedy costs no more than our lower bound: 628
+   lower     294.8 greedy     145.2  CodeGen/MachineScheduler.cpp _ZN4llvm11impl_detail20MachineSchedulerBase15scheduleRegionsERNS_17ScheduleDAGIn
+   lower      22.0 greedy      22.0  MC/MCAssembler.cpp     _ZN4llvm11MCAssembler9relaxOnceEj
+   lower      16.0 greedy      16.0  CodeGen/MachineScheduler.cpp _ZN4llvm14SchedRemainder4initEPNS_13ScheduleDAGMIEPKNS_16TargetSchedModelE
+   lower      12.0 greedy      12.0  CodeGen/MachineScheduler.cpp _ZN4llvm13SchedBoundary14findMaxLatencyENS_8ArrayRefIPNS_5SUnitEEE
+   lower      12.0 greedy      12.0  CodeGen/MachineScheduler.cpp _ZN4llvm23SmallVectorTemplateBaseINS_11SmallPtrSetIPNS_5SUnitELj8EEELb0EE4growEm
+   lower      10.0 greedy      10.0  Sema/SemaStmt.cpp      _ZNSt3__126__insertion_sort_unguardedB9nqn210106INS_17_ClassicAlgPolicyERNS_6__l
+   lower       8.0 greedy       8.0  MC/MCAssembler.cpp     _ZN4llvm11MCAssembler13layoutSectionERNS_9MCSectionE
+   lower       8.0 greedy       8.0  CodeGen/MachineScheduler.cpp _ZN4llvm20MachineSchedulerPassC1EPKNS_13TargetMachineE
+   lower       8.0 greedy       8.0  CodeGen/MachineScheduler.cpp _ZN4llvm20MachineSchedulerPassC2EPKNS_13TargetMachineE
+   lower       8.0 greedy       8.0  CodeGen/MachineScheduler.cpp _ZN4llvm24PostMachineSchedulerPassC1EPKNS_13TargetMachineE
+   lower       8.0 greedy       8.0  CodeGen/MachineScheduler.cpp _ZN4llvm24PostMachineSchedulerPassC2EPKNS_13TargetMachineE
+   lower       8.0 greedy       8.0  Lex/Lexer.cpp          _ZN5clang5Lexer15ReadToEndOfLineEPN4llvm15SmallVectorImplIcEE
+   lower       8.0 greedy       8.0  Parse/ParseExpr.cpp    _ZN5clang6Parser25ParseSimpleExpressionListERN4llvm15SmallVectorImplIPNS_4ExprEE
+   lower       8.0 greedy       8.0  AST/Decl.cpp           _ZNK5clang10RecordDecl24findFirstNamedDataMemberEv
+   lower       6.0 greedy       6.0  IR/Verifier.cpp        _ZL25getParameterABIAttributesRN4llvm11LLVMContextEjNS_13AttributeListE
+   lower       6.0 greedy       6.0  Sema/SemaStmt.cpp      _ZN12_GLOBAL__N_113DeclExtractor24VisitConditionalOperatorEPN5clang19Conditional
+   lower       6.0 greedy       6.0  CodeGen/MachineScheduler.cpp _ZN4llvm13SchedBoundary14pickOnlyChoiceEv
+   lower       6.0 greedy       6.0  CodeGen/MachineScheduler.cpp _ZN4llvm16GenericScheduler10initializeEPNS_13ScheduleDAGMIE
+   lower       6.0 greedy       6.0  CodeGen/MachineScheduler.cpp _ZN4llvm16ResourceSegments12sortAndMergeEv
+   lower       6.0 greedy       6.0  CodeGen/MachineScheduler.cpp _ZN4llvm20PostGenericScheduler10initializeEPNS_13ScheduleDAGMIE
+   lower       6.0 greedy       6.0  Analysis/ValueTracking.cpp _ZN4llvm41onlyUsedByLifetimeMarkersOrDroppableInstsEPKNS_5ValueE
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZN5clang7VarDecl13getDefinitionERNS_10ASTContextE
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZN5clang7VarDecl19getActingDefinitionEv
+   lower       6.0 greedy       6.0  CodeGen/MachineScheduler.cpp _ZNK12_GLOBAL__N_126PostMachineSchedulerLegacy16getAnalysisUsageERN4llvm13Analys
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZNK5clang12FunctionDecl18getFunctionTypeLocEv
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZNK5clang12FunctionDecl27getExceptionSpecSourceRangeEv
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZNK5clang7VarDecl13hasDefinitionERNS_10ASTContextE
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZNK5clang7VarDecl18isKnownToBeDefinedEv
+   lower       6.0 greedy       6.0  AST/Decl.cpp           _ZNK5clang9FieldDecl19setCachedFieldIndexEv
+   lower       4.5 greedy       4.0  CodeGen/CGExpr.cpp     _ZNK5clang13CXXRecordDecl31needsImplicitDefaultConstructorEv
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZL40initializeMachineSchedulerLegacyPassOnceRN4llvm12PassRegistryE
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZL44initializePostMachineSchedulerLegacyPassOnceRN4llvm12PassRegistryE
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZN4llvm15callDefaultCtorIN12_GLOBAL__N_122MachineSchedulerLegacyEEEPNS_4PassEv
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZN4llvm15callDefaultCtorIN12_GLOBAL__N_126PostMachineSchedulerLegacyEEEPNS_4Pas
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZN4llvm19MachineSchedContextC1Ev
+   lower       4.0 greedy       4.0  CodeGen/MachineScheduler.cpp _ZN4llvm19MachineSchedContextC2Ev
+   lower       4.0 greedy       4.0  Analysis/ValueTracking.cpp _ZN4llvm25onlyUsedByLifetimeMarkersEPKNS_5ValueE
+   lower       4.0 greedy       4.0  AST/Decl.cpp           _ZN5clang12FunctionDecl18CreateDeserializedERNS_10ASTContextENS_12GlobalDeclIDE
+   lower       4.0 greedy       4.0  Basic/Diagnostic.cpp   _ZN5clang20DiagStorageAllocatorD2Ev
+   lower       4.0 greedy       4.0  AST/Decl.cpp           _ZN5clang8EnumDecl18CreateDeserializedERNS_10ASTContextENS_12GlobalDeclIDE
+
+compile time (wall seconds, the study compiles with stats on and 4 jobs at once)
+  off+greedy     total     32.0  Decl.cpp 2.1  ValueTrackin 4.7  Diagnostic.c 1.0  CGExpr.cpp 3.6  MachineSched 1.9  Verifier.cpp 5.8  Lexer.cpp 1.6  PPExpression 1.0  MCAssembler. 0.6  ParseExpr.cp 3.4  SemaStmt.cpp 4.7  APInt.cpp 1.6
+  off+budget     total    274.8  Decl.cpp 3.2  ValueTrackin 55.8  Diagnostic.c 4.1  CGExpr.cpp 23.3  MachineSched 5.0  Verifier.cpp 81.6  Lexer.cpp 7.5  PPExpression 43.3  MCAssembler. 1.4  ParseExpr.cp 14.2  SemaStmt.cpp 28.1  APInt.cpp 7.3
+  d+greedy       total     32.2  Decl.cpp 2.1  ValueTrackin 4.8  Diagnostic.c 1.0  CGExpr.cpp 3.7  MachineSched 1.9  Verifier.cpp 5.8  Lexer.cpp 1.5  PPExpression 1.0  MCAssembler. 0.6  ParseExpr.cp 3.4  SemaStmt.cpp 4.7  APInt.cpp 1.6
+  d+budget       total    281.9  Decl.cpp 3.1  ValueTrackin 55.9  Diagnostic.c 4.1  CGExpr.cpp 23.3  MachineSched 4.8  Verifier.cpp 83.5  Lexer.cpp 7.4  PPExpression 42.9  MCAssembler. 0.9  ParseExpr.cp 15.1  SemaStmt.cpp 33.7  APInt.cpp 7.2
