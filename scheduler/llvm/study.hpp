@@ -22,6 +22,12 @@ struct Study {
     // reloads really in the finished code (bootstrap/study/price.py), and
     // charging it did not reduce them. The reports still count it.
     bool evictions{};
+    // "llvm-unless-won": a machine region whose plan does not win is
+    // scheduled by LLVM's own strategy, register pressure included, as with
+    // the stage off, in place of keeping the incoming order. Separates what
+    // the winning plans cost from what the regions kept in incoming order
+    // lose.
+    bool llvm_unless_won{};
 };
 [[nodiscard]] const Study& study();
 

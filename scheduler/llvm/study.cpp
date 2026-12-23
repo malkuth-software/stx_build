@@ -17,6 +17,7 @@ namespace {
         else if (name=="raise") result.raise=true;
         else if (name=="sink-raised") result.sink_raised=true;
         else if (name=="evictions") result.evictions=true;
+        else if (name=="llvm-unless-won") result.llvm_unless_won=true;
         else throw std::invalid_argument("unknown STX_STUDY name");
         rest.remove_prefix(std::min(end+1U,rest.size()));
     }

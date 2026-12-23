@@ -270,6 +270,10 @@ struct State {
     std::vector<Access> accesses{};
     Input input{Input::opaque};
     Totals count{};
+    // The region follows the route. Under the study llvm-unless-won a
+    // region whose plan did not win is LLVM's to order instead.
+    bool follows{};
+    const bool keeps_llvm{stx_gate::study().llvm_unless_won};
 };
 
 thread_local State state{};
@@ -581,6 +585,86 @@ void describe_pairs(const Dag& dag,std::vector<Access>& found) {
     return Input::priced;
 }
 
+// Study log only. LLVM's preferences beside the edges that bind: the weak
+// edges its copy constraint adds so that a copy's two sides need not
+// overlap, and its bias that keeps a copy from a physical register at the
+// top of a region and a copy into one at the bottom.
+enum class Copy { other, from_physical, to_physical };
+[[nodiscard]] Copy copy_kind(const MachineInstr& mi) {
+    if (!mi.isCopy()) return Copy::other;
+    if (mi.getOperand(0U).getReg().isPhysical()) return Copy::to_physical;
+    if (mi.getOperand(1U).getReg().isPhysical()) return Copy::from_physical;
+    return Copy::other;
+}
+
+struct Kept {
+    Count weak{};
+    Count broken{};
+    // Instructions other than such copies that come before a copy from a
+    // physical register, or after a copy into one, summed over the copies.
+    Count late{};
+    Count early{};
+};
+
+// order[j] is the site at position j, at[s] the position of site s.
+[[nodiscard]] Kept keeping(const Dag& dag,const std::vector<Count>& order,const std::vector<Count>& at) {
+    Kept out{};
+    for (const SUnit& su : dag.SUnits) {
+        for (const SDep& e : su.Preds) {
+            if (!e.isWeak() || e.isCluster() || !member(dag,e.getSUnit())) continue;
+            ++out.weak;
+            out.broken+=static_cast<Count>(at[(*e.getSUnit()).NodeNum]>at[su.NodeNum]);
+        }
+    }
+    Count before=0U;
+    for (const Count site : order) {
+        const Copy kind=copy_kind(*dag.SUnits[site].getInstr());
+        if (kind==Copy::from_physical) out.late+=before;
+        else ++before;
+    }
+    Count after=0U;
+    for (std::size_t j=order.size();j!=0U;--j) {
+        const Copy kind=copy_kind(*dag.SUnits[order[j-1U]].getInstr());
+        if (kind==Copy::to_physical) out.early+=after;
+        else ++after;
+    }
+    return out;
+}
+
+void describe_weak(const Dag& dag,const std::span<const Position> table) {
+    const Count n=static_cast<Count>(dag.SUnits.size());
+    std::vector<Count> incoming(n);
+    std::vector<Count> order(n);
+    std::vector<Count> at(n);
+    for (Count k=0U;k<n;++k) {
+        incoming[k]=k;
+        order[k]=table[k].site;
+        at[k]=table[k].ordinal;
+    }
+    const Kept before=keeping(dag,incoming,incoming);
+    const Kept now=keeping(dag,order,at);
+    const MachineInstr& first=*dag.SUnits.front().getInstr();
+    std::string text{};
+    llvm::raw_string_ostream line(text);
+    line<<"WEAK "<<dag.MF.getName()<<' '<<(*first.getParent()).getNumber()<<' '<<n
+        <<' '<<static_cast<unsigned>(state.decision.verdict)<<' '<<static_cast<unsigned>(state.follows)
+        <<' '<<now.weak<<' '<<before.broken<<' '<<now.broken<<' '<<before.late<<' '<<now.late
+        <<' '<<before.early<<' '<<now.early<<'\n';
+    for (const SUnit& su : dag.SUnits) {
+        for (const SDep& e : su.Preds) {
+            if (!e.isWeak() || e.isCluster() || !member(dag,e.getSUnit())) continue;
+            if (at[(*e.getSUnit()).NodeNum]<at[su.NodeNum]) continue;
+            line<<"  BROKE "<<at[(*e.getSUnit()).NodeNum]<<' ';
+            (*(*e.getSUnit()).getInstr()).print(line,false,false,true,false,dag.TII);
+            line<<" || "<<at[su.NodeNum]<<' ';
+            (*su.getInstr()).print(line,false,false,true,false,dag.TII);
+            line<<'\n';
+        }
+    }
+    line.flush();
+    llvm::errs()<<text;
+}
+
 // A region without a price keeps its incoming order. So does a region
 // whose plan does not beat that order.
 void choose_route(const Count n) {
@@ -671,6 +755,8 @@ Region::Region(Dag& dag) : owner_(dag) {
     state.input=describe(dag,arch,target.isAArch64());
     choose_route(n);
     state.registers.settle(dag,state.input==Input::priced);
+    const bool won=state.decision.verdict==stx_gate::Verdict::improved;
+    state.follows=state.guide && (won || !state.keeps_llvm);
     state.owner=&owner_;
     active_=true;
 }
@@ -698,17 +784,17 @@ void release(llvm::MachineFunction& function) {
 bool suppliesPressure(const llvm::MachineFunction& function) noexcept {
     const llvm::Triple& target=function.getTarget().getTargetTriple();
     const bool supported=target.isAArch64() || target.getArch()==llvm::Triple::x86_64;
-    return state.guide && supported;
+    return state.guide && supported && !state.keeps_llvm;
 }
 
 bool owns(const Dag& dag) noexcept {
-    const bool enabled=state.guide && state.owner==&dag;
+    const bool enabled=state.follows && state.owner==&dag;
     return enabled;
 }
 
 void generic(const Dag& dag) {
     if (state.owner!=&dag) return;
-    if (state.guide) llvm::report_fatal_error("LLVM candidate ranking entered a Priroda region");
+    if (state.follows) llvm::report_fatal_error("LLVM candidate ranking entered a Priroda region");
     ++state.count.generic;
 }
 
@@ -758,7 +844,7 @@ void Region::finish() {
         table[(*su).NodeNum].ordinal=k;
         ++k;
     }
-    if (k!=n || (state.guide && n!=state.count.picks))
+    if (k!=n || (state.follows && n!=state.count.picks))
         llvm::report_fatal_error("incomplete preallocation order");
     Count hard=0U;
     for (const SUnit& su : owner_.SUnits) {
@@ -770,6 +856,7 @@ void Region::finish() {
             ++hard;
         }
     }
+    describe_weak(owner_,table);
     // Price the listing as it stands, whoever chose it.
     for (Count j=0U;j<n;++j) state.rank[j]=table[j].site;
     const stx_gate::Price actual=priced?state.planner.price(state.rank):stx_gate::Price{};

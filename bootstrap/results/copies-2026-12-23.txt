@@ -1,0 +1,199 @@
+# Copy study, 2026-12-23. Compiler cef164f plus the study commit, engine f6ce4f5, M4.
+# Twelve Clang 23.1.7 files. Modes: off = STX_SHAPING=demands; observe = off plus STX_READY=observe (LLVM order, logged); live/audit = STX_READY=live/audit (Priroda order); rest = audit plus STX_STUDY=llvm-unless-won.
+
+## copies_totals.py r1 (objects with -fsave-optimization-record)
+byte checks
+  AST_Decl.cpp                             observe==off True  audit==live True  rest==off False
+  Analysis_ValueTracking.cpp               observe==off True  audit==live True  rest==off False
+  Basic_Diagnostic.cpp                     observe==off True  audit==live True  rest==off False
+  CodeGen_CGExpr.cpp                       observe==off True  audit==live True  rest==off False
+  CodeGen_MachineScheduler.cpp             observe==off True  audit==live True  rest==off False
+  IR_Verifier.cpp                          observe==off True  audit==live True  rest==off False
+  Lex_Lexer.cpp                            observe==off True  audit==live True  rest==off False
+  Lex_PPExpressions.cpp                    observe==off True  audit==live True  rest==off False
+  MC_MCAssembler.cpp                       observe==off True  audit==live True  rest==off False
+  Parse_ParseExpr.cpp                      observe==off True  audit==live True  rest==off False
+  Sema_SemaStmt.cpp                        observe==off True  audit==live True  rest==off False
+  Support_APInt.cpp                        observe==off True  audit==live True  rest==off False
+
+static instructions and allocator remarks
+                     off   observe      live     audit      rest
+  all             332257    332257    333248    333248    332979
+  mov reg          30851     30851     31509     31509     31364
+  nop               1231      1231      1367      1367      1274
+  NumVRCopies      37429     37429     38134     38134     38017
+  NumSpills          877       877       881       881       879
+  NumReloads        1614      1614      1561      1561      1550
+  NumFoldedSpills         0         0         0         0         0
+  NumFoldedReloads         1         1         1         1         1
+
+  top changes observe - off: ushll.8h +0, fdiv +0, umull +0, mov.b +0, xtn.2s +0, movi.2d +0, movi +0, ret +0, and.16b +0, dup.2d +0
+
+  top changes live - off: mov reg +658, nop +136, ldp [sp] +32, str +28, ldr [sp] -20, ldr +17, bl +15, b.ne +14, str [sp] +14, ldur +12
+
+  top changes audit - off: mov reg +658, nop +136, ldp [sp] +32, str +28, ldr [sp] -20, ldr +17, bl +15, b.ne +14, str [sp] +14, ldur +12
+
+  top changes rest - off: mov reg +513, nop +43, ldr +28, ldr [sp] -23, str +23, ldp [sp] +21, mov +15, ldrb +11, stur +8, stp [sp] +8
+
+weak edges and copy bias (regions logged)
+  observe {'weak': 266, 'kept weak': 125, 'broken_incoming': 226, 'kept broken_incoming': 109, 'broken_final': 2, 'kept broken_final': 2, 'late_incoming': 4360, 'kept late_incoming': 3051, 'late_final': 3, 'kept late_final': 1, 'early_incoming': 15724, 'kept early_incoming': 15661, 'early_final': 6019, 'kept early_final': 6001, 'regions': 57802, 'kept regions': 49287, 'won weak': 141, 'won broken_incoming': 117, 'won broken_final': 0, 'won late_incoming': 1309, 'won late_final': 2, 'won early_incoming': 63, 'won early_final': 18, 'won regions': 8515}
+  audit {'weak': 266, 'kept weak': 125, 'broken_incoming': 226, 'kept broken_incoming': 109, 'broken_final': 208, 'kept broken_final': 109, 'late_incoming': 4360, 'kept late_incoming': 3051, 'late_final': 8321, 'kept late_final': 3014, 'early_incoming': 15724, 'kept early_incoming': 15661, 'early_final': 16216, 'kept early_final': 15661, 'regions': 57802, 'kept regions': 49287, 'won weak': 141, 'won broken_incoming': 117, 'won broken_final': 99, 'won late_incoming': 1309, 'won late_final': 5307, 'won early_incoming': 63, 'won early_final': 555, 'won regions': 8515}
+  rest {'weak': 266, 'kept weak': 125, 'broken_incoming': 226, 'kept broken_incoming': 109, 'broken_final': 101, 'kept broken_final': 2, 'late_incoming': 4360, 'kept late_incoming': 3051, 'late_final': 5308, 'kept late_final': 1, 'early_incoming': 15724, 'kept early_incoming': 15661, 'early_final': 6556, 'kept early_final': 6001, 'regions': 57802, 'kept regions': 49287, 'won weak': 141, 'won broken_incoming': 117, 'won broken_final': 99, 'won late_incoming': 1309, 'won late_final': 5307, 'won early_incoming': 63, 'won early_final': 555, 'won regions': 8515}
+
+functions with most extra allocator copies, audit - off: copies, mov reg, weak broken (vs LLVM order), from-phys late, to-phys early, all, name
+   73 46 0 26 47 7 Analysis_ValueTracking.cpp _ZL14isKnownNonZeroPKN4llvm5ValueERKNS_5APIntERKNS_13SimplifyQueryEj
+   15 14 0 104 27 20 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction17EmitDeclRefLValueEPKNS_11DeclRefExprE
+   12 12 13 105 21 25 Support_APInt.cpp _ZN4llvm8APIntOps26SolveQuadraticEquationWrapENS_5APIntES1_S1_j
+   9 7 0 43 56 11 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction13EmitTypeCheckENS1_13TypeCheckKindENS_14SourceLocationEP
+   9 9 0 29 40 9 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction30EmitStoreThroughBitfieldLValueENS0_6RValueENS0_6LValueE
+   9 10 0 25 45 8 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction40EmitStoreThroughExtVectorComponentLValueENS0_6RValueENS
+   8 8 0 19 24 8 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction24EmitLoadOfBitfieldLValueENS0_6LValueENS_14SourceLocatio
+   7 7 0 22 412 8 Analysis_ValueTracking.cpp _Z19computeKnownFPClassPKN4llvm5ValueERKNS_5APIntENS_11FPClassTestERNS_12KnownFPCla
+   7 7 0 58 53 10 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction20EmitArraySectionExprEPKNS_16ArraySectionExprEb
+   7 7 0 18 5 15 CodeGen_MachineScheduler.cpp _ZN4llvm12DenseMapBaseINS_8DenseMapIjNS_11SmallVectorIN12_GLOBAL__N_124BaseMemOpC
+   7 6 0 41 102 6 Parse_ParseExpr.cpp _ZN5clang6Parser19ParseCastExpressionENS_13CastParseKindEbRbNS_26TypoCorrectionTypeBehavio
+   7 7 7 37 9 4 Support_APInt.cpp _ZN4llvm5APInt7sdivremERKS0_S2_RS0_S3_
+   7 7 6 36 5 7 Support_APInt.cpp _ZNK4llvm5APInt8toStringERNS_15SmallVectorImplIcEEjbbbb
+   6 6 0 14 30 6 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction32EmitLoadOfExtVectorElementLValueENS0_6LValueE
+   6 6 0 7 42 7 Sema_SemaStmt.cpp _ZN5clang4Sema20BuildCXXForRangeStmtENS_14SourceLocationES1_PNS_4StmtES1_S3_S3_S3_PNS_4ExprE
+   6 4 6 14 0 9 Support_APInt.cpp _ZN4llvm5APInt6divideEPKyjS2_jPyS3_
+   6 6 6 20 11 6 Support_APInt.cpp _ZNK4llvm5APInt4sdivERKS0_
+   6 6 6 20 10 1 Support_APInt.cpp _ZNK4llvm5APInt4sremERKS0_
+   5 5 0 14 16 5 CodeGen_CGExpr.cpp _ZL11emitHashMixRN5clang7CodeGen11CGBuilderTyEPN4llvm5ValueES5_
+   5 5 0 26 42 5 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction9EmitCheckEN4llvm8ArrayRefINSt3__14pairIPNS2_5ValueENS_13
+   4 2 0 4 13 6 AST_Decl.cpp _ZNK5clang9NamedDecl24printNestedNameSpecifierERN4llvm11raw_ostreamERKNS_14PrintingPolicyE
+   4 4 0 8 13 4 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction12EmitToMemoryEPN4llvm5ValueENS_8QualTypeE
+   4 4 0 8 11 4 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction14EmitFromMemoryEPN4llvm5ValueENS_8QualTypeE
+   4 4 0 27 62 1 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction16EmitLoadOfLValueENS0_6LValueENS_14SourceLocationE
+   4 7 0 19 103 0 CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction22EmitStoreThroughLValueENS0_6RValueENS0_6LValueEb
+
+by change in weak edges broken: [functions, extra copies, extra mov reg] {'0': [2962, 522, 486], '>0': [103, 183, 172]}
+by change in from-phys lateness: {'>0': [1495, 681, 637], '0': [1569, 24, 21], '<0': [1, 0, 0]}
+by change in to-phys earliness: {'>0': [1234, 510, 503], '0': [1829, 195, 155], '<0': [2, 0, 0]}
+
+## copies_kinds.py m2 (copies matched one by one between orders; ambiguous where a block holds identical copies)
+== audit against LLVM order
+  from physical moved +                              +529
+  from physical moved -                              +512
+  from physical same place +                         +101
+  from physical same place -                         +48
+  into physical moved +                              +397
+  into physical moved -                              +461
+  into physical same place +                         +572
+  into physical same place -                         +212
+  net copies delta                                   +705
+  reloads delta                                      -53
+  spills delta                                       +4
+  split delta                                        +49
+  virtual moved +                                    +5
+  virtual moved -                                    +4
+  virtual same place +                               +18
+  virtual same place -                               +3
+  virtual, weak edge broken moved +                  +65
+  virtual, weak edge broken same place +             +102
+== rest against LLVM order
+  from physical moved +                              +496
+  from physical moved -                              +497
+  from physical same place +                         +49
+  from physical same place -                         +19
+  into physical moved +                              +91
+  into physical moved -                              +161
+  into physical same place +                         +526
+  into physical same place -                         +140
+  net copies delta                                   +588
+  reloads delta                                      -64
+  spills delta                                       +2
+  split delta                                        +48
+  virtual moved +                                    +1
+  virtual moved -                                    +3
+  virtual same place +                               +16
+  virtual same place -                               +2
+  virtual, weak edge broken moved +                  +65
+  virtual, weak edge broken same place +             +11
+
+examples
+  audit from physical +
+     AST_Decl.cpp _ZN5clang15LinkageComputer29getLVForTemplateParameterListEPKNS_21Templ bb.0 %72:gpr64 = COPY $x2 pos 0 -> 1
+     AST_Decl.cpp _ZN5clang15LinkageComputer26getLVForNamespaceScopeDeclEPKNS_9NamedDecl bb.61 %265:gpr64sp = COPY $x0 pos 11 -> 11
+     AST_Decl.cpp _ZN5clang15LinkageComputer27getDeclLinkageAndVisibilityEPKNS_9NamedDec bb.0 %7:gpr64sp = COPY $x0 pos 13 -> 13
+     AST_Decl.cpp _ZNK5clang9NamedDecl9printNameERN4llvm11raw_ostreamE bb.0 %2:gpr64 = COPY $x0 pos 6 -> 8
+     AST_Decl.cpp _ZNK5clang9NamedDecl24getQualifiedNameAsStringEv bb.0 %8:gpr64 = COPY $x0 pos 27 -> 27
+     AST_Decl.cpp _ZNK5clang9NamedDecl18printQualifiedNameERN4llvm11raw_ostreamE bb.0 %2:gpr64 = COPY $x0 pos 6 -> 6
+  audit from physical -
+     AST_Decl.cpp _ZN5clang15LinkageComputer29getLVForTemplateParameterListEPKNS_21Templ bb.0 %71:gpr64common = COPY $x1 pos 1 -> 0
+     AST_Decl.cpp _ZNK5clang9NamedDecl19declarationReplacesEPKS0_b bb.41 %142:gpr64 = COPY $x0 pos 13 -> 13
+     AST_Decl.cpp _ZN5clang7VarDeclC2ENS_4Decl4KindERNS_10ASTContextEPNS_11DeclContextEN bb.0 %4:gpr64 = COPY $x4 pos 3 -> 7
+     AST_Decl.cpp _ZN5clang7VarDeclC2ENS_4Decl4KindERNS_10ASTContextEPNS_11DeclContextEN bb.0 %3:gpr64 = COPY $x3 pos 4 -> 8
+     AST_Decl.cpp _ZN5clang7VarDeclC2ENS_4Decl4KindERNS_10ASTContextEPNS_11DeclContextEN bb.0 %1:gpr32 = COPY $w1 pos 6 -> 9
+     AST_Decl.cpp _ZN5clang7VarDeclC1ENS_4Decl4KindERNS_10ASTContextEPNS_11DeclContextEN bb.0 %4:gpr64 = COPY $x4 pos 3 -> 7
+  audit into physical +
+     AST_Decl.cpp _ZNK5clang25PrettyDeclStackTraceEntry5printERN4llvm11raw_ostreamE bb.10 $x0 = COPY %31:gpr64 pos 1 -> 1
+     AST_Decl.cpp _ZN5clang15LinkageComputer15mergeTemplateLVERNS_11LinkageInfoEPKNS_12F bb.19 $x2 = COPY %11:gpr64 pos 4 -> 4
+     AST_Decl.cpp _ZN5clang15LinkageComputer15mergeTemplateLVERNS_11LinkageInfoEPKNS_31C bb.22 $x2 = COPY %0:gpr64 pos 19 -> 8
+     AST_Decl.cpp _ZN5clang15LinkageComputer15mergeTemplateLVERNS_11LinkageInfoEPKNS_29V bb.34 $x1 = COPY %133:gpr64 pos 9 -> 8
+     AST_Decl.cpp _ZN5clang15LinkageComputer26getLVForNamespaceScopeDeclEPKNS_9NamedDecl bb.138 $x0 = COPY %112:gpr64 pos 2 -> 1
+     AST_Decl.cpp _ZNK5clang9NamedDecl24printNestedNameSpecifierERN4llvm11raw_ostreamERK bb.77 $x1 = COPY %267:gpr64common pos 2 -> 2
+  audit into physical -
+     AST_Decl.cpp _ZN5clang15LinkageComputer12getLVForDeclEPKNS_9NamedDeclENS_17LVComput bb.17 $x0 = COPY %23:gpr64common pos 15 -> 2
+     AST_Decl.cpp _ZN5clang15LinkageComputer15mergeTemplateLVERNS_11LinkageInfoEPKNS_12F bb.19 $x0 = COPY %48:gpr64 pos 2 -> 2
+     AST_Decl.cpp _ZN5clang15LinkageComputer15mergeTemplateLVERNS_11LinkageInfoEPKNS_29V bb.34 $x0 = COPY %49:gpr64 pos 8 -> 7
+     AST_Decl.cpp _ZN5clang15LinkageComputer26getLVForNamespaceScopeDeclEPKNS_9NamedDecl bb.61 $x1 = COPY %519:gpr64common pos 18 -> 12
+     AST_Decl.cpp _ZN5clang15LinkageComputer26getLVForNamespaceScopeDeclEPKNS_9NamedDecl bb.138 $x4 = COPY %61:gpr64 pos 5 -> 5
+     AST_Decl.cpp _ZN5clang15LinkageComputer27getDeclLinkageAndVisibilityEPKNS_9NamedDec bb.0 $x1 = COPY %1:gpr64common pos 20 -> 14
+  audit virtual +
+     AST_Decl.cpp _ZNK5clang12FunctionDecl18getFunctionTypeLocEv bb.14 %7:gpr64common = COPY %11:gpr64 pos 3 -> 3
+     AST_Decl.cpp _ZNK5clang12FunctionDecl24getReturnTypeSourceRangeEv bb.14 %7:gpr64common = COPY %11:gpr64 pos 3 -> 3
+     AST_Decl.cpp _ZNK5clang12FunctionDecl27getExceptionSpecSourceRangeEv bb.14 %7:gpr64common = COPY %11:gpr64 pos 3 -> 3
+     Analysis_ValueTracking.cpp _ZN4llvm34GenericFloatingPointPredicateUtilsINS_17GenericSSAContextINS bb.110 %422:gpr32common = COPY %71:gpr32 pos 4 -> 2
+     CodeGen_CGExpr.cpp _ZN4llvm15SmallVectorImplIPNS_5ValueEE6insertIPKS2_vEEPS2_S7_T_S8_ bb.38 %251:gpr64common = COPY %82:gpr64common pos 0 -> 0
+     CodeGen_CGExpr.cpp _ZN4llvm15SmallVectorImplIPNS_5ValueEE6insertIPKS2_vEEPS2_S7_T_S8_ bb.36 %251:gpr64common = COPY %82:gpr64common pos 2 -> 2
+  audit virtual -
+     Analysis_ValueTracking.cpp _ZN4llvm18isImpliedConditionEPKNS_5ValueENS_12CmpPredicateES2_S2_RKNS_ bb.121 %72:gpr64 = COPY %63:gpr64 pos 5 -> 5
+     IR_Verifier.cpp _ZN12_GLOBAL__N_18Verifier6verifyEv bb.424 %327:gpr64common = COPY %316:gpr64all pos 0 -> 0
+     IR_Verifier.cpp _ZN4llvm12TBAAVerifier22verifyTBAABaseNodeImplEPKNS_11InstructionEPKNS bb.0 %81:gpr64common = COPY %78:gpr64common pos 6 -> 1
+     IR_Verifier.cpp _ZN4llvm12TBAAVerifier17visitTBAAMetadataEPKNS_11InstructionEPKNS_6MDN bb.0 %87:gpr64common = COPY %86:gpr64common pos 5 -> 2
+     IR_Verifier.cpp _ZN4llvm11InstVisitorIN12_GLOBAL__N_18VerifierEvE5visitINS_21ilist_ite bb.603 %3941:gpr64 = COPY %14:gpr64common pos 2 -> 0
+     IR_Verifier.cpp _ZN12_GLOBAL__N_18Verifier17visitProfMetadataERN4llvm11InstructionEPNS bb.0 %80:gpr64common = COPY %79:gpr64common pos 4 -> 2
+  audit virtual, weak edge broken +
+     AST_Decl.cpp _ZNK5clang9BlockDecl16capturesVariableEPKNS_7VarDeclE bb.3 %3:gpr64common = COPY %25:gpr64common pos 1 -> 1
+     Analysis_ValueTracking.cpp _ZN4llvm23isValidAssumeForContextEPKNS_11InstructionES2_PKNS_13Dominat bb.163 %566:gpr64common = COPY %49:gpr64sp pos 2 -> 2
+     Analysis_ValueTracking.cpp _ZN4llvm13mustTriggerUBEPKNS_11InstructionERKNS_15SmallPtrSetImplIPKNS bb.212 %135:gpr64common = COPY %690:gpr64common pos 0 -> 1
+     Analysis_ValueTracking.cpp _ZL15cmpExcludesZeroN4llvm7CmpInst9PredicateEPKNS_5ValueE bb.51 %133:gpr64common = COPY %18:gpr64sp pos 3 -> 3
+     Analysis_ValueTracking.cpp _ZN4llvm34GenericFloatingPointPredicateUtilsINS_17GenericSSAContextINS bb.95 %422:gpr32common = COPY %59:gpr32sp pos 4 -> 4
+     Analysis_ValueTracking.cpp _ZN4llvm34GenericFloatingPointPredicateUtilsINS_17GenericSSAContextINS bb.109 %422:gpr32common = COPY %75:gpr32sp pos 5 -> 5
+
+functions with largest net copy increase, audit
+   73 {'into physical -': 13, 'into physical +': 23, 'from physical +': 6, 'split': 57, 'reloads': -66, 'spills': 0, 'net': 73} Analysis_ValueTracking.cpp _ZL14isKnownNonZeroPKN4llvm5ValueERKNS_5APIntERKNS_13SimplifyQueryEj
+   15 {'into physical +': 21, 'from physical +': 3, 'into physical -': 8, 'from physical -': 4, 'split': 5, 'reloads': 1, 'spills': 1, 'net': 15} CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction17EmitDeclRefLValueEPKNS_11DeclRefExprE
+   12 {'from physical -': 1, 'from physical +': 2, 'virtual, weak edge broken +': 13, 'virtual -': 1, 'split': -1, 'reloads': 11, 'spills': 0, 'net': 12} Support_APInt.cpp _ZN4llvm8APIntOps26SolveQuadraticEquationWrapENS_5APIntES1_S1_j
+   9 {'into physical -': 13, 'into physical +': 18, 'from physical +': 6, 'split': -4, 'reloads': 0, 'spills': 0, 'net': 9} CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction13EmitTypeCheckENS1_13TypeCheckKindENS_14SourceLocationE
+   9 {'into physical -': 5, 'from physical -': 1, 'into physical +': 8, 'split': 2, 'reloads': -2, 'spills': 2, 'net': 9} CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction40EmitStoreThroughExtVectorComponentLValueENS0_6RValueEN
+   9 {'into physical +': 6, 'into physical -': 3, 'split': 0, 'reloads': 0, 'spills': 0, 'net': 9} CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction30EmitStoreThroughBitfieldLValueENS0_6RValueENS0_6LValue
+   8 {'into physical +': 9, 'into physical -': 5, 'split': 0, 'reloads': 0, 'spills': 0, 'net': 8} CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction24EmitLoadOfBitfieldLValueENS0_6LValueENS_14SourceLocati
+   7 {'into physical +': 40, 'into physical -': 31, 'split': 0, 'reloads': 0, 'spills': 0, 'net': 7} Analysis_ValueTracking.cpp _Z19computeKnownFPClassPKN4llvm5ValueERKNS_5APIntENS_11FPClassTestERNS_12KnownFPClassERKNS
+   7 {'into physical -': 8, 'into physical +': 9, 'split': 0, 'reloads': 0, 'spills': 0, 'net': 7} CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction20EmitArraySectionExprEPKNS_16ArraySectionExprEb
+   7 {'into physical +': 2, 'into physical -': 1, 'split': 6, 'reloads': -5, 'spills': 0, 'net': 7} CodeGen_MachineScheduler.cpp _ZN4llvm12DenseMapBaseINS_8DenseMapIjNS_11SmallVectorIN12_GLOBAL__N_124BaseMemOpClusterMut
+   7 {'into physical +': 17, 'into physical -': 11, 'from physical -': 9, 'from physical +': 9, 'split': 2, 'reloads': 0, 'spills': 0, 'net': 7} Parse_ParseExpr.cpp _ZN5clang6Parser19ParseCastExpressionENS_13CastParseKindEbRbNS_26TypoCorrectionTypeBehavio
+   7 {'from physical -': 2, 'from physical +': 2, 'virtual, weak edge broken +': 7, 'split': 0, 'reloads': 0, 'spills': 0, 'net': 7} Support_APInt.cpp _ZN4llvm5APInt7sdivremERKS0_S2_RS0_S3_
+   7 {'virtual, weak edge broken +': 4, 'into physical +': 1, 'into physical -': 1, 'virtual +': 1, 'split': 2, 'reloads': 0, 'spills': 0, 'net': 7} Support_APInt.cpp _ZNK4llvm5APInt8toStringERNS_15SmallVectorImplIcEEjbbbb
+   6 {'into physical +': 4, 'into physical -': 2, 'split': 0, 'reloads': 0, 'spills': 0, 'net': 6} CodeGen_CGExpr.cpp _ZN5clang7CodeGen15CodeGenFunction32EmitLoadOfExtVectorElementLValueENS0_6LValueE
+   6 {'into physical -': 5, 'into physical +': 5, 'from physical +': 5, 'split': 1, 'reloads': 0, 'spills': 0, 'net': 6} Sema_SemaStmt.cpp _ZN5clang4Sema20BuildCXXForRangeStmtENS_14SourceLocationES1_PNS_4StmtES1_S3_S3_S3_PNS_4Exp
+
+## copies_blocks.py m3 audit,rest (copies after the rewriter, block by block)
+== audit copies after allocation minus LLVM order, by what changed in the block  [copies, blocks with a change]
+  all                                                  +705      0   reloads -53
+  neither (a region won)                                +19     39   reloads -7
+  neither (no region won)                              +270    450   reloads -44
+  physical copy displaced (a region won)               +174    239   reloads +4
+  physical copy displaced (less) (a region won)          +0      0   reloads +0
+  physical copy displaced (less) (no region won)         +0      0   reloads +0
+  physical copy displaced (no region won)               +62    135   reloads -6
+  weak edge broken (a region won)                       +87     87   reloads +0
+  weak edge broken (no region won)                      +93     93   reloads +0
+== rest copies after allocation minus LLVM order, by what changed in the block  [copies, blocks with a change]
+  all                                                  +588      0   reloads -64
+  neither (a region won)                                +19     37   reloads -8
+  neither (no region won)                              +322    461   reloads -56
+  physical copy displaced (a region won)               +160    202   reloads +0
+  physical copy displaced (less) (a region won)          +0      0   reloads +0
+  weak edge broken (a region won)                       +87     87   reloads +0
