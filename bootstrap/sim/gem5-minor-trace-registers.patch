@@ -1,0 +1,18 @@
+diff --git a/src/cpu/minor/dyn_inst.cc b/src/cpu/minor/dyn_inst.cc
+index 6ff5ed6..cf1079b 100644
+--- a/src/cpu/minor/dyn_inst.cc
++++ b/src/cpu/minor/dyn_inst.cc
+@@ -164,8 +164,12 @@ printRegName(std::ostream &os, const RegId& reg)
+       case CCRegClass:
+         os << 'c' << reg.index();
+         break;
++      case VecPredRegClass:
++        os << 'p' << reg.index();
++        break;
+       default:
+-        panic("Unknown register class: %d", (int)reg.classValue());
++        os << 'u' << (int)reg.classValue() << '.' << reg.index();
++        break;
+     }
+ }
+ 
