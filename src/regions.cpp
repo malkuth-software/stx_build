@@ -354,6 +354,8 @@ void choose(const Inputs& in,const Phase phase,Level& audit,std::vector<Site>& o
     }
 }
 
+} // namespace
+
 void apply(const Layout& input,const std::vector<Site>& order,Layout& output) {
     const Tape& source=input.tape;
     const Count args=static_cast<Count>(source.parameters.size());
@@ -394,7 +396,6 @@ void apply(const Layout& input,const std::vector<Site>& order,Layout& output) {
         tape.exports.push_back(v);
     }
 }
-} // namespace
 
 void propose(const Layout& input,const Encoder& baseline,const Architecture arch,
              const Phase phase,Level& audit,Layout& output) {

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <exception>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -69,7 +70,7 @@ void frames(const hierarchy::Price& price,const Budget limits,const Count opaque
 }
 
 void show(const Document& document,const Solution& result,const Function id,
-          const bool checked,const Storage storage) {
+          const bool checked,const Storage storage,const Depth depth) {
     const Record& r=result.records[id.index];
     const FunctionCost full=result.program.cost(id);
     const char* name=document.labels.at(id.index).c_str();
@@ -92,6 +93,14 @@ void show(const Document& document,const Solution& result,const Function id,
     level(r.leaves);
     std::fputs(",\"islands\":",stdout);
     level(r.groups);
+    if (depth==Depth::strands) {
+        std::printf(",\"strands\":%" PRIu64 ",\"stalls\":",r.strands.elapsed);
+        level(r.stalls);
+        const std::optional<Tick> upper=r.cost.upper();
+        std::printf(",\"cost\":[%" PRIu64 ",",r.cost.lower());
+        if (upper) std::printf("%" PRIu64 "]",*upper);
+        else std::fputs("null]",stdout);
+    }
     std::fputs(",\"calls\":",stdout);
     level(r.calls);
     if (storage==Storage::save_across_calls) {
@@ -127,7 +136,7 @@ void show(const Document& document,const Solution& result,const Function id,
 
 int run(const int argc,char** argv) {
     if (argc<3) {
-        std::fputs("usage: stx-hierarchy arm64|x86_64 FILE.flow [--body N] [--verify] [--guide] [--frames] [--save NEW.dna]\n",stderr);
+        std::fputs("usage: stx-hierarchy arm64|x86_64 FILE.flow [--body N] [--verify] [--guide] [--frames] [--strands] [--save NEW.dna]\n",stderr);
         return 2;
     }
     const Architecture arch=architecture(argv[1]);
@@ -135,11 +144,13 @@ int run(const int argc,char** argv) {
     bool checked=false;
     bool guided=false;
     Storage storage=Storage::resident;
+    Depth depth=Depth::islands;
     const char* output=nullptr;
     for (int i=3;i<argc;++i) {
         const std::string_view option(argv[i]);
         if (option=="--verify") checked=true;
         else if (option=="--frames") storage=Storage::save_across_calls;
+        else if (option=="--strands") depth=Depth::strands;
         else if (option=="--guide") guided=true;
         else if (option=="--body" && i+1<argc) {
             ++i;
@@ -154,7 +165,7 @@ int run(const int argc,char** argv) {
     if (selected!=all && selected>=doc.program.size()) throw std::out_of_range("missing body");
     std::vector<Hint> hints{};
     if (guided) read_guidance(hints);
-    Solution solution=solve(doc.program,hints,storage);
+    Solution solution=solve(doc.program,hints,storage,depth);
     for (Count i=0;i<doc.program.size();++i) {
         if (selected!=all && selected!=i) continue;
         const Function id{i};
@@ -163,7 +174,7 @@ int run(const int argc,char** argv) {
             verify(doc.program,id,row.original,row.waits_before);
             verify(solution.program,id,row.selected,row.waits_after);
         }
-        show(doc,solution,id,checked,storage);
+        show(doc,solution,id,checked,storage,depth);
     }
     if (output) {
         doc.program=std::move(solution.program);

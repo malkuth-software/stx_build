@@ -25,6 +25,8 @@ void validate(const Program& original,const Solution& selected,Function id,
 // owns both the immutable model and a distinct scratch destination.
 void propose(const Layout& input,const Encoder& baseline,Architecture architecture,
              Phase phase,Level& audit,Layout& output);
+// Renames every value, binding and estimate for a new order.
+void apply(const Layout& input,const std::vector<Site>& order,Layout& output);
 [[nodiscard]] Price bound(const Program& input,Function id,const std::vector<Record>& children);
 
 [[nodiscard]] Count begin(const Tape& tape,Count i) noexcept;

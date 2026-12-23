@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bound.hpp"
 #include "dispatch.hpp"
 #include "program.hpp"
 
@@ -15,6 +16,9 @@ struct Frames {
 };
 
 enum class Storage : std::uint8_t { resident, save_across_calls };
+
+// Which levels order a body. Strands adds the stall level after islands.
+enum class Depth : std::uint8_t { islands, strands };
 
 // One invocation. Elapsed includes all bound callees. Peak includes the
 // caller values carried through a callee and that callee's nested peak.
@@ -38,7 +42,11 @@ struct Record {
     Price inherited{};
     Price micro{};
     Price regions{};
+    Price strands{};
     Price selected{};
+    // What a caller needs of this body. An opaque call anywhere below
+    // leaves the upper cost unknown and the lower cost as selected.
+    Bound cost{Bound::exact(0U)};
     Tick child_before{};
     Tick child_after{};
     Tick waits_before{};
@@ -52,6 +60,7 @@ struct Record {
     Count tightened_calls{};
     Level leaves{};
     Level groups{};
+    Level stalls{};
     Level calls{};
     // New position to original site ID. Empty means unchanged.
     std::vector<Site> order{};
@@ -73,7 +82,7 @@ struct Hint {
 // precede parents. Costs are inherited on every call. Input remains
 // unchanged on failure. Optional estimates affect priorities only.
 [[nodiscard]] Solution solve(const Program& source,std::span<const Hint> hints={},
-                             Storage storage=Storage::resident);
+                             Storage storage=Storage::resident,Depth depth=Depth::islands);
 
 struct Expansion {
     Tick finish{};

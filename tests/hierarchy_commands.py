@@ -25,6 +25,13 @@ def check(folder,arch,total):
     assert result[4]['after']==total and result[4]['joint_certified']
     assert result[1]['order'].index(1)==result[1]['bindings'][0][0]
     assert result==run(*args)
+    # The stall level is asked for by name. It starts from the same bodies,
+    # never ends worse, and hands up a cost whose lower end is the price.
+    deeper=run(*args,'--strands')
+    assert all('stalls' not in x and 'cost' not in x for x in result)
+    for shallow,deep in zip(result,deeper):
+        assert deep['verified'] and deep['before']==shallow['before'] and deep['after']<=shallow['after']
+        assert deep['cost']==[deep['after'],deep['after']]
     assert [result[4]]==run(*args,'--body','4')
     priced,=run(*args,'--body','4','--frames')
     assert priced['frames_after']['complete'] and priced['frames_after']['pairs']==[0,0]

@@ -1,4 +1,5 @@
 #include "regions.hpp"
+#include <stx_priroda/stalls.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -120,6 +121,7 @@ struct Plan {
     Architecture arch;
     Budget limits;
     Storage storage{};
+    Depth depth{};
     std::vector<detail::Placement>& inverse;
 };
 
@@ -130,12 +132,8 @@ struct Pricing {
     std::optional<Encoder> revised{};
 };
 
-void attempt(const Plan& plan,const Phase phase,Layout& current,Pricing& models,
-             Price& price,Level& counters) {
-    Layout alternative{};
-    const Encoder& initial=models.revised?*models.revised:models.original;
-    detail::propose(current,initial,plan.arch,phase,counters,alternative);
-    if (!counters.reordered) return;
+// Replay a proposed layout in full and keep it only if it improves.
+void adopt(const Plan& plan,Layout& alternative,Layout& current,Pricing& models,Price& price,Level& counters) {
     Encoder expanded(alternative.tape,plan.arch);
     const Price candidate=measure(alternative.tape,expanded,alternative.links,plan.result.records,false,plan.limits);
     if (!accept(price,candidate,plan.limits,plan.storage)) return;
@@ -143,6 +141,39 @@ void attempt(const Plan& plan,const Phase phase,Layout& current,Pricing& models,
     current=std::move(alternative);
     price=candidate;
     counters.committed=counters.reordered;
+}
+
+void attempt(const Plan& plan,const Phase phase,Layout& current,Pricing& models,
+             Price& price,Level& counters) {
+    Layout alternative{};
+    const Encoder& initial=models.revised?*models.revised:models.original;
+    detail::propose(current,initial,plan.arch,phase,counters,alternative);
+    if (!counters.reordered) return;
+    adopt(plan,alternative,current,models,price,counters);
+}
+
+// Order whole windows by strands. Calls and other drains bound them.
+void strands(const Plan& plan,Layout& current,Pricing& models,Price& price,Level& counters) {
+    const Encoder& initial=models.revised?*models.revised:models.original;
+    stalls::Audit audit{};
+    const std::vector<Site> order=stalls::plan(current.tape,initial,plan.arch,{},stalls::Grain::block,audit);
+    counters.proposed=audit.windows;
+    counters.blocked=audit.refused;
+    counters.reordered=audit.by_site+audit.by_block;
+    if (order.empty()) return;
+    Layout alternative{};
+    detail::apply(current,order,alternative);
+    if (stalls::exits_later(current.tape,initial,Encoder(alternative.tape,plan.arch),order)) return;
+    adopt(plan,alternative,current,models,price,counters);
+}
+
+// Every call drains the clock, so work here and each call add.
+[[nodiscard]] Bound inherited(const Record& record,const Work& local,const std::span<const Binding> links,
+                              const std::vector<Record>& children) {
+    const Tick own=record.selected.elapsed-record.child_after;
+    Bound total=local.unknown_calls?Bound::at_least(own):Bound::exact(own);
+    for (const Binding link : links) total=across_drain(total,children.at(link.callee.index).cost);
+    return total;
 }
 
 [[nodiscard]] Tick waits(const Summary& cost) noexcept {
@@ -219,8 +250,11 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
         record.micro=price;
         attempt(plan,Phase::group,layout,models,price,record.groups);
         record.regions=price;
+        if (plan.depth==Depth::strands) strands(plan,layout,models,price,record.stalls);
+        record.strands=price;
         if (calls) attempt(plan,Phase::invocation,layout,models,price,record.calls);
-        if (record.leaves.committed || record.groups.committed || record.calls.committed) {
+        if (record.leaves.committed || record.groups.committed || record.stalls.committed ||
+            record.calls.committed) {
             for (Count i=0;i<n;++i) {
                 if (layout.positions[i].index!=i && detail::call(layout.tape.code[i].kind))
                     ++record.call_moves;
@@ -230,8 +264,10 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
     } else {
         record.micro=price;
         record.regions=price;
+        record.strands=price;
     }
     record.selected=price;
+    record.cost=inherited(record,initial.summary().work,links,plan.result.records);
     if (price.elapsed<record.minimum.elapsed || price.peak.integer<record.minimum.peak.integer ||
         price.peak.vector<record.minimum.peak.vector || price.peak.unresolved<record.minimum.peak.unresolved)
         throw std::logic_error("violated a compositional lower bound");
@@ -258,13 +294,15 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
 }
 }
 
-Solution solve(const Program& source,const std::span<const Hint> hints,const Storage storage) {
+Solution solve(const Program& source,const std::span<const Hint> hints,const Storage storage,
+               const Depth depth) {
     if (storage!=Storage::resident && storage!=Storage::save_across_calls)
         throw std::invalid_argument("invalid storage policy");
+    if (depth>Depth::strands) throw std::invalid_argument("invalid depth");
     const Architecture arch=source.architecture();
     Solution answer(arch);
     std::vector<detail::Placement> inverse{};
-    const Plan plan{source,answer,arch,budget(arch),storage,inverse};
+    const Plan plan{source,answer,arch,budget(arch),storage,depth,inverse};
     const Count n=source.size();
     answer.records.reserve(n);
     std::size_t cursor=0;
