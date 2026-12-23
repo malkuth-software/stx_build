@@ -21,41 +21,47 @@ def inputs(root):
     return jobs
 
 
+# Leading numbers of a READY record. The final listing follows them.
+FIELDS=26
+
+
 def trace(log):
     for row in log.splitlines():
         check(row.startswith(b'READY '),row[:180])
         parts=list(map(int,row[6:].split()))
         n=parts[0]
-        check(n==len(parts)-23 and sorted(parts[23:])==list(range(n)),'bad permutation')
+        check(n==len(parts)-FIELDS and sorted(parts[FIELDS:])==list(range(n)),'bad permutation')
         yield parts
 
 
 def inspect(base,live,arch):
     totals=Counter()
     for a,b in zip(trace(base),trace(live),strict=True):
-        n,reason,picks,choices,changed_first,ties,uncertain,old,edges,pred,mem,alias,groups,offers,updates=b[:15]
-        values,integer,vector,unknown,quick,extended,vquick,vextended=b[15:23]
-        check((a[0],a[1],a[8])==(n,reason,edges),'input region changed')
+        n,reason,picks,choices,changed_first,old,edges,pred,mem,alias,strays,verdict=b[:12]
+        before,before_up,plan,plan_up,after,after_up=b[12:18]
+        values,integer,vector,unknown,quick,extended,vquick,vextended=b[18:FIELDS]
+        check((a[0],a[1],a[6])==(n,reason,edges),'input region changed')
         check(old==0 and picks==n and a[2]==0,'unexpected selector')
         totals['regions']+=1
         totals['nodes']+=n
         totals['prices' if reason==0 else 'stable']+=1
         totals['priced_nodes' if reason==0 else 'stable_nodes']+=n
         totals['priced_choices' if reason==0 else 'stable_choices']+=choices
-        totals['changed_orders']+=int(a[23:]!=b[23:])
-        totals['changed_priced']+=int(reason==0 and a[23:]!=b[23:])
+        totals['changed_orders']+=int(a[FIELDS:]!=b[FIELDS:])
+        totals['changed_priced']+=int(reason==0 and a[FIELDS:]!=b[FIELDS:])
         totals['changed_first']+=changed_first
         totals['choices']+=choices
-        totals['original_comparisons']+=a[7]
+        totals['original_comparisons']+=a[5]
         totals['live_original_comparisons']+=old
         totals['picks']+=picks
         totals['hard_edges']+=edges
-        totals['exact_ties']+=ties
-        totals['uncertain_ties']+=uncertain
-        check(updates==(n if reason==0 else 0),'missing ledger update')
-        totals['clustered_choices']+=groups
-        totals['ledger_reads']+=offers
-        totals['ledger_commits']+=updates
+        totals['strayed_picks']+=strays
+        if reason==0:
+            totals[('improved','equal','rejected')[verdict]]+=1
+            for name,low,high in (('incoming',before,before_up),('planned',plan,plan_up),
+                                  ('live',after,after_up),('original',a[16],a[17])):
+                totals[name+'_ticks']+=low
+                totals[name+'_ticks_padded']+=high
         totals['local_values']+=values
         totals['regions_over_integer_budget']+=int(integer>(8 if arch=='arm64' else 6))
         totals['regions_over_vector_budget']+=int(vector>(8 if arch=='arm64' else 4))

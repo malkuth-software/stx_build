@@ -37,6 +37,9 @@ def function(rng,number,closed):
         if values[width] and rng.random()<.9: return rng.choice(values[width][-8:])
         return str(rng.randrange(1,100))
     typed=closed and rng.random()<.5
+    # One ordered access leaves its whole machine region unpriced, so most
+    # functions have none.
+    ordered=rng.random()<.3
     for _ in range(rng.randrange(6,60)):
         kind=rng.random()
         if kind<.55:
@@ -54,7 +57,7 @@ def function(rng,number,closed):
             else:
                 body.append(f'{where} = getelementptr i8, ptr %{base}, i64 {rng.randrange(0,24)}')
             special=''
-            if rng.random()<.08: special='volatile '
+            if ordered and rng.random()<.2: special='volatile '
             if rng.random()<.5:
                 out=fresh()
                 body.append(f'{out} = load {special}{width}, ptr {where}, align 1{tag}')
@@ -74,7 +77,7 @@ def function(rng,number,closed):
             body.append(f'{out} = zext {source} {value(source)} to i64')
             values['i64'].append(out)
         elif kind<.98: body.append(f'call void @touch(ptr %{rng.choice("pqr")})')
-        else: body.append('fence seq_cst')
+        elif ordered: body.append('fence seq_cst')
     result=values['i64'][-1]
     body.append(f'ret i64 {result}')
     mark=' noalias' if closed and not typed else ''

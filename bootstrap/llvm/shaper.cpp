@@ -1,5 +1,6 @@
 #include "shaper.hpp"
 #include "index.hpp"
+#include <boundary.hpp>
 #include "proofs.hpp"
 #include "windows.hpp"
 #include <llvm/CodeGen/MachineBasicBlock.h>
@@ -22,6 +23,15 @@ namespace {
 using llvm::BasicBlock;
 using llvm::Function;
 using llvm::Instruction;
+using stx_llvm::Hints;
+
+// Regions that LLVM's queue kept from following their route. Those that
+// ended up dearer than the incoming order broke the rule, and are named.
+struct Strays {
+    Cost regions{};
+    Cost picks{};
+    Cost dearer{};
+};
 
 struct Report {
     Cost modules{};
@@ -55,6 +65,9 @@ struct Report {
     Metrics macro{};
     Metrics stall{};
     Sinking branches{};
+    stx_gate::Record machine{};
+    stx_priroda::dispatch::Dates final{};
+    Strays strays{};
 };
 
 void print(llvm::raw_ostream& out,const char* name,const stx_priroda::dispatch::Dates& cost) {
@@ -125,7 +138,11 @@ void deliver(const Report& report) {
     print(out,report.macro);
     out<<",\"stall\":";
     print(out,report.stall);
-    out<<"}\n";
+    out<<",\"machine\":{\"gate\":";
+    print(out,report.machine);
+    print(out,"final",report.final);
+    out<<",\"strayed_regions\":"<<report.strays.regions<<",\"strayed_picks\":"<<report.strays.picks
+       <<",\"strayed_dearer\":"<<report.strays.dearer<<"}}\n";
     out.close();
     if (out.has_error()) llvm::report_fatal_error("cannot finish bootstrap counters");
 }
@@ -442,11 +459,17 @@ void reshape(llvm::Module& module) {
     }
 }
 
-Hints machine(const Function& function,const llvm::MachineBasicBlock* block) noexcept {
-    if (!current || !block || !(*current).metadata) return Hints{};
-    const BasicBlock* ir=(*block).getBasicBlock();
+} // namespace stx_boot
+
+namespace stx_llvm {
+using stx_boot::Cost;
+using stx_boot::Index;
+
+Hints hints(const llvm::Function& function,const llvm::MachineBasicBlock* block) noexcept {
+    if (!stx_boot::current || !block || !(*stx_boot::current).metadata) return Hints{};
+    const llvm::BasicBlock* ir=(*block).getBasicBlock();
     if (!ir || (*ir).getParent()!=&function || !(*ir).getTerminator()) return Hints{};
-    const llvm::MDNode* data=(*(*ir).getTerminator()).getMetadata((*current).metadata);
+    const llvm::MDNode* data=(*(*ir).getTerminator()).getMetadata((*stx_boot::current).metadata);
     if (!data || (*data).getNumOperands()!=1U) return Hints{};
     const llvm::ConstantInt* value=llvm::mdconst::dyn_extract<llvm::ConstantInt>((*data).getOperand(0U));
     if (!value) return Hints{};
@@ -454,18 +477,27 @@ Hints machine(const Function& function,const llvm::MachineBasicBlock* block) noe
     return Hints{mask%4U,mask/4U};
 }
 
-void observed(const unsigned nodes,const unsigned issued,const unsigned choices,
-              const unsigned departures,const unsigned signals,const bool priced) noexcept {
-    if (!current) return;
-    Report& report=(*current).report;
+void report(const Outcome& outcome) noexcept {
+    if (!stx_boot::current) return;
+    stx_boot::Report& report=(*stx_boot::current).report;
     ++report.machine_regions;
-    report.machine_nodes+=nodes;
-    report.issued+=issued;
-    report.decisions+=choices;
-    report.departures+=departures;
-    report.guided+=signals;
-    report.guided_regions+=static_cast<Cost>(signals!=0U);
-    report.guided_decisions+=choices*static_cast<Cost>(signals!=0U);
-    report.stable+=static_cast<Cost>(!priced);
+    report.machine_nodes+=outcome.nodes;
+    report.issued+=outcome.picks;
+    report.decisions+=outcome.choices;
+    report.departures+=outcome.departures;
+    report.guided+=outcome.signals;
+    report.guided_regions+=static_cast<Cost>(outcome.signals!=0U);
+    report.guided_decisions+=outcome.choices*static_cast<Cost>(outcome.signals!=0U);
+    report.stable+=static_cast<Cost>(!outcome.priced);
+    report.strays.regions+=static_cast<Cost>(outcome.strays!=0U);
+    report.strays.picks+=outcome.strays;
+    if (!outcome.priced) return;
+    const stx_priroda::dispatch::Dates& made=outcome.final.finish;
+    const stx_priroda::dispatch::Dates& old=outcome.decision.before.finish;
+    report.final.minimum+=made.minimum;
+    report.final.padded+=made.padded;
+    report.strays.dearer+=static_cast<Cost>(made.minimum>old.minimum || made.padded>old.padded);
+    if (outcome.nodes==1U) report.machine.note_single(old);
+    else report.machine.note(outcome.decision);
 }
-} // namespace stx_boot
+} // namespace stx_llvm

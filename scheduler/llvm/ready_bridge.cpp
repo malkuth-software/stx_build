@@ -1,5 +1,5 @@
 #include "ready_bridge.hpp"
-#include <stx_priroda/residency.hpp>
+#include "boundary.hpp"
 #include <llvm/CodeGen/LiveIntervals.h>
 #include <llvm/CodeGen/TargetLowering.h>
 #include <llvm/CodeGen/MachineScheduler.h>
@@ -12,7 +12,6 @@
 #include <cassert>
 #include <cstdlib>
 #include <limits>
-#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -24,6 +23,8 @@ using llvm::SDep;
 using llvm::SUnit;
 using llvm::MachineInstr;
 using Dag=llvm::ScheduleDAGMILive;
+
+static_assert(llvm::InvalidClusterId==stx_gate::absent);
 
 enum class Mode { off, observe, live, audit };
 enum class Input { priced, opaque, size, order };
@@ -41,15 +42,12 @@ struct Totals {
     Count picks{};
     Count choices{};
     Count changed_first{};
-    Count ties{};
-    Count uncertain_ties{};
-    Count pressure_offers{};
-    Count release_updates{};
-    Count clustered{};
     Count memory{};
     Count alias{};
     Count predicates{};
     Count generic{};
+    Count signals{};
+    Count strays{};
 };
 
 // The two permutations live in one reusable array. Only the active
@@ -94,14 +92,13 @@ struct File {
 }
 
 struct RegisterStream {
-    Residency ledger{};
     std::vector<Local> slots{};
     std::vector<Count> touched{};
     Count versions{};
 
     // One pass over actual machine operands, after instruction selection.
     // Slot capacity is reused across regions. Reset only the touched names.
-    void prepare(const Dag& dag,const Architecture arch,const Count operands) {
+    void prepare(const Dag& dag,Residency& ledger,const Architecture arch,const Count operands) {
         const Count names=dag.MRI.getNumVirtRegs();
         if (names>slots.size()) slots.resize(names);
         touched.reserve(operands);
@@ -155,7 +152,6 @@ struct RegisterStream {
                 (*intervals).getInterval(slot.reg).liveAt(exit)) ledger.retain(slot.value);
             slot=Local{};
         }
-        ledger.start();
     }
 };
 
@@ -164,13 +160,17 @@ struct State {
     const bool log{mode==Mode::observe || mode==Mode::audit};
     const bool guide{mode==Mode::live || mode==Mode::audit};
     Dag* owner{};
-    std::vector<ReadyRow> rows{};
+    stx_gate::Planner planner{};
+    stx_gate::Decision decision{};
     std::vector<Position> positions{};
+    // The order to follow, each site's place in it, and the picks made.
+    std::vector<Count> route{};
+    std::vector<Count> rank{};
+    std::vector<Count> picked{};
+    Count next{};
     RegisterStream registers{};
-    std::optional<Ready> cursor{};
     Input input{Input::opaque};
     Totals count{};
-    Count previous{};
 };
 
 thread_local State state{};
@@ -227,24 +227,50 @@ void describe_exit(const Dag& dag) {
             if (!e.isAssignedRegDep() || !member(dag,e.getSUnit())) continue;
             if (!(*dag.TRI).regsOverlap(operand.getReg(),e.getReg())) continue;
             const Count index=(*e.getSUnit()).NodeNum;
-            state.rows[index].service.demand=1U;
+            state.planner.service(Site{index}).demand=1U;
             ++state.count.predicates;
         }
     }
 }
 
+void describe_hints(const Dag& dag) {
+    const MachineInstr& head=*dag.SUnits.front().getInstr();
+    const Hints above=hints(dag.MF.getFunction(),head.getParent());
+    if (above.delay) {
+        for (const SUnit& su : dag.SUnits) {
+            Service& cost=state.planner.service(Site{su.NodeNum});
+            if (cost.lane!=Lane::memory || !(*su.getInstr()).mayLoad()) continue;
+            cost.padding+=above.delay;
+            ++state.count.signals;
+        }
+    }
+    if (above.output) {
+        for (const SDep& edge : dag.ExitSU.Preds) {
+            if (!edge.isAssignedRegDep() || !member(dag,edge.getSUnit())) continue;
+            Service& cost=state.planner.service(Site{(*edge.getSUnit()).NodeNum});
+            cost.demand=std::max(cost.demand,above.output);
+            ++state.count.signals;
+        }
+    }
+}
+
+// Every strong edge inside the region binds the plan. LLVM's weak edges
+// are its own preferences and are left out.
 [[nodiscard]] Input describe(const Dag& dag,const Architecture arch) {
     const Count n=static_cast<Count>(dag.SUnits.size());
     if (dag.MRI.getNumVirtRegs()>maximum_sites) return Input::size;
+    state.planner.begin(arch,n);
     Tick operands=0U;
     for (const SUnit& su : dag.SUnits) {
         if (!member(dag,&su) || !su.getInstr()) return Input::order;
         operands+=(*su.getInstr()).getNumOperands();
         if (operands>maximum_operands/2U) return Input::size;
-        Service& cost=state.rows[su.NodeNum].service;
+        const Site site{su.NodeNum};
+        Service& cost=state.planner.service(site);
         const Input status=service(dag,*su.getInstr(),cost);
         if (status!=Input::priced) return status;
         state.count.memory+=static_cast<Count>(cost.lane==Lane::memory);
+        state.planner.group(site,su.ParentClusterIdx);
         for (const SDep& e : su.Succs) {
             if (e.isNormalMemory() && !e.isMustAlias()) {
                 // Keep the alias edge intact. An exposed write gets the
@@ -252,75 +278,70 @@ void describe_exit(const Dag& dag) {
                 cost.padding=std::max(cost.padding,1U);
                 ++state.count.alias;
             }
+            const SUnit* dest=e.getSUnit();
+            if (e.isWeak() || dest==&dag.ExitSU) continue;
+            if (!member(dag,dest) || !state.planner.require(site,Site{(*dest).NodeNum},carries_time(e)))
+                return Input::order;
         }
     }
     describe_exit(dag);
-    state.cursor.emplace(arch,state.rows);
-    for (Count k=n;k!=0U;--k) {
-        const SUnit& su=dag.SUnits[k-1U];
-        for (const SDep& e : su.Succs) {
-            if (!carries_time(e) || e.getSUnit()==&dag.ExitSU) continue;
-            const SUnit* dest=e.getSUnit();
-            if (!member(dag,dest) || (*dest).NodeNum<=su.NodeNum) {
-                state.cursor.reset();
-                return Input::order;
-            }
-            (*state.cursor).follow(Site{su.NodeNum},Site{(*dest).NodeNum});
-        }
-    }
-    state.registers.prepare(dag,arch,static_cast<Count>(2U*operands));
+    describe_hints(dag);
+    state.registers.prepare(dag,state.planner.values(),arch,static_cast<Count>(2U*operands));
     return Input::priced;
 }
 
-[[nodiscard]] bool adjacent(const SUnit& su,const Count previous) {
-    if (!su.isClustered()) return false;
-    const bool same=previous==su.ParentClusterIdx;
-    return same;
+// A region without a price keeps its incoming order. So does a region
+// whose plan does not beat that order.
+void choose_route(const Count n) {
+    state.decision=stx_gate::Decision{};
+    state.route.resize(n);
+    if (state.input==Input::priced) {
+        state.decision=state.planner.settle();
+        std::copy(state.planner.route().begin(),state.planner.route().end(),state.route.begin());
+    } else {
+        for (Count k=0U;k<n;++k) state.route[k]=k;
+    }
+    state.rank.resize(n);
+    for (Count k=0U;k<n;++k) state.rank[state.route[k]]=k;
+    state.picked.clear();
+    state.next=0U;
 }
 
-[[nodiscard]] Priority offer(const SUnit& su) {
-    const Site site{su.NodeNum};
-    const bool group=adjacent(su,state.previous);
-    const bool extra=state.registers.ledger.opens_excess(site);
-    const Candidate choice{site,extra,group};
-    return (*state.cursor).price(choice);
+// LLVM withholds a released instruction while its own cycle model sees a
+// hazard. That is a delay, and the route already accounts for delay. Let
+// LLVM's clock run until the hazard is gone, as it does itself when nothing
+// is available. The bound only guards against a hazard that never clears.
+[[nodiscard]] bool await(llvm::SchedBoundary& top,SUnit& wanted) {
+    constexpr Count patience=1024U;
+    for (Count k=0U;k<patience;++k) {
+        if (top.Available.isInQueue(&wanted)) return true;
+        if (!top.Pending.isInQueue(&wanted)) return false;
+        // A full available queue also holds back instructions. One that is
+        // ready and free of hazards may be taken from the pending queue.
+        if (wanted.TopReadyCycle<=top.getCurrCycle() && !top.checkHazard(&wanted)) return true;
+        top.bumpCycle(top.getCurrCycle()+1U);
+        top.releasePending();
+    }
+    return false;
 }
 
-[[nodiscard]] SUnit* select(llvm::ReadyQueue& candidates) {
-    // Opaque regions have no invented finite price. Take the first
-    // original site among LLVM's legal choices, independent of queue order.
-    SUnit* best=*candidates.begin();
-    if (candidates.size()==1U) return best;
+[[nodiscard]] SUnit* select(Dag& dag,llvm::SchedBoundary& top) {
+    while (state.next<state.route.size() && dag.SUnits[state.route[state.next]].isScheduled) ++state.next;
+    if (state.next==state.route.size()) llvm::report_fatal_error("ready queue outlived its region");
+    SUnit& wanted=dag.SUnits[state.route[state.next]];
+    SUnit* best=&wanted;
+    if (!await(top,wanted)) {
+        ++state.count.strays;
+        best=*top.Available.begin();
+        for (SUnit* su : top.Available) {
+            if (state.rank[(*su).NodeNum]<state.rank[(*best).NodeNum]) best=su;
+        }
+    }
+    if (top.Available.size()<2U) return best;
     ++state.count.choices;
-    if (!state.cursor) {
-        for (SUnit* su : candidates) {
-            if ((*su).NodeNum<(*best).NodeNum) best=su;
-        }
-        return best;
-    }
-    Priority current=offer(*best);
     Count first=(*best).NodeNum;
-    for (SUnit* su : candidates.elements().drop_front()) {
-        const Priority attempt=offer(*su);
-        first=std::min(first,(*su).NodeNum);
-        if (state.log && current.launch==attempt.launch && current.remaining==attempt.remaining &&
-            current.protected_launch==attempt.protected_launch &&
-            current.continues_group==attempt.continues_group) {
-            ++state.count.ties;
-            const bool a=state.rows[current.site.index].service.padding!=0U;
-            const bool b=state.rows[attempt.site.index].service.padding!=0U;
-            state.count.uncertain_ties+=static_cast<Count>(a && b);
-        }
-        if (attempt.before(current)) {
-            best=su;
-            current=attempt;
-        }
-    }
-    if (state.log) {
-        state.count.pressure_offers+=candidates.size();
-        state.count.changed_first+=static_cast<Count>(first!=current.site.index);
-        state.count.clustered+=static_cast<Count>(current.continues_group);
-    }
+    for (const SUnit* su : top.Available) first=std::min(first,(*su).NodeNum);
+    state.count.changed_first+=static_cast<Count>(first!=(*best).NodeNum);
     return best;
 }
 } // namespace
@@ -331,24 +352,19 @@ Region::Region(Dag& dag) : owner_(dag) {
     const llvm::Triple& target=dag.MF.getTarget().getTargetTriple();
     if (!target.isAArch64() && target.getArch()!=llvm::Triple::x86_64) return;
     const Architecture arch=target.isAArch64()?Architecture::arm64:Architecture::x86_64;
+    // An allocation failure ends the compilation. Falling back to another
+    // order would let the state of the host choose the output.
     state.count=Totals{};
-    state.previous=std::numeric_limits<Count>::max();
-    const std::size_t n=dag.SUnits.size();
-    try {
-        state.rows.resize(n);
-        if (state.log && state.positions.size()<n) state.positions.resize(n);
-        state.input=describe(dag,arch);
-    } catch (const std::bad_alloc&) {
-        state.cursor.reset();
-        return;
-    }
+    const Count n=static_cast<Count>(dag.SUnits.size());
+    if (state.log && state.positions.size()<n) state.positions.resize(n);
+    state.input=describe(dag,arch);
+    choose_route(n);
     state.owner=&owner_;
     active_=true;
 }
 
 Region::~Region() {
     if (!active_) return;
-    state.cursor.reset();
     state.owner=nullptr;
 }
 
@@ -369,29 +385,30 @@ void generic(const Dag& dag) {
     ++state.count.generic;
 }
 
-SUnit* pick(Dag& dag,llvm::ReadyQueue& available) {
-    if (available.empty()) llvm::report_fatal_error("empty LLVM ready queue");
-    SUnit* selected=select(available);
-    if (state.log && (!member(dag,selected) || !available.isInQueue(selected) ||
-                      !(*selected).isTopReady() || (*selected).isScheduled))
+SUnit* pick(Dag& dag,llvm::SchedBoundary& top) {
+    if (top.Available.empty()) llvm::report_fatal_error("empty LLVM ready queue");
+    SUnit* selected=select(dag,top);
+    if (state.log && (!member(dag,selected) || !(*selected).isTopReady() || (*selected).isScheduled ||
+                      (!top.Available.isInQueue(selected) && !top.Pending.isInQueue(selected))))
         llvm::report_fatal_error("unavailable instruction");
-    state.previous=(*selected).ParentClusterIdx;
     ++state.count.picks;
-    if (!state.cursor) return selected;
-    const Site site{(*selected).NodeNum};
-    const Dates completion=(*state.cursor).issue(site);
-    state.registers.ledger.issue(site,(*state.cursor).launched());
-    if (state.log) ++state.count.release_updates;
-    for (const SDep& edge : (*selected).Succs) {
-        if (!carries_time(edge) || edge.getSUnit()==&dag.ExitSU) continue;
-        const Count index=(*edge.getSUnit()).NodeNum;
-        (*state.cursor).release(Site{index},completion);
-    }
+    state.picked.push_back((*selected).NodeNum);
     return selected;
 }
 
 void Region::finish() {
-    if (!active_ || !state.log) return;
+    if (!active_) return;
+    const bool priced=state.input==Input::priced;
+    if (state.guide) {
+        const bool won=state.decision.verdict==stx_gate::Verdict::improved;
+        const bool complete=state.picked.size()==owner_.SUnits.size();
+        Outcome outcome{state.decision,won?state.decision.proposed:state.decision.before,
+                        static_cast<unsigned>(owner_.SUnits.size()),state.count.picks,state.count.choices,
+                        state.count.changed_first,state.count.signals,state.count.strays,priced};
+        if (priced && state.count.strays && complete) outcome.final=state.planner.price(state.picked);
+        report(outcome);
+    }
+    if (!state.log) return;
     // The physical-copy fixup may move an instruction after selection.
     // Inspect the resulting preallocation listing, including those moves.
     const Count n=static_cast<Count>(owner_.SUnits.size());
@@ -419,18 +436,22 @@ void Region::finish() {
             ++hard;
         }
     }
+    // Price the listing as it stands, whoever chose it.
+    for (Count j=0U;j<n;++j) state.rank[j]=table[j].site;
+    const stx_gate::Price actual=priced?state.planner.price(state.rank):stx_gate::Price{};
+    const Holding cost=priced?state.planner.holding():Holding{};
     const Totals& c=state.count;
+    const stx_gate::Decision& d=state.decision;
     llvm::SmallString<512> storage{};
     llvm::raw_svector_ostream line(storage);
     line<<"READY "<<n<<' '<<static_cast<unsigned>(state.input)<<' '<<c.picks<<' '<<c.choices
-        <<' '<<c.changed_first<<' '<<c.ties<<' '<<c.uncertain_ties<<' '<<c.generic
-        <<' '<<hard<<' '<<c.predicates<<' '<<c.memory<<' '<<c.alias<<' '<<c.clustered
-        <<' '<<c.pressure_offers<<' '<<c.release_updates;
-    const bool priced=state.cursor.has_value();
-    const Holding cost=priced?state.registers.ledger.cost():Holding{};
-    const Pressure peak=priced?state.registers.ledger.peak():Pressure{};
-    line<<' '<<(priced?state.registers.versions:0U)<<' '<<peak.integer<<' '<<peak.vector
-        <<' '<<peak.unresolved<<' '<<cost.integer.minimum<<' '<<cost.integer.padded
+        <<' '<<c.changed_first<<' '<<c.generic<<' '<<hard<<' '<<c.predicates<<' '<<c.memory
+        <<' '<<c.alias<<' '<<c.strays<<' '<<static_cast<unsigned>(d.verdict)
+        <<' '<<d.before.finish.minimum<<' '<<d.before.finish.padded
+        <<' '<<d.proposed.finish.minimum<<' '<<d.proposed.finish.padded
+        <<' '<<actual.finish.minimum<<' '<<actual.finish.padded;
+    line<<' '<<(priced?state.registers.versions:0U)<<' '<<actual.peak.integer<<' '<<actual.peak.vector
+        <<' '<<actual.peak.unresolved<<' '<<cost.integer.minimum<<' '<<cost.integer.padded
         <<' '<<cost.vector.minimum<<' '<<cost.vector.padded;
     for (const Position& pos : table) line<<' '<<pos.site;
     line<<'\n';

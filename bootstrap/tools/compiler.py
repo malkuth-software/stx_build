@@ -29,41 +29,6 @@ def ir_overlay(text):
     stx_boot::reshape(*TheModule);''')
 
 
-def connect(text):
-    text=replace(text,'#include "ready_bridge.hpp"','#include "ready_bridge.hpp"\n#include "shaper.hpp"')
-    text=replace(text,'    Count previous{};', '    Count previous{};\n    Count signals{};')
-    text=replace(text,'    state.count=Totals{};', '    state.count=Totals{};\n    state.signals=0U;')
-    text=replace(text,'    describe_exit(dag);','''    describe_exit(dag);
-    const MachineInstr& head=*dag.SUnits.front().getInstr();
-    const stx_boot::Hints hints=stx_boot::machine(dag.MF.getFunction(),head.getParent());
-    if (hints.delay) {
-        for (const SUnit& su : dag.SUnits) {
-            Service& cost=state.rows[su.NodeNum].service;
-            if (cost.lane!=Lane::memory || !(*su.getInstr()).mayLoad()) continue;
-            cost.padding+=hints.delay;
-            ++state.signals;
-        }
-    }
-    if (hints.output) {
-        for (const SDep& edge : dag.ExitSU.Preds) {
-            if (!edge.isAssignedRegDep() || !member(dag,edge.getSUnit())) continue;
-            Service& cost=state.rows[(*edge.getSUnit()).NodeNum].service;
-            cost.demand=std::max(cost.demand,hints.output);
-            ++state.signals;
-        }
-    }''')
-    text=replace(text,'        state.count.changed_first+=static_cast<Count>(first!=current.site.index);\n','')
-    text=replace(text,'    if (state.log) {\n        state.count.pressure_offers',
-                 '    state.count.changed_first+=static_cast<Count>(first!=current.site.index);\n'
-                 '    if (state.log) {\n        state.count.pressure_offers')
-    text=replace(text,'    if (!active_ || !state.log) return;',
-                 '''    if (!active_) return;
-    stx_boot::observed(static_cast<unsigned>(owner_.SUnits.size()),state.count.picks,
-                       state.count.choices,state.count.changed_first,state.signals,state.cursor.has_value());
-    if (!state.log) return;''')
-    return text
-
-
 def build(a):
     for key in ('stock','adapter','engine','libraries','output'):
         setattr(a,key,getattr(a,key).resolve())
@@ -114,9 +79,7 @@ def build(a):
         libs[lib]=archive
         print('hook',original.name,flush=True)
     linked=[]
-    adapter=private/'bridge.cpp'
-    adapter.write_text(connect((a.adapter/'llvm/ready_bridge.cpp').read_text()))
-    for file in (adapter,a.adapter/'llvm/gate.cpp',src/'network.cpp',src/'proofs.cpp',src/'windows.cpp',src/'shaper.cpp'):
+    for file in (a.adapter/'llvm/ready_bridge.cpp',a.adapter/'llvm/gate.cpp',src/'network.cpp',src/'proofs.cpp',src/'windows.cpp',src/'shaper.cpp'):
         flags=list(common)
         obj=work/(file.stem+'.o')
         flags[flags.index(source)]=str(file)

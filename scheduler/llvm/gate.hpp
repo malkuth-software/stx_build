@@ -105,6 +105,8 @@ public:
     [[nodiscard]] Price incoming();
     // Any complete legal order of the window last described.
     [[nodiscard]] Price price(std::span<const Count> order);
+    // Register-ticks held by the order priced last.
+    [[nodiscard]] stx_priroda::dispatch::Holding holding() const noexcept { return ledger_.cost(); }
     [[nodiscard]] std::span<const Count> route() const & noexcept { return route_; }
     std::span<const Count> route() const && =delete;
 private:

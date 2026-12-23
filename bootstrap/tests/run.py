@@ -53,7 +53,10 @@ class Bench:
     def compile(self,sources):
         def one(path):
             out=self.work/(path.parent.name+'-'+path.stem+'.o')
-            run([self.cxx,*self.flags,*self.sanitize,'-c',path,'-o',out])
+            # LLVM's class layouts depend on NDEBUG and the installed library
+            # is a release build. The engine and the gate keep their asserts.
+            release=['-DNDEBUG'] if '<llvm/' in path.read_text() or 'windows.hpp' in path.read_text() else []
+            run([self.cxx,*self.flags,*release,*self.sanitize,'-c',path,'-o',out])
             return out
         return dict(zip(sources,self.pool.map(one,sources)))
 
@@ -62,12 +65,11 @@ class Bench:
         run([self.cxx,*self.sanitize,*self.runtime,*objects,*(self.link if llvm else []),'-o',out])
         return out
 
-    def shape(self,tool,module,tag,extra=(),shaping=True):
+    def shape(self,tool,module,tag,shaping=True):
         folder=self.work/('records-'+tag)
         folder.mkdir()
-        env=dict(os.environ,STX_SHAPING='on' if shaping else 'off',STX_NESTED=str(self.work/'empty.bin'),STX_SHAPE_STATS=str(folder),
-                 STX_READY='live')
-        text=run([tool,*extra,module],env=env)
+        env=dict(os.environ,STX_SHAPING='on' if shaping else 'off',STX_NESTED=str(self.work/'empty.bin'),STX_SHAPE_STATS=str(folder))
+        text=run([tool,module],env=env)
         out=self.work/(tag+'.ll')
         out.write_bytes(text)
         if not shaping: return out,None
@@ -75,17 +77,33 @@ class Bench:
         return out,json.loads(record.read_bytes())
 
 
+    def generate(self,tool,triple,cpu,module,tag,mode):
+        # One process does the shaping and the code generation. The IR level
+        # serves Arm64 only. The machine level serves both targets.
+        folder=self.work/('records-'+tag)
+        folder.mkdir()
+        env=dict(os.environ,STX_SHAPING='off' if mode=='off' else 'on',STX_NESTED=str(self.work/'empty.bin'),
+                 STX_SHAPE_STATS=str(folder),STX_READY=mode)
+        out=self.work/(tag+'.o')
+        p=subprocess.run(['nice','-n','10',str(tool),triple,cpu,str(module),str(out)],env=env,
+                         capture_output=True,timeout=600)
+        require(p.returncode==0,tag+' '+p.stderr.decode(errors='replace')[-3000:])
+        records=[json.loads(f.read_bytes()) for f in folder.glob('unit-*.json')]
+        return out,records,p.stderr
+
+
 def ledger(data,name):
     g=data['gate']
     require(g['improved']+g['equal']+g['rejected']==g['windows'],name+' partition')
     require(g['relieved']<=g['improved'] and g['same_order']<=g['equal'],name+' classes')
-    require(data['changed']==g['improved'],name+' changed an order without a win')
+    if 'changed' in data: require(data['changed']==g['improved'],name+' changed an order without a win')
     for clock in ('lower','upper'):
         require(g['committed'][clock]<=g['before'][clock],name+' '+clock+' cost rose')
 
 
-    m=data['memory']
-    require(m['cleared_by_type']<=m['cleared'],name+' proofs')
+    if 'memory' in data:
+        m=data['memory']
+        require(m['cleared_by_type']<=m['cleared'],name+' proofs')
 
 
 ORDERED=re.compile(r'\b(?:volatile|atomic|fence|call)\b')
@@ -143,18 +161,69 @@ def overlap(bench,ir):
     print(run([program]).decode(),end='')
     print('memory',moved,'of',len(names),'functions reordered',
           json.dumps({k:record[k] for k in ('macro','stall')}))
+    return names
+
+
+def regions(log,name):
+    # Each READY line comes after the bridge has checked every dependence
+    # of the final listing, whatever chose it.
+    totals=dict(regions=0,improved=0,equal=0,rejected=0,incoming=0,planned=0,final=0,strayed=0)
+    for row in log.splitlines():
+        if not row.startswith(b'READY '): continue
+        parts=[int(x) for x in row[6:].split()]
+        order=parts[26:]
+        require(len(order)==parts[0],name+' listing')
+        totals['regions']+=1
+        totals['strayed']+=int(parts[10]!=0)
+        if parts[1]: continue
+        verdict=('improved','equal','rejected')[parts[11]]
+        totals[verdict]+=1
+        totals['incoming']+=parts[12]
+        totals['planned']+=parts[14]
+        totals['final']+=parts[16]
+    return totals
+
+
+def machine(bench,tool,names):
+    plain=bench.work/'memory-plain.ll'
+    renamed=bench.work/'memory-source-renamed.ll'
+    renamed.write_text(re.sub(r'@(open|closed)(\d+)\(',r'@shaped_\1\2(',plain.read_text()).replace('@touch(','@shaped_touch('))
+    jobs=[(triple,cpu,mode) for triple,cpu in (('aarch64-unknown-linux-gnu','apple-m1'),
+          ('aarch64-unknown-linux-gnu','cortex-a53'),('x86_64-unknown-linux-gnu','x86-64')) for mode in ('live','again','audit')]
+    def one(job):
+        triple,cpu,mode=job
+        tag='-'.join(('machine',cpu,mode))
+        return job,bench.generate(tool,triple,cpu,renamed,tag,'live' if mode=='again' else mode)
+    done=dict(bench.pool.map(one,jobs))
+    for triple,cpu in dict.fromkeys(job[:2] for job in jobs):
+        live,again,audit=[done[triple,cpu,mode] for mode in ('live','again','audit')]
+        require(live[0].read_bytes()==again[0].read_bytes() and live[1]==again[1],cpu+' two runs differ')
+        require(live[0].read_bytes()==audit[0].read_bytes(),cpu+' logging changed code')
+        print(cpu,'audit',json.dumps(regions(audit[2],cpu)))
+        for record in live[1]:
+            ledger(record['machine'],cpu)
+            m=record['machine']
+            require(m['strayed_dearer']==0,cpu+' a strayed region cost more')
+            print(cpu,json.dumps(dict(m,macro=record['macro']['gate'],stall=record['stall']['gate'])))
+    # The machine stage alone, executed on this host against stock LLVM.
+    base,_,_=bench.generate(tool,'x86_64-unknown-linux-gnu','x86-64',plain,'machine-stock','off')
+    program=bench.work/'machine-answers'
+    run([bench.cxx,base,done['x86_64-unknown-linux-gnu','x86-64','live'][0],bench.work/'memory-driver.o','-o',program])
+    print('x86-64',run([program]).decode(),end='')
 
 
 def main(a):
     bench=Bench(a)
     core=[bench.core/'src'/f for f in ('encoder.cpp','ready.cpp','residency.cpp')]
+    bridge=ADAPTER/'ready_bridge.cpp'
     boot=[ROOT/'llvm'/f for f in ('network.cpp','proofs.cpp','windows.cpp','shaper.cpp')]
     tests=ROOT/'tests'
-    made=bench.compile([*core,ADAPTER/'gate.cpp',*boot,*[tests/f for f in ('network.cpp','gate.cpp','ir.cpp')]])
+    made=bench.compile([*core,ADAPTER/'gate.cpp',bridge,*boot,*[tests/f for f in ('network.cpp','gate.cpp','ir.cpp','machine.cpp')]])
     engine=[made[f] for f in core]+[made[ADAPTER/'gate.cpp']]
     network=bench.program('network',[made[tests/'network.cpp'],made[boot[0]]],False)
     gate=bench.program('gate',[made[tests/'gate.cpp'],*engine],False)
     ir=bench.program('ir',[made[tests/'ir.cpp'],*engine,*[made[f] for f in boot]],True)
+    program=bench.program('machine',[made[tests/'machine.cpp'],made[bridge],*engine,*[made[f] for f in boot]],True)
     print(run([network]).decode(),end='')
     print(run([gate]).decode(),end='')
     (bench.work/'empty.bin').write_bytes(struct.pack('<QQQ',0x535458424f4f5401,1,80)+bytes(56))
@@ -170,7 +239,8 @@ def main(a):
         run([bench.cxx,'-std=c++20','-O2',tests/reference,obj,'-o',answers])
         print(run([answers]).decode(),end='')
         print(name,json.dumps({k:record[k] for k in ('sink','macro','stall')}))
-    overlap(bench,ir)
+    names=overlap(bench,ir)
+    machine(bench,program,names)
     print('all checks passed')
 
 

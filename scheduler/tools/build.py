@@ -39,10 +39,10 @@ def modify(text):
     begin=text.index('SUnit *GenericScheduler::pickNode(bool &IsTopNode) {')
     end=text.index('\n}',begin)
     change='''  if (stx_llvm::owns(*DAG)) {
-    // Refresh pending nodes and remove hazards. Priroda consumes
-    // the entire resulting frontier, including singleton frontiers.
+    // Refresh pending nodes and remove hazards. Priroda follows its
+    // route through whatever this queue has released.
     (void)Top.pickOnlyChoice();
-    SU = stx_llvm::pick(*DAG, Top.Available);
+    SU = stx_llvm::pick(*DAG, Top);
     IsTopNode = true;
   } else if (RegionPolicy.OnlyTopDown) {'''
     block=once(text[begin:end],'  if (RegionPolicy.OnlyTopDown) {',change)
@@ -111,13 +111,16 @@ def build(a):
         invoke([*flags,'-ivfsoverlay',overlay,'-I',out],stock,out/'scheduler.log')
         inputs.write_text(original)
     print('scheduler ready',flush=True)
-    adapter=out/'bridge.o'
+    adapters=[]
     sanitizer=['-fsanitize=address,undefined','-fno-sanitize-recover=all',
                '-fno-omit-frame-pointer'] if a.sanitize_adapter else []
-    line=independent_flags(flags)
-    line[line.index(str(source))]=str(ROOT/'llvm'/'ready_bridge.cpp')
-    line[line.index('-o')+1]=str(adapter)
-    invoke([*line,'-std=c++20','-I',ROOT,'-I',prefix/'include',*sanitizer],stock,out/'bridge.log')
+    for name in ('ready_bridge','gate','detached'):
+        adapter=out/(name+'.o')
+        line=independent_flags(flags)
+        line[line.index(str(source))]=str(ROOT/'llvm'/(name+'.cpp'))
+        line[line.index('-o')+1]=str(adapter)
+        invoke([*line,'-std=c++20','-I',ROOT,'-I',prefix/'include',*sanitizer],stock,out/(name+'.log'))
+        adapters.append(adapter)
     lib='lib/libLLVMCodeGen.a'
     archive=out/Path(lib).name
     shutil.copyfile(stock/lib,archive)
@@ -131,7 +134,7 @@ def build(a):
         raise ValueError('unexpected linker line')
     link[link.index(lib)]=str(archive)
     link[link.index('-o')+1]=str(out/'clang-23')
-    link[link.index(str(archive)):link.index(str(archive))]=[adapter,
+    link[link.index(str(archive)):link.index(str(archive))]=[*adapters,
           libs/'libstx_priroda_dispatch.a',libs/'libstx_priroda.a']
     if a.sanitizer_resources:
         if not a.sanitize_adapter: raise ValueError('resource override requires sanitizer build')

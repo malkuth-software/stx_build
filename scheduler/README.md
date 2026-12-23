@@ -4,13 +4,17 @@ Priroda chooses the next instruction. LLVM supplies the ready instructions, upda
 
 **Result.** When generating Arm64 code on the M4, the scheduling pass retired 9.78% fewer instructions than stock Clang 23.1.7. For x86-64 output on that same host it retired 14.25% more. The resulting Clang executables showed no clear speed difference. [Measurements](#two-separate-measurements)
 
-## One choice
+## One region
 
-The [builder](tools/build.py) hooks the beginning of [GenericScheduler::pickNode](https://llvm.org/doxygen/classllvm_1_1GenericScheduler.html). LLVM [refreshes its top queue](https://llvm.org/doxygen/classllvm_1_1SchedBoundary.html), including deferrals for hazards. [Priroda](https://github.com/malkuth-software/stx_priroda/blob/b25e0547d30de4a01845237cc17f18ad8b1fb40b/docs/ready.md) receives the whole available queue. The ordinary LLVM candidate comparison cannot run in a region Priroda owns. Queue constraints include target resource checks as well as mandatory dependences. LLVM still owns physical operands, implicit flags, alias constraints, allocation, copy fixups and subsequent passes.
+The [builder](tools/build.py) hooks the beginning of [GenericScheduler::pickNode](https://llvm.org/doxygen/classllvm_1_1GenericScheduler.html). Before LLVM issues anything, the adapter describes the region's own dependence graph to [the gate](llvm/gate.hpp), which prices the incoming order, plans another with Priroda's live queue, and prices that. The plan becomes the region's route only if neither clock's finish rises, no register bank passes the larger of its budget and its earlier peak, and at least one of these falls. Otherwise the route is the incoming order. An equal plan is not taken.
+
+LLVM still says what is legal. [Priroda](https://github.com/malkuth-software/stx_priroda/blob/b25e0547d30de4a01845237cc17f18ad8b1fb40b/docs/ready.md) takes the next instruction of its route from [LLVM's top queue](https://llvm.org/doxygen/classllvm_1_1SchedBoundary.html), and only once LLVM has released it. When LLVM's own cycle model holds it back for a hazard, the adapter lets LLVM's clock advance until the hazard clears, just as LLVM does when nothing is available. If the instruction is still withheld, the earliest released instruction of the route is taken, the region is counted as strayed, and the order really made is priced. The ordinary LLVM candidate comparison cannot run in a region Priroda owns. LLVM still owns physical operands, implicit flags, alias constraints, allocation, copy fixups and subsequent passes.
+
+The measurements further down were made before this gate existed, with a picker that ranked each available queue and committed every choice.
 
 A read gets a minimum service of four ticks per 64-byte unit, plus a single extra tick per unit on the second clock. A possible alias can add a tick to a write. An actual branch producer receives one extra tick of downstream demand. A reverse walk accumulates those hints along dependence chains. If a load runs long, an independent instruction can fill the gap. The hint is limited by slack in the short case. It cannot make an instruction illegal. Exact ties keep incoming machine order, even if LLVM's queue is reversed.
 
-A region with unpriced work uses the earliest available incoming site. This covers unknown widths, ordered memory, opaque instructions and unsupported edge shapes. The [adapter](llvm/ready_bridge.cpp) preserves the physical constraints of a divide while pricing its ordinary data dependences. It never speculates across a branch.
+A region with unpriced work keeps its incoming order. This covers unknown widths, ordered memory, opaque instructions and unsupported edge shapes. The [adapter](llvm/ready_bridge.cpp) preserves the physical constraints of a divide while pricing its ordinary data dependences. It never speculates across a branch.
 
 ## Register pressure is accumulated
 
