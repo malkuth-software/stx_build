@@ -31,6 +31,12 @@ struct Study {
     // "moves-free": a winning plan is not refused for the moves it costs
     // the register allocator, as before 2026-12-23.
     bool moves_free{};
+    // "astra": the machine stage asks the engine's planner and picker, as
+    // before 2026-12-23, in place of the backwards placement and slide.
+    bool astra{};
+    // "slide-even": the slide spends its budget of attempts evenly along
+    // the line in place of where the pressure is highest.
+    bool slide_even{};
 };
 [[nodiscard]] const Study& study();
 

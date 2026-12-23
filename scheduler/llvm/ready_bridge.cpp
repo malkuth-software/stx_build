@@ -253,7 +253,7 @@ struct State {
     const bool log{mode==Mode::observe || mode==Mode::audit};
     const bool guide{mode==Mode::live || mode==Mode::audit};
     Dag* owner{};
-    stx_gate::Planner planner{stx_gate::Source::planner,illegal_route};
+    stx_gate::Planner planner{stx_gate::study().astra?stx_gate::Source::planner:stx_gate::Source::slide,illegal_route};
     stx_gate::Decision decision{};
     std::vector<Position> positions{};
     // Looked up by address and never iterated.
@@ -572,6 +572,8 @@ void describe_pairs(const Dag& dag,std::vector<Access>& found) {
                 ++state.count.alias;
             }
             const SUnit* dest=e.getSUnit();
+            if (e.isWeak() && !e.isCluster() && dest!=&dag.ExitSU && member(dag,dest))
+                state.planner.weak(site,Site{(*dest).NodeNum});
             if (e.isWeak() || dest==&dag.ExitSU) continue;
             if (!member(dag,dest) || !state.planner.require(site,Site{(*dest).NodeNum},carries_time(e)))
                 return Input::order;
@@ -941,6 +943,25 @@ void abandon_plan() {
     state.count.changed_first+=static_cast<Count>(first!=(*best).NodeNum);
     return best;
 }
+// Study output (STX_SLIDE_PROFILE set): the slide's line for each region,
+// a SLIDE line with its spending and price, then each place as live
+// values, values beyond the budget, the uncovered wait, the score and the
+// attempts made around it.
+void describe_slide(const Dag& dag) {
+    const char* raw=std::getenv("STX_SLIDE_PROFILE");
+    if (!raw || !*raw) return;
+    const stx_gate::SlideReport& r=state.planner.slide_report();
+    std::string text{};
+    llvm::raw_string_ostream line(text);
+    line<<"SLIDE "<<dag.MF.getName()<<' '<<(*(*dag.SUnits.front().getInstr()).getParent()).getNumber()<<' '
+        <<dag.SUnits.size()<<' '<<r.budget<<' '<<r.attempts<<' '<<r.accepted<<' '<<r.hot<<' '<<r.cold<<' '
+        <<r.start<<' '<<r.finish<<' '<<static_cast<unsigned>(state.decision.verdict)<<" |";
+    for (const stx_gate::Point& point : state.planner.profile())
+        line<<' '<<point.live<<','<<point.over<<','<<point.wait<<','<<point.score<<','<<point.tries;
+    line<<'\n';
+    line.flush();
+    llvm::errs()<<text;
+}
 } // namespace
 
 Region::Region(Dag& dag) : owner_(dag) {
@@ -956,7 +977,13 @@ Region::Region(Dag& dag) : owner_(dag) {
     if (state.log && state.positions.size()<n) state.positions.resize(n);
     state.registers.enter(dag);
     state.input=describe(dag,arch,target.isAArch64());
+    if (state.input==Input::priced) {
+        std::vector<Physical> copies{};
+        physical_copies(dag,copies);
+        for (const Physical& copy : copies) state.planner.end(Site{copy.site},copy.from);
+    }
     choose_route(n);
+    if (state.input==Input::priced && !stx_gate::study().astra) describe_slide(dag);
     if (state.decision.verdict==stx_gate::Verdict::improved && !stx_gate::study().moves_free && costs_moves(dag)) {
         state.decision.verdict=stx_gate::Verdict::rejected;
         state.decision.proposed=state.decision.before;

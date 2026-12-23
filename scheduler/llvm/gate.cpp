@@ -238,6 +238,7 @@ void Planner::begin(const Architecture target,const Count sites,const Count oper
     through_=Pressure{};
     touched_.clear();
     links_.clear();
+    prefer_.clear();
     described_.reset(target,sites,operands);
     holds_=false;
     homes_=1U;
@@ -431,6 +432,10 @@ void Planner::issue(Ready& clock,const Site site) noexcept {
     const Dates done=joined?clock.join(site):clock.issue(site);
     last_=site.index;
     ledger_.issue(site,clock.launched());
+    if (tracing_) {
+        launch_.push_back(clock.launched().minimum);
+        live_.push_back(ledger_.live());
+    }
     if (node.drains || node.branches) raise(barrier_,done);
     if (node.drains) {
         // The call's own result arrives after it and is not saved by it.
@@ -467,6 +472,8 @@ void Planner::restart() {
     }
     started_=true;
     ledger_=described_;
+    launch_.clear();
+    live_.clear();
     barrier_=Dates{};
     exits_.assign(homes_,Exit{});
     passed_=0U;
@@ -737,6 +744,263 @@ bool Planner::gather(Price& best) {
     return found;
 }
 
+void Planner::weak(const Site before,const Site after) {
+    const std::size_t n=nodes_.size();
+    if (before.index>=n || after.index>=n || before.index==after.index) return;
+    prefer_.push_back(Prefer{before.index,after.index});
+}
+
+void Planner::end(const Site site,const bool top) {
+    if (site.index>=nodes_.size()) throw std::invalid_argument("window end");
+    nodes_[site.index].end=top?1U:2U;
+}
+
+bool Planner::depends(const Count from,const Count to) const noexcept {
+    for (Count j=nodes_[from].head;j!=absent;j=edges_[j].next) {
+        if (edges_[j].target==to) return true;
+    }
+    return false;
+}
+
+// Whether the group of places at..at+group-1 may pass shift places, earlier
+// when negative. Nothing it passes may depend on it, or it on them, and
+// neither side may be a call, a branch or a copy held at an end.
+bool Planner::movable(const std::span<const Count> order,const std::size_t at,const std::size_t group,
+                      const std::ptrdiff_t shift) const noexcept {
+    const std::size_t n=order.size();
+    std::size_t from=0U;
+    std::size_t to=0U;
+    if (shift<0) {
+        const std::size_t back=static_cast<std::size_t>(-shift);
+        if (at<back) return false;
+        from=at-back;
+        to=at;
+    } else {
+        if (at+group+static_cast<std::size_t>(shift)>n) return false;
+        from=at+group;
+        to=at+group+static_cast<std::size_t>(shift);
+    }
+    for (std::size_t k=at;k<at+group;++k) {
+        const Node& node=nodes_[order[k]];
+        if (node.end || node.drains || node.branches) return false;
+    }
+    for (std::size_t p=from;p<to;++p) {
+        const Count passed=order[p];
+        const Node& node=nodes_[passed];
+        if (node.end || node.drains || node.branches) return false;
+        for (std::size_t k=at;k<at+group;++k) {
+            if (shift<0 && depends(passed,order[k])) return false;
+            if (shift>0 && depends(order[k],passed)) return false;
+        }
+    }
+    return true;
+}
+
+// The slide's own price: the finish on the line, where every instruction
+// takes a tick except the second of a pair that merges, plus one move for
+// each preference of LLVM's copy constraint the order breaks, plus a save
+// and a reload for each value the budget or a call puts out of its
+// register.
+Planner::Score Planner::score(const std::span<const Count> order) {
+    const Price whole=price(order);
+    const Budget limits=stx_priroda::budget(target_);
+    position_.resize(order.size());
+    for (std::size_t k=0U;k<order.size();++k) position_[order[k]]=static_cast<Count>(k);
+    Tick moves=0U;
+    for (const Prefer& prefer : prefer_) moves+=static_cast<Tick>(position_[prefer.before]>position_[prefer.after]);
+    const Tick out=evicted_+excess(whole.peak.integer,limits.integer_values)+excess(whole.peak.vector,limits.vector_values);
+    return Score{whole.finish.minimum+moves+2U*out,whole.finish.padded};
+}
+
+// The pressure along the line last priced while tracing: live values and
+// those beyond the budget at each place, the wait nothing covers before
+// it, and a score that grows with all three around it.
+void Planner::trace_profile(const std::span<const Count> order) {
+    const std::size_t n=order.size();
+    const Budget limits=stx_priroda::budget(target_);
+    profile_.resize(n);
+    if (launch_.size()!=n || live_.size()!=n) throw std::logic_error("slide profile");
+    for (std::size_t k=0U;k<n;++k) {
+        Point& point=profile_[k];
+        point.live=live_[k].integer+live_[k].vector;
+        point.over=excess(live_[k].integer,limits.integer_values)+excess(live_[k].vector,limits.vector_values);
+        const Tick earlier=k==0U?0U:launch_[k-1U]+1U;
+        point.wait=launch_[k]>earlier?launch_[k]-earlier:0U;
+    }
+    const Count room=std::max<Count>(1U,limits.integer_values);
+    for (std::size_t k=0U;k<n;++k) {
+        Tick around=profile_[k].wait;
+        if (k>0U) around+=profile_[k-1U].wait;
+        if (k+1U<n) around+=profile_[k+1U].wait;
+        const Count crowd=static_cast<Count>((8U*live_[k].integer)/room);
+        profile_[k].score=4U*profile_[k].over+static_cast<Count>(std::min<Tick>(around,Tick{1U}<<20U))+crowd;
+    }
+}
+
+void Planner::backwards() {
+    const std::size_t n=nodes_.size();
+    pending_.assign(n,0U);
+    pred_start_.assign(n+1U,0U);
+    for (std::size_t x=0U;x<n;++x) {
+        for (Count j=nodes_[x].head;j!=absent;j=edges_[j].next) {
+            ++pending_[x];
+            ++pred_start_[edges_[j].target+1U];
+        }
+    }
+    for (std::size_t k=0U;k<n;++k) pred_start_[k+1U]+=pred_start_[k];
+    pred_list_.resize(pred_start_[n]);
+    fresh_.assign(pred_start_.begin(),pred_start_.end()-1);
+    for (std::size_t x=0U;x<n;++x) {
+        for (Count j=nodes_[x].head;j!=absent;j=edges_[j].next) {
+            pred_list_[fresh_[edges_[j].target]]=static_cast<Count>(x);
+            ++fresh_[edges_[j].target];
+        }
+    }
+    placed_.assign(n,0U);
+    stack_.clear();
+    top_.clear();
+    bottom_.clear();
+    for (std::size_t k=0U;k<n;++k) {
+        if (pending_[k]) continue;
+        if (nodes_[k].end==1U) top_.push_back(static_cast<Count>(k));
+        else if (nodes_[k].end==2U) bottom_.push_back(static_cast<Count>(k));
+        else stack_.push_back(static_cast<Count>(k));
+    }
+    route_.resize(n);
+    std::size_t slot=n;
+    Count want=absent;
+    while (slot!=0U) {
+        Count pick=absent;
+        if (want!=absent && !placed_[want] && !pending_[want] && !nodes_[want].end) pick=want;
+        if (pick==absent) {
+            for (const Count k : bottom_) {
+                if (!placed_[k] && (pick==absent || k>pick)) pick=k;
+            }
+        }
+        while (pick==absent && !stack_.empty()) {
+            const Count k=stack_.back();
+            stack_.pop_back();
+            if (!placed_[k]) pick=k;
+        }
+        if (pick==absent) {
+            for (const Count k : top_) {
+                if (!placed_[k] && (pick==absent || k>pick)) pick=k;
+            }
+        }
+        if (pick==absent) throw std::logic_error("window edges form a cycle");
+        placed_[pick]=1U;
+        --slot;
+        route_[slot]=pick;
+        want=nodes_[pick].follows;
+        fresh_.clear();
+        for (Count j=pred_start_[pick];j<pred_start_[pick+1U];++j) {
+            const Count x=pred_list_[j];
+            --pending_[x];
+            if (!pending_[x]) fresh_.push_back(x);
+        }
+        std::sort(fresh_.begin(),fresh_.end());
+        for (const Count x : fresh_) {
+            if (nodes_[x].end==1U) top_.push_back(x);
+            else if (nodes_[x].end==2U) bottom_.push_back(x);
+            else stack_.push_back(x);
+        }
+    }
+}
+
+// The owner's slide (DESIGN.md, 2026-12-23): from the backwards placement,
+// move one instruction or two or three side by side to a neighbouring
+// place, and keep the move only if the price falls. Effort follows the
+// pressure: a fixed budget of attempts, four per instruction, spent where
+// the line's score is highest, wider there, and nowhere the line is flat.
+// After each kept move the profile is taken again, so effort goes to where
+// the peak now is. The study slide-even spends the same budget evenly.
+// Moves are tried in a fixed order and exact ties keep the current order.
+void Planner::slide() {
+    constexpr Count per_instruction=4U;
+    constexpr Count flat=2U;
+    constexpr Count hot=4U;
+    const std::size_t n=nodes_.size();
+    report_=SlideReport{};
+    report_.even=study().slide_even;
+    backwards();
+    check(route_);
+    profile_.assign(n,Point{});
+    tracing_=true;
+    Score current=score(route_);
+    trace_profile(route_);
+    tracing_=false;
+    report_.start=current.main;
+    report_.finish=current.main;
+    if (n<2U) return;
+    Count left=per_instruction*static_cast<Count>(n);
+    report_.budget=left;
+    tried_.assign(n,0U);
+    std::size_t cursor=0U;
+    bool kept_in_pass=false;
+    while (left) {
+        std::size_t center=n;
+        if (report_.even) {
+            if (cursor==n) {
+                if (!kept_in_pass) break;
+                cursor=0U;
+                kept_in_pass=false;
+            }
+            center=cursor;
+            ++cursor;
+        } else {
+            for (std::size_t k=0U;k<n;++k) {
+                if (tried_[k] || profile_[k].score<flat) continue;
+                if (center==n || profile_[k].score>profile_[center].score) center=k;
+            }
+            if (center==n) break;
+            tried_[center]=1U;
+        }
+        const Count heat=profile_[center].score;
+        const std::size_t width=report_.even?1U:1U+std::min<std::size_t>(3U,heat/4U);
+        bool kept=false;
+        for (std::size_t group=1U;group<=3U && !kept && left;++group) {
+            if (center+group>n) break;
+            for (std::size_t step=1U;step<=width && !kept && left;++step) {
+                for (int side=0;side<2 && !kept && left;++side) {
+                    const std::ptrdiff_t shift=side==0?-static_cast<std::ptrdiff_t>(step):static_cast<std::ptrdiff_t>(step);
+                    --left;
+                    ++report_.attempts;
+                    ++profile_[center].tries;
+                    if (heat>=hot) ++report_.hot;
+                    else ++report_.cold;
+                    if (!movable(route_,center,group,shift)) continue;
+                    trial_=route_;
+                    if (shift<0) {
+                        const std::size_t back=static_cast<std::size_t>(-shift);
+                        std::rotate(trial_.begin()+static_cast<std::ptrdiff_t>(center-back),
+                                    trial_.begin()+static_cast<std::ptrdiff_t>(center),
+                                    trial_.begin()+static_cast<std::ptrdiff_t>(center+group));
+                    } else {
+                        std::rotate(trial_.begin()+static_cast<std::ptrdiff_t>(center),
+                                    trial_.begin()+static_cast<std::ptrdiff_t>(center+group),
+                                    trial_.begin()+static_cast<std::ptrdiff_t>(center+group)+shift);
+                    }
+                    tracing_=true;
+                    const Score offered=score(trial_);
+                    tracing_=false;
+                    if (!lower(offered,current)) continue;
+                    route_=trial_;
+                    current=offered;
+                    trace_profile(route_);
+                    ++report_.accepted;
+                    kept=true;
+                    kept_in_pass=true;
+                    const std::size_t near=step+group+4U;
+                    const std::size_t first=center>near?center-near:0U;
+                    const std::size_t last=std::min(n,center+near);
+                    for (std::size_t k=first;k<last;++k) tried_[k]=0U;
+                }
+            }
+        }
+    }
+    report_.finish=current.main;
+}
+
 Decision Planner::settle() {
     Decision result{};
     result.bounded=bounded_;
@@ -750,8 +1014,24 @@ Decision Planner::settle() {
     // Each attempt must beat the best so far, so a later one never trades
     // one cost for another. The order is priced afresh, whoever made it.
     bool tried=false;
+    if (source_==Source::slide) {
+        slide();
+        const Price offered=price(route_);
+        const Verdict verdict=weigh(best,best_exits_,offered);
+        result.proposed=offered;
+        result.movement=against(best,best_exits_,offered);
+        for (Count k=0U;k<route_.size();++k) result.same_order=result.same_order && route_[k]==k;
+        result.verdict=verdict;
+        tried=true;
+        if (verdict==Verdict::improved) {
+            best=offered;
+            best_=route_;
+            best_exits_=exits_;
+        }
+    }
     for (const Attempt attempt : {Attempt::plan,Attempt::plan_in_time,Attempt::own_block_first,
                                   Attempt::any_block}) {
+        if (source_==Source::slide) break;
         const bool planning=source_==Source::planner;
         const bool several=homes_>1U;
         if (attempt==Attempt::plan && !planning) continue;

@@ -163,7 +163,34 @@ struct Record {
 // Who proposes the order.
 enum class Source : std::uint8_t {
     picker,  // One pass over the live ready queue.
-    planner  // The engine's search over the whole window.
+    planner, // The engine's search over the whole window.
+    slide    // Placed backwards from the exit, then improved by sliding.
+};
+
+// One position of the line the slide kept: the live values there and the
+// ones beyond the budget, the wait nothing covers just before it, its
+// pressure score and the moves tried around it.
+struct Point {
+    Count live{};
+    Count over{};
+    Tick wait{};
+    Count score{};
+    Count tries{};
+};
+
+// What the slide spent and found, for the study output.
+struct SlideReport {
+    Count budget{};
+    Count attempts{};
+    Count accepted{};
+    // Attempts around positions whose score is at least the hot mark, and
+    // the rest.
+    Count hot{};
+    Count cold{};
+    // The slide's own price of the backwards placement and of its result.
+    Tick start{};
+    Tick finish{};
+    bool even{};
 };
 
 // What a planner does with a route that breaks an edge it was given. It
@@ -233,6 +260,12 @@ public:
     // caller, and only accesses known to share one share a number.
     // Numbers count up from zero.
     void line(Site site,Count number);
+    // LLVM would keep before ahead of after so that a copy can vanish. The
+    // slide charges one move where an order breaks it.
+    void weak(Site before,Site after);
+    // A copy from a physical register (top) or into one: placed at its end
+    // of the region and never slid.
+    void end(Site site,bool top);
 
     // Before it returns an improved verdict, the kept route is checked
     // against every edge given by require(), whoever proposed it.
@@ -260,6 +293,10 @@ public:
     [[nodiscard]] stx_priroda::dispatch::Holding holding() const noexcept { return ledger_.cost(); }
     [[nodiscard]] std::span<const Count> route() const & noexcept { return route_; }
     std::span<const Count> route() const && =delete;
+    // The slide's line and its spending, valid once settled by a slide.
+    [[nodiscard]] std::span<const Point> profile() const & noexcept { return profile_; }
+    std::span<const Point> profile() const && =delete;
+    [[nodiscard]] const SlideReport& slide_report() const noexcept { return report_; }
 private:
     struct Node {
         Count head{absent};
@@ -277,6 +314,8 @@ private:
         bool drains{};
         bool branches{};
         bool endless{};
+        // 1 for a copy from a physical register, 2 for one into one.
+        unsigned char end{};
     };
     // Who made each version, as the engine numbers values. One result per
     // site has a register there. The others only order their readers.
@@ -339,6 +378,27 @@ private:
     Count operands_{};
     Pressure through_{};
     std::vector<Count> trial_{};
+    // The slide's description and workspace.
+    struct Prefer {
+        Count before{};
+        Count after{};
+    };
+    std::vector<Prefer> prefer_{};
+    std::vector<Count> pending_{};
+    std::vector<Count> pred_start_{};
+    std::vector<Count> pred_list_{};
+    std::vector<Count> stack_{};
+    std::vector<Count> top_{};
+    std::vector<Count> bottom_{};
+    std::vector<Count> fresh_{};
+    std::vector<unsigned char> placed_{};
+    std::vector<unsigned char> tried_{};
+    std::vector<Count> position_{};
+    std::vector<Tick> launch_{};
+    std::vector<Pressure> live_{};
+    std::vector<Point> profile_{};
+    SlideReport report_{};
+    bool tracing_{};
     // described_ is never issued from, so each order starts from the same
     // values. ledger_ is the working copy of the order being priced.
     Residency described_{};
@@ -375,6 +435,24 @@ private:
     // Asks the engine. Leaves the incoming order if it finds nothing. With
     // relief it may offer an order that fits the budget and takes longer.
     void plan(bool relief);
+    // Backwards from the exit: the last consumer first, each instruction as
+    // late as its readers allow, copies into physical registers last and
+    // copies from them first. Then slides, and leaves the result in route_.
+    void slide();
+    void backwards();
+    struct Score {
+        Tick main{};
+        Tick padded{};
+    };
+    [[nodiscard]] Score score(std::span<const Count> order);
+    // a costs less; on an exact tie the current order stays.
+    [[nodiscard]] static bool lower(const Score& a,const Score& b) noexcept {
+        if (a.main!=b.main) return a.main<b.main;
+        return a.padded<b.padded;
+    }
+    void trace_profile(std::span<const Count> order);
+    [[nodiscard]] bool depends(Count from,Count to) const noexcept;
+    [[nodiscard]] bool movable(std::span<const Count> order,std::size_t at,std::size_t group,std::ptrdiff_t shift) const noexcept;
     // The one place that asks for an order. Leaves a complete legal order
     // of the described window in route_ and adds its real choices. It reads
     // rows_, nodes_, edges_ and described_ and decides nothing about
