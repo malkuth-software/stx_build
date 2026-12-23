@@ -1,0 +1,118 @@
+"""Build and run every focused check on an isolated worker.
+
+The engine, the gate and the two IR stages are compiled from source with
+the installed LLVM. Each program's answers are compared with a reference
+that never went through the scheduler. Outputs go to a fresh directory.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+
+ROOT=Path(__file__).resolve().parents[1]
+ADAPTER=ROOT.parent/'scheduler/llvm'
+
+
+def require(value,reason):
+    if not value: raise SystemExit('FAILED '+reason)
+
+
+def run(args,**options):
+    p=subprocess.run(['nice','-n','10',*map(str,args)],capture_output=True,timeout=600,**options)
+    if p.returncode:
+        raise SystemExit(f'FAILED {" ".join(map(str,args))}\n{p.stderr.decode(errors="replace")[-6000:]}')
+    return p.stdout
+
+
+class Bench:
+    def __init__(self,a):
+        self.work=a.work.resolve()
+        self.work.mkdir(parents=True)
+        self.core=a.core.resolve(strict=True)
+        self.llvm=[w for path in a.include for w in ('-isystem',path.resolve(strict=True))]
+        self.link=a.link
+        self.cxx=a.cxx
+        self.flags=['-std=c++20','-O1' if a.sanitize else '-O2','-Wall','-Wextra','-Wshadow','-Wconversion','-pedantic','-Werror',
+                    '-fno-rtti','-D_GNU_SOURCE','-D__STDC_CONSTANT_MACROS','-D__STDC_FORMAT_MACROS',
+                    '-D__STDC_LIMIT_MACROS','-I',ROOT/'llvm','-I',ADAPTER,'-I',self.core/'include',
+                    *self.llvm]
+        self.sanitize=[]
+        if a.sanitize:
+            self.sanitize=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer']
+        self.runtime=['-resource-dir',a.resources.resolve(strict=True)] if a.resources else []
+        self.pool=ThreadPoolExecutor(3)
+
+    def compile(self,sources):
+        def one(path):
+            out=self.work/(path.parent.name+'-'+path.stem+'.o')
+            run([self.cxx,*self.flags,*self.sanitize,'-c',path,'-o',out])
+            return out
+        return dict(zip(sources,self.pool.map(one,sources)))
+
+    def program(self,name,objects,llvm):
+        out=self.work/name
+        run([self.cxx,*self.sanitize,*self.runtime,*objects,*(self.link if llvm else []),'-o',out])
+        return out
+
+    def shape(self,tool,module,tag,extra=()):
+        folder=self.work/('records-'+tag)
+        folder.mkdir()
+        env=dict(os.environ,STX_SHAPING='on',STX_NESTED=str(self.work/'empty.bin'),STX_SHAPE_STATS=str(folder),
+                 STX_READY='live')
+        text=run([tool,*extra,module],env=env)
+        out=self.work/(tag+'.ll')
+        out.write_bytes(text)
+        record,=folder.glob('unit-*.json')
+        return out,json.loads(record.read_bytes())
+
+
+def ledger(data,name):
+    g=data['gate']
+    require(g['improved']+g['equal']+g['rejected']==g['windows'],name+' partition')
+    require(g['relieved']<=g['improved'] and g['same_order']<=g['equal'],name+' classes')
+    require(data['changed']==g['improved'],name+' changed an order without a win')
+    for clock in ('lower','upper'):
+        require(g['committed'][clock]<=g['before'][clock],name+' '+clock+' cost rose')
+
+
+def main(a):
+    bench=Bench(a)
+    core=[bench.core/'src'/f for f in ('encoder.cpp','ready.cpp','residency.cpp')]
+    boot=[ROOT/'llvm'/f for f in ('network.cpp','windows.cpp','shaper.cpp')]
+    tests=ROOT/'tests'
+    made=bench.compile([*core,ADAPTER/'gate.cpp',*boot,*[tests/f for f in ('network.cpp','gate.cpp','ir.cpp')]])
+    engine=[made[f] for f in core]+[made[ADAPTER/'gate.cpp']]
+    network=bench.program('network',[made[tests/'network.cpp'],made[boot[0]]],False)
+    gate=bench.program('gate',[made[tests/'gate.cpp'],*engine],False)
+    ir=bench.program('ir',[made[tests/'ir.cpp'],*engine,*[made[f] for f in boot]],True)
+    print(run([network]).decode(),end='')
+    print(run([gate]).decode(),end='')
+    (bench.work/'empty.bin').write_bytes(struct.pack('<QQQ',0x535458424f4f5401,1,80)+bytes(56))
+    for module,reference in (('kernel.ll','check.cpp'),):
+        name=Path(module).stem
+        first,record=bench.shape(ir,tests/module,name)
+        again,other=bench.shape(ir,tests/module,name+'-again')
+        require(first.read_bytes()==again.read_bytes() and record==other,name+' two runs differ')
+        for phase in ('macro','stall'): ledger(record[phase],name+' '+phase)
+        obj=bench.work/(name+'-shaped.o')
+        run([bench.cxx,'--target=x86_64-unknown-linux-gnu','-O2','-Wno-override-module','-c',first,'-o',obj])
+        answers=bench.work/(name+'-answers')
+        run([bench.cxx,'-std=c++20','-O2',tests/reference,obj,'-o',answers])
+        print(run([answers]).decode(),end='')
+        print(name,json.dumps({k:record[k] for k in ('sink','macro','stall')}))
+    print('all checks passed')
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('core',type=Path,help='stx_priroda checkout')
+    p.add_argument('work',type=Path,help='output directory that does not exist yet')
+    p.add_argument('--include',type=Path,action='append',required=True,help='LLVM headers, repeatable')
+    p.add_argument('--link',action='append',required=True,help='LLVM library to link, repeatable')
+    p.add_argument('--cxx',default='clang++')
+    p.add_argument('--sanitize',action='store_true')
+    p.add_argument('--resources',type=Path,help='Clang resource directory with the sanitizer runtimes')
+    main(p.parse_args())

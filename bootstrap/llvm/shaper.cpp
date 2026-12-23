@@ -56,12 +56,31 @@ struct Report {
     Sinking branches{};
 };
 
+void print(llvm::raw_ostream& out,const char* name,const stx_priroda::dispatch::Dates& cost) {
+    out<<",\""<<name<<"\":{\"lower\":"<<cost.minimum<<",\"upper\":"<<cost.padded<<"}";
+}
+
+void print(llvm::raw_ostream& out,const stx_gate::Record& data) {
+    out<<"{\"windows\":"<<data.windows<<",\"improved\":"<<data.improved<<",\"equal\":"<<data.equal
+       <<",\"rejected\":"<<data.rejected<<",\"same_order\":"<<data.same_order
+       <<",\"relieved\":"<<data.relieved<<",\"unbounded\":"<<data.unbounded
+       <<",\"rejected_lower\":"<<data.rejected_lower<<",\"rejected_upper\":"<<data.rejected_upper
+       <<",\"rejected_live\":"<<data.rejected_live<<",\"singles\":"<<data.singles;
+    print(out,"before",data.before);
+    print(out,"proposed",data.proposed);
+    print(out,"committed",data.committed);
+    print(out,"single",data.single);
+    out<<"}";
+}
+
 void print(llvm::raw_ostream& out,const Metrics& data) {
-    out<<"{\"regions\":"<<data.regions<<",\"sites\":"<<data.sites<<",\"groups\":"<<data.groups
+    out<<"{\"regions\":"<<data.gate.windows<<",\"sites\":"<<data.sites<<",\"groups\":"<<data.groups
        <<",\"changed\":"<<data.changed<<",\"displaced\":"<<data.displaced
        <<",\"across_calls\":"<<data.across_calls<<",\"moved_calls\":"<<data.moved_calls
-       <<",\"choices\":"<<data.choices<<",\"fast\":"<<data.fast<<",\"padded\":"<<data.padded
-       <<",\"constrained\":"<<data.constrained<<",\"capped\":"<<data.capped<<"}";
+       <<",\"choices\":"<<data.choices<<",\"constrained\":"<<data.constrained
+       <<",\"capped\":"<<data.capped<<",\"gate\":";
+    print(out,data.gate);
+    out<<"}";
 }
 
 void deliver(const Report& report) {
@@ -89,7 +108,9 @@ void deliver(const Report& report) {
        <<",\"guided_regions\":"<<report.guided_regions<<",\"guided_decisions\":"<<report.guided_decisions
        <<",\"stable\":"<<report.stable<<",\"conditions\":"<<report.branches.branches
        <<",\"sunk\":"<<report.branches.delayed<<",\"sunk_blocks\":"<<report.branches.blocks
-       <<",\"macro\":";
+       <<",\"sink\":";
+    print(out,report.branches.gate);
+    out<<",\"macro\":";
     print(out,report.macro);
     out<<",\"stall\":";
     print(out,report.stall);
@@ -283,7 +304,8 @@ struct Engine {
         ++report.anchors;
         const Index service=std::max(1U,compressed((*child).chain));
         const Index demand=compressed((*child).work);
-        item.service=Service{Lane::ordinary,service,static_cast<Index>((*child).flags!=0U),demand};
+        item.service=Service{Lane::ordinary,service,0U,demand};
+        item.bounded=(*child).flags==0U;
         item.hint=std::min(3U,1U+demand/8U);
     }
 
@@ -294,7 +316,7 @@ struct Engine {
         const Cost moves=report.macro.changed+report.stall.changed+report.branches.delayed;
         const bool skip=body.hasFnAttribute(llvm::Attribute::OptimizeNone) ||
                         body.hasFnAttribute(llvm::Attribute::Naked);
-        if (!skip) sink(body,report.branches);
+        if (!skip) windows.sink(body,layout,report.branches);
         paths_in(body);
         const Index incoming=initial[node.id].incoming;
         report.reverse_context+=static_cast<Cost>(incoming!=0U);

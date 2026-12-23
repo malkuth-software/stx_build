@@ -59,25 +59,12 @@ Round three runs first, using the compiler built in the existing round two. The 
 
 ## Focused checks
 
-[tests/network.cpp](tests/network.cpp) exercises depth, cycles, repeated edges, saturating arithmetic, an exact-name collision check and malformed offsets. [tests/ir.cpp](tests/ir.cpp) reads [a control module](tests/kernel.ll), runs the same IR levels and verifies the result. [tests/check.cpp](tests/check.cpp) checks its behavior on overlapping and disjoint inputs, recursion and atomic/volatile ordering. The portable checks were run on the Linux x86-64 worker with LLVM 21.1.8 in release and under ASan and UBSan with leak detection. Build the engine with matching sanitizer options when enabling them.
+[tests/run.py](tests/run.py) builds and runs all of them. [tests/network.cpp](tests/network.cpp) exercises depth, cycles, repeated edges, saturating arithmetic, an exact-name collision check and malformed offsets. [tests/gate.cpp](tests/gate.cpp) draws random graphs and checks the gate's rules, legality, exact ties, independence from edge order and the price of the committed route. [tests/ir.cpp](tests/ir.cpp) reads [a control module](tests/kernel.ll), runs the IR levels and verifies the result. The runner does this twice and compares the bytes, checks that the counters partition and that no committed cost exceeds the incoming cost, then links the changed module with [reference answers](tests/check.cpp) for overlapping and disjoint inputs, recursion and atomic/volatile ordering.
 
 ```sh
-cxx=clang++
-inc="$(llvm-config --includedir)"
-lib="$(llvm-config --libdir)"
-"$cxx" -std=c++20 -O2 -Illvm tests/network.cpp llvm/network.cpp -o private/check-network
-private/check-network
-"$cxx" -std=c++20 -O2 -fno-rtti -Illvm -I"$CORE/include" -isystem "$inc" \
-  llvm/network.cpp llvm/windows.cpp llvm/shaper.cpp tests/ir.cpp \
-  private/engine/libstx_priroda_dispatch.a private/engine/libstx_priroda.a \
-  -L"$lib" -lLLVM-21 -o private/check-ir
-mkdir private/test-records
-python3 -B -c "import struct,pathlib; pathlib.Path('private/empty.bin').write_bytes(struct.pack('<QQQ',0x535458424f4f5401,1,80)+bytes(56))"
-STX_SHAPING=on STX_NESTED="$PWD/private/empty.bin" STX_SHAPE_STATS="$PWD/private/test-records" \
-  private/check-ir tests/kernel.ll > private/changed.ll
-"$cxx" -O2 -Wno-override-module -c private/changed.ll -o private/changed.o
-"$cxx" -std=c++20 -O2 tests/check.cpp private/changed.o -o private/check-answers
-private/check-answers
+python3 -B tests/run.py "$CORE" private/checks --include "$(llvm-config --includedir)" --link /path/to/libLLVM.so
 ```
+
+Add `--sanitize` in another fresh directory for ASan and UBSan with leak detection, and `--resources` when the sanitizer runtimes are not in the compiler's own resource directory. Repeat `--include` where the C headers live apart from the C++ ones.
 
 Use a fresh scratch prefix for test runs on different hosts. Keep raw indexes, compiler binaries, traces, paths and upstream sources private. The published results use only aggregate counters, the tool versions, relative product names and digests.

@@ -1,10 +1,12 @@
 #include "windows.hpp"
+#include <stx_priroda/dispatch.hpp>
 #include <llvm/Analysis/ValueTracking.h>
 #include <llvm/Config/llvm-config.h>
 #include <llvm/IR/CFG.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/Support/ErrorHandling.h>
 #include <algorithm>
+#include <array>
 #include <limits>
 
 namespace stx_boot {
@@ -13,6 +15,8 @@ using namespace stx_priroda::dispatch;
 using llvm::Instruction;
 using llvm::Value;
 using stx_priroda::Architecture;
+using stx_priroda::Budget;
+using stx_priroda::Tick;
 constexpr Architecture target=Architecture::arm64;
 
 [[nodiscard]] Bank bank(const Value& value) {
@@ -46,6 +50,20 @@ constexpr Architecture target=Architecture::arm64;
     const Index padding=store?0U:lines;
     const Kind kind=store?Kind::store:Kind::load;
     return Op{&instruction,kind,Service{Lane::memory,charge,padding,0U}};
+}
+
+[[nodiscard]] bool admissible(const Cost length,const Cost operands) {
+    const bool fits=length<=stx_priroda::maximum_sites && operands+2U*length<=stx_priroda::maximum_operands &&
+                    operands+2U*length<=edge_limit;
+    return fits;
+}
+
+void join(stx_gate::Price& total,const stx_gate::Price& next) {
+    total.finish.minimum+=next.finish.minimum;
+    total.finish.padded+=next.finish.padded;
+    total.peak.integer=std::max(total.peak.integer,next.peak.integer);
+    total.peak.vector=std::max(total.peak.vector,next.peak.vector);
+    total.peak.unresolved=std::max(total.peak.unresolved,next.peak.unresolved);
 }
 
 [[nodiscard]] bool chain(const Op& first,const Op& next) {
@@ -85,8 +103,37 @@ Op describe(Instruction& instruction,const llvm::DataLayout& layout) {
 // A pure value needed exclusively in one branch may be computed at
 // that branch's entry. Require one incoming edge, no PHI use and no
 // exceptional entry. No operation is introduced on an unobserved path.
-void sink(llvm::Function& function,Sinking& totals) {
-    std::vector<Instruction*> candidates{};
+void Windows::delay(llvm::BasicBlock& block) {
+    pure_.clear();
+    delayed_.clear();
+    for (Instruction& op : block) {
+        if (op.hasOneUse() && movable(op)) pure_.push_back(&op);
+    }
+    const llvm::BasicBlock& entry=(*block.getParent()).getEntryBlock();
+    for (std::size_t k=pure_.size();k!=0U;--k) {
+        Instruction& op=*pure_[k-1U];
+        Instruction* user=llvm::dyn_cast<Instruction>(*op.user_begin());
+        if (!user || llvm::isa<llvm::PHINode>(*user)) continue;
+        llvm::BasicBlock* to=(*user).getParent();
+        if (to==&block || to==&entry || (*to).isEHPad() || (*to).hasAddressTaken() ||
+            (*to).getSinglePredecessor()!=&block) continue;
+        const llvm::BasicBlock::iterator at=(*to).getFirstInsertionPt();
+        if (at==(*to).end()) continue;
+        delayed_.push_back(Delayed{&op,op.getNextNode()});
+        op.moveBefore(*to,at);
+    }
+}
+
+// Undo in the opposite order, when each recorded neighbour is back in place.
+void Windows::restore() {
+    for (std::size_t k=delayed_.size();k!=0U;--k) {
+        const Delayed& item=delayed_[k-1U];
+        (*item.instruction).moveBefore((*item.next).getIterator());
+    }
+}
+
+void Windows::sink(llvm::Function& function,const llvm::DataLayout& layout,Sinking& totals) {
+    const Budget limits=stx_priroda::budget(target);
     for (llvm::BasicBlock& block : function) {
         if (block.isEHPad() || block.hasAddressTaken()) continue;
 #if LLVM_VERSION_MAJOR >= 23
@@ -97,169 +144,191 @@ void sink(llvm::Function& function,Sinking& totals) {
         if (!br || (*br).getNumSuccessors()!=2U) continue;
 #endif
         ++totals.branches;
-        candidates.clear();
-        for (Instruction& op : block) {
-            if (op.hasOneUse() && movable(op)) candidates.push_back(&op);
+        delay(block);
+        if (delayed_.empty()) continue;
+        // The moves are already made. Price the result, take them back to
+        // price the incoming code, and repeat them only if they win.
+        const std::array<llvm::BasicBlock*,2> next{(*br).getSuccessor(0U),(*br).getSuccessor(1U)};
+        std::array<bool,2> touched{};
+        for (const Delayed& item : delayed_) {
+            for (Index side=0U;side<next.size();++side)
+                touched[side]=touched[side] || (*item.instruction).getParent()==next[side];
         }
-        const Cost before=totals.delayed;
-        for (std::size_t k=candidates.size();k!=0U;--k) {
-            Instruction& op=*candidates[k-1U];
-            Instruction* user=llvm::dyn_cast<Instruction>(*op.user_begin());
-            if (!user || llvm::isa<llvm::PHINode>(*user)) continue;
-            llvm::BasicBlock* to=(*user).getParent();
-            if (to==&block || to==&function.getEntryBlock() || (*to).isEHPad() ||
-                (*to).hasAddressTaken() || (*to).getSinglePredecessor()!=&block) continue;
-            if ((*br).getSuccessor(0U)!=to && (*br).getSuccessor(1U)!=to) continue;
-            const llvm::BasicBlock::iterator at=(*to).getFirstInsertionPt();
-            if (at==(*to).end()) continue;
-            op.moveBefore(*to,at);
-            ++totals.delayed;
+        const stx_gate::Price shorter=measure(block,layout);
+        std::array<stx_gate::Price,2> longer{};
+        for (Index side=0U;side<next.size();++side) {
+            if (touched[side]) longer[side]=measure(*next[side],layout);
         }
-        totals.blocks+=static_cast<Cost>(before!=totals.delayed);
+        restore();
+        stx_gate::Decision decision{};
+        decision.same_order=false;
+        decision.before=measure(block,layout);
+        decision.proposed=shorter;
+        // The path that skips the work sees the first block alone. Each
+        // path that reaches it pays for both blocks, one after the other.
+        decision.movement=stx_gate::compare(decision.before,decision.proposed,limits,true);
+        const stx_gate::Price intact=decision.before;
+        for (Index side=0U;side<next.size();++side) {
+            if (!touched[side]) continue;
+            const stx_gate::Price old=measure(*next[side],layout);
+            stx_gate::Price path=intact;
+            join(path,old);
+            stx_gate::Price changed=shorter;
+            join(changed,longer[side]);
+            const stx_gate::Movement here=stx_gate::compare(path,changed,limits,true);
+            decision.movement.lower_rose|=here.lower_rose;
+            decision.movement.upper_rose|=here.upper_rose;
+            decision.movement.live_rose|=here.live_rose;
+            decision.movement.lower_fell|=here.lower_fell;
+            decision.movement.upper_fell|=here.upper_fell;
+            decision.movement.live_fell|=here.live_fell;
+            // The record shows every block involved, each of them once.
+            join(decision.before,old);
+            join(decision.proposed,longer[side]);
+        }
+        decision.verdict=stx_gate::judge(decision.movement);
+        totals.gate.note(decision);
+        if (decision.verdict!=stx_gate::Verdict::improved) continue;
+        delay(block);
+        totals.delayed+=delayed_.size();
+        ++totals.blocks;
     }
 }
 
 void Windows::partition(const std::span<Op> block,const Phase phase) {
     jobs_.clear();
-    rows_.clear();
     owner_.resize(block.size());
     Index calls=0U;
     for (Index k=0U;k<block.size();++k) {
-        const Service& s=block[k].service;
         if (k && phase==Phase::anchors && chain(block[k-1U],block[k])) {
             jobs_.back().last=k+1U;
-            Service& combined=rows_.back().service;
-            combined.minimum+=s.minimum;
-            combined.demand=std::max(combined.demand,s.demand);
-            if (s.lane==Lane::product) combined.lane=Lane::product;
         } else {
-            jobs_.push_back(Group{k,k+1U,0U,absent,calls});
-            rows_.push_back(ReadyRow{s});
+            jobs_.push_back(Group{k,k+1U,calls});
         }
         owner_[k]=static_cast<Index>(jobs_.size()-1U);
         calls+=static_cast<Index>(block[k].kind==Kind::call);
     }
+    planner_.begin(target,static_cast<Index>(jobs_.size()));
+    for (Index j=0U;j<jobs_.size();++j) {
+        const Group& group=jobs_[j];
+        Service combined=block[group.first].service;
+        for (Index k=group.first+1U;k<group.last;++k) {
+            const Service& s=block[k].service;
+            combined.minimum+=s.minimum;
+            combined.demand=std::max(combined.demand,s.demand);
+            if (s.lane==Lane::product) combined.lane=Lane::product;
+        }
+        planner_.service(Site{j})=combined;
+        const Op& head=block[group.first];
+        if (head.kind==Kind::call) planner_.drain(Site{j});
+        if (!head.bounded) planner_.unbounded();
+    }
 }
 
-void Windows::edge(const Index from,const Index to,const bool wait) {
+void Windows::edge(const Index from,const Index to) {
     if (from==absent || from==to) return;
-    if (from>to || edges_.size()>=edge_limit) llvm::report_fatal_error("invalid region edge");
-    const Index id=static_cast<Index>(edges_.size());
-    edges_.push_back(Edge{to,jobs_[from].head,wait});
-    jobs_[from].head=id;
-    ++jobs_[to].dependencies;
+    if (!planner_.require(Site{from},Site{to},true)) llvm::report_fatal_error("invalid region edge");
 }
 
-void Windows::index(const std::span<Op> block,const Index operands,const Phase phase) {
+// Something outside the window may still read this value afterwards. A
+// reader that in fact came earlier only adds the same slot to every order.
+bool Windows::escapes(const Value& value) const {
+    for (const llvm::User* user : value.users()) {
+        if (!positions_.contains(user)) return true;
+    }
+    return false;
+}
+
+void Windows::values(const std::span<Op> block,const Index operands) {
+    stx_priroda::dispatch::Residency& ledger=planner_.values();
     const Index n=static_cast<Index>(jobs_.size());
-    edges_.clear();
     definitions_.clear();
-    loads_.clear();
-    ledger_.reset(target,n,operands+static_cast<Index>(block.size()));
+    positions_.clear();
+    ledger.reset(target,n,operands+static_cast<Index>(block.size()));
     for (Index i=0;i<block.size();++i) {
         const Instruction& op=*block[i].instruction;
+        positions_.try_emplace(&op,i);
         if ((*op.getType()).isVoidTy()) continue;
         const Index job=owner_[i];
-        const Version value=ledger_.define(Site{job},bank(op));
+        const Version value=ledger.define(Site{job},bank(op));
         definitions_.try_emplace(&op,Identity{job,value});
     }
-    Index last_write=absent;
     for (Index i=0;i<block.size();++i) {
-        const Op& item=block[i];
-        const Instruction& op=*item.instruction;
+        const Instruction& op=*block[i].instruction;
         const Index job=owner_[i];
         for (const llvm::Use& arg : op.operands()) {
             const Value* value=arg.get();
             if (!llvm::isa<Instruction,llvm::Argument>(value)) continue;
             llvm::DenseMap<const Value*,Identity>::iterator it=definitions_.find(value);
             if (it==definitions_.end()) {
-                const Version id=ledger_.incoming(bank(*value));
+                const Version id=ledger.incoming(bank(*value));
+                if (escapes(*value)) ledger.retain(id);
                 it=definitions_.try_emplace(value,Identity{absent,id}).first;
             }
             const Identity ref=(*it).second;
             if (ref.group==job) continue;
-            edge(ref.group,job,true);
-            ledger_.read(Site{job},ref.value);
+            edge(ref.group,job);
+            ledger.read(Site{job},ref.value);
         }
-        if (!(*op.getType()).isVoidTy()) {
-            for (const llvm::User* user : op.users()) {
-                if (definitions_.contains(user)) continue;
-                // Void users also count as downstream consumers. The
-                // extra retention is conservative if one is local.
-                ledger_.retain(definitions_.lookup(&op).value);
-                break;
-            }
-        }
+        if (!(*op.getType()).isVoidTy() && escapes(op)) ledger.retain(definitions_.lookup(&op).value);
+    }
+}
+
+void Windows::index(const std::span<Op> block,const Index operands,const Phase phase) {
+    values(block,operands);
+    loads_.clear();
+    Index last_write=absent;
+    for (Index i=0;i<block.size();++i) {
+        const Op& item=block[i];
+        const Index job=owner_[i];
         if (item.kind==Kind::arithmetic) continue;
         // The outer level preserves the whole order of effects. Inside
         // a call-free interval only ordinary reads may pass each other.
-        edge(last_write,job,true);
+        edge(last_write,job);
         if (phase==Phase::stalls && item.kind==Kind::load) {
             loads_.push_back(job);
         } else {
-            for (const Index load : loads_) edge(load,job,true);
+            for (const Index load : loads_) edge(load,job);
             loads_.clear();
             last_write=job;
         }
     }
-    ledger_.start();
 }
 
-Exposure Windows::schedule(Metrics& totals) {
-    Ready clock(target,rows_);
-    const Index n=static_cast<Index>(rows_.size());
-    ready_.clear();
-    order_.clear();
-    for (Index k=n;k!=0U;--k) {
-        const Index site=k-1U;
-        for (Index j=jobs_[site].head;j!=absent;j=edges_[j].next) {
-            if (edges_[j].completion) clock.follow(Site{site},Site{edges_[j].target});
+// What the block costs in its present order. Fixed operations and calls
+// are the same before and after, so only the windows between them count.
+stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout& layout) {
+    scratch_.clear();
+    for (Instruction& op : block) scratch_.push_back(describe(op,layout));
+    stx_gate::Price total{};
+    const std::span<Op> items=scratch_;
+    Index left=0U;
+    Cost operands=0U;
+    for (Index i=0U;i<items.size();++i) {
+        const Kind kind=items[i].kind;
+        if (kind!=Kind::fixed && kind!=Kind::call) {
+            operands+=(*items[i].instruction).getNumOperands();
+            continue;
         }
-        if (!jobs_[site].dependencies) ready_.push_back(site);
+        const Index first=left;
+        const Index length=i-left;
+        const Cost names=operands;
+        left=i+1U;
+        operands=0U;
+        if (!length || !admissible(length,names)) continue;
+        const std::span<Op> window=items.subspan(first,length);
+        partition(window,Phase::stalls);
+        index(window,static_cast<Index>(names),Phase::stalls);
+        join(total,planner_.incoming());
     }
-    Index high=0U;
-    while (!ready_.empty()) {
-        const Index first=ready_.front();
-        Priority best=clock.price(Candidate{Site{first},ledger_.opens_excess(Site{first}),false});
-        Index take=0U;
-        totals.choices+=static_cast<Cost>(ready_.size()>1U);
-        for (Index p=1U;p<ready_.size();++p) {
-            const Site other{ready_[p]};
-            const Priority offer=clock.price(Candidate{other,ledger_.opens_excess(other),false});
-            if (offer.before(best)) {
-                best=offer;
-                take=p;
-            }
-        }
-        ready_[take]=ready_.back();
-        ready_.pop_back();
-        const Site winner=best.site;
-        order_.push_back(winner.index);
-        const Dates done=clock.issue(winner);
-        ledger_.issue(winner,clock.launched());
-        high=std::max(high,rows_[winner.index].service.demand);
-        for (Index j=jobs_[winner.index].head;j!=absent;j=edges_[j].next) {
-            const Site child{edges_[j].target};
-            if (edges_[j].completion) clock.release(child,done);
-            if (!--jobs_[child.index].dependencies) ready_.push_back(child.index);
-        }
-    }
-    if (order_.size()!=n) llvm::report_fatal_error("incomplete IR dispatch");
-    const Dates finish=clock.finish();
-    const stx_priroda::Pressure peak=ledger_.peak();
-    const stx_priroda::Budget budget=stx_priroda::budget(target);
-    const bool pressure=peak.integer>budget.integer_values || peak.vector>budget.vector_values;
-    totals.constrained+=static_cast<Cost>(pressure);
-    totals.fast+=finish.minimum;
-    totals.padded+=finish.padded;
-    return Exposure{finish.minimum,finish.padded,static_cast<Index>(pressure),high};
+    return total;
 }
 
 void Windows::commit(const std::span<Op> block,Instruction& end,Metrics& totals) {
     sorted_.clear();
     Index calls=0U;
     Index moved=0U;
-    for (const Index index : order_) {
+    for (const Index index : planner_.route()) {
         const Group& group=jobs_[index];
         for (Index p=group.first;p<group.last;++p) {
             const Op& op=block[p];
@@ -302,26 +371,35 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,Metrics& total
         }
         if (phase==Phase::anchors && !call) continue;
         if (length==1U) {
-            result.fast+=window.front().service.minimum;
-            result.padded+=window.front().service.minimum+window.front().service.padding;
+            const Service& only=window.front().service;
+            const Dates cost{only.minimum,Tick{only.minimum}+only.padding};
+            totals.gate.note_single(cost);
+            result.fast+=cost.minimum;
+            result.padded+=cost.padded;
             continue;
         }
-        if (length>stx_priroda::maximum_sites || operands+length>stx_priroda::maximum_operands ||
-            operands+2U*length>edge_limit) {
+        if (!admissible(length,operands)) {
             ++totals.capped;
             continue;
         }
         partition(window,phase);
         index(window,static_cast<Index>(operands),phase);
-        ++totals.regions;
+        const stx_gate::Decision decision=planner_.settle();
+        const bool won=decision.verdict==stx_gate::Verdict::improved;
+        const stx_gate::Price& kept=won?decision.proposed:decision.before;
+        const Budget limits=stx_priroda::budget(target);
+        const bool pressure=kept.peak.integer>limits.integer_values ||
+                            kept.peak.vector>limits.vector_values;
+        totals.gate.note(decision);
         totals.sites+=length;
         totals.groups+=jobs_.size();
-        const Exposure here=schedule(totals);
-        result.fast+=here.fast;
-        result.padded+=here.padded;
-        result.pressure=std::max(result.pressure,here.pressure);
-        result.downstream=std::max(result.downstream,here.downstream);
-        commit(window,*block[i].instruction,totals);
+        totals.choices+=decision.choices;
+        totals.constrained+=static_cast<Cost>(pressure);
+        result.fast+=kept.finish.minimum;
+        result.padded+=kept.finish.padded;
+        result.pressure=std::max(result.pressure,static_cast<Index>(pressure));
+        for (const Op& op : window) result.downstream=std::max(result.downstream,op.service.demand);
+        if (won) commit(window,*block[i].instruction,totals);
     }
     return result;
 }

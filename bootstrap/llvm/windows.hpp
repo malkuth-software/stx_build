@@ -1,8 +1,7 @@
 #pragma once
 
 #include "network.hpp"
-#include <stx_priroda/dispatch.hpp>
-#include <stx_priroda/residency.hpp>
+#include <gate.hpp>
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/DataLayout.h>
@@ -21,10 +20,11 @@ struct Op {
     Kind kind{};
     Service service{};
     Index hint{};
+    bool bounded{true};
 };
 
 struct Metrics {
-    Cost regions{};
+    stx_gate::Record gate{};
     Cost sites{};
     Cost groups{};
     Cost changed{};
@@ -32,10 +32,15 @@ struct Metrics {
     Cost across_calls{};
     Cost moved_calls{};
     Cost choices{};
-    Cost fast{};
-    Cost padded{};
     Cost constrained{};
     Cost capped{};
+};
+
+struct Sinking {
+    stx_gate::Record gate{};
+    Cost branches{};
+    Cost delayed{};
+    Cost blocks{};
 };
 
 struct Exposure {
@@ -53,45 +58,43 @@ public:
     // The list contains one complete block, including its terminator.
     // Each pass repacks only that block, keeping all barriers and SSA.
     [[nodiscard]] Exposure run(std::span<Op> block,Phase phase,Metrics& totals);
+    // Delay pure work to the only branch that needs it, where the price
+    // of the paths through the two blocks says so.
+    void sink(llvm::Function& function,const llvm::DataLayout& layout,Sinking& totals);
 private:
     struct Group {
         Index first{};
         Index last{};
-        Index dependencies{};
-        Index head{absent};
         Index calls{};
-    };
-    struct Edge {
-        Index target{};
-        Index next{};
-        bool completion{};
     };
     struct Identity {
         Index group{};
         Version value{};
     };
+    struct Delayed {
+        llvm::Instruction* instruction{};
+        llvm::Instruction* next{};
+    };
     std::vector<Index> owner_{};
     std::vector<Group> jobs_{};
-    std::vector<Edge> edges_{};
-    std::vector<stx_priroda::dispatch::ReadyRow> rows_{};
-    std::vector<Index> ready_{};
-    std::vector<Index> order_{};
     std::vector<Index> loads_{};
     std::vector<Op> sorted_{};
+    std::vector<Op> scratch_{};
+    std::vector<llvm::Instruction*> pure_{};
+    std::vector<Delayed> delayed_{};
+    // Looked up by address and never iterated.
     llvm::DenseMap<const llvm::Value*,Identity> definitions_{};
-    stx_priroda::dispatch::Residency ledger_{};
+    llvm::DenseMap<const llvm::User*,Index> positions_{};
+    stx_gate::Planner planner_{};
 
     void partition(std::span<Op> block,Phase phase);
-    void edge(Index from,Index to,bool wait);
+    void edge(Index from,Index to);
+    [[nodiscard]] bool escapes(const llvm::Value& value) const;
+    void values(std::span<Op> block,Index operands);
     void index(std::span<Op> block,Index operands,Phase phase);
-    [[nodiscard]] Exposure schedule(Metrics& totals);
     void commit(std::span<Op> block,llvm::Instruction& end,Metrics& totals);
+    [[nodiscard]] stx_gate::Price measure(llvm::BasicBlock& block,const llvm::DataLayout& layout);
+    void delay(llvm::BasicBlock& block);
+    void restore();
 };
-
-struct Sinking {
-    Cost branches{};
-    Cost delayed{};
-    Cost blocks{};
-};
-void sink(llvm::Function& function,Sinking& totals);
 } // namespace stx_boot
