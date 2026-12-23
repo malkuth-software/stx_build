@@ -114,7 +114,8 @@ def main():
     base={k:v for k,v in os.environ.items() if not k.startswith('STX_')}
     failed=False
     for name,env,start in (('greedy',{},'greedy'),('own',dict(STX_REGISTERS='own',STX_REGISTERS_STATS='1'),'priroda-regalloc'),
-                           ('loops',dict(STX_REGISTERS='loops',STX_REGISTERS_STATS='1'),'priroda-regalloc')):
+                           ('loops',dict(STX_REGISTERS='loops',STX_REGISTERS_STATS='1'),'priroda-regalloc'),
+                           ('budget',dict(STX_REGISTERS='budget',STX_REGISTERS_STATS='1'),'priroda-regalloc')):
         p=subprocess.run([llc,'-mtriple=arm64-apple-macosx14.0.0','-O2','-verify-machineinstrs',f'-start-before={start}',
                           '-filetype=obj',str(out/'m.mir'),'-o',str(out/(name+'.o'))],env=dict(base,**env),capture_output=True,text=True)
         if p.returncode: sys.exit(f'{name}: llc failed\n'+p.stderr[-3000:])

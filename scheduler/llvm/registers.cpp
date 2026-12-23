@@ -1,4 +1,5 @@
 #include "registers.hpp"
+#include "budget.hpp"
 #include "ready_bridge.hpp"
 // LLVM's private allocator headers, from llvm/lib/CodeGen. The components
 // compile with the include path of MachineScheduler.cpp, which has them.
@@ -45,6 +46,8 @@
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Triple.h>
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -72,7 +75,7 @@ constexpr unsigned most_values=65536U;
 
 // Which allocator STX_REGISTERS asks for: own, the first version in line
 // order, or loops, the second, bottom-up by loops (docs/registers.md).
-enum class Mode { off, own, loops };
+enum class Mode { off, own, loops, budget };
 [[nodiscard]] Mode read_mode() {
     const char* raw=std::getenv("STX_REGISTERS");
     if (!raw) return Mode::off;
@@ -80,7 +83,8 @@ enum class Mode { off, own, loops };
     if (mode.empty()) return Mode::off;
     if (mode=="own") return Mode::own;
     if (mode=="loops") return Mode::loops;
-    llvm::report_fatal_error("unknown STX_REGISTERS: own or loops");
+    if (mode=="budget") return Mode::budget;
+    llvm::report_fatal_error("unknown STX_REGISTERS: own, loops or budget");
 }
 [[nodiscard]] Mode mode() {
     static const Mode chosen=read_mode();
@@ -88,6 +92,13 @@ enum class Mode { off, own, loops };
 }
 [[nodiscard]] bool by_loops() {
     return mode()==Mode::loops;
+}
+[[nodiscard]] bool by_budget() {
+    return mode()==Mode::budget;
+}
+// The second and third versions split edges.
+[[nodiscard]] bool splits_edges() {
+    return by_loops() || by_budget();
 }
 // Study switch: STX_REGISTERS_ORDER=line keeps line order inside a tile.
 [[nodiscard]] bool read_by_weight() {
@@ -178,6 +189,11 @@ struct Totals {
     std::uint64_t tile_reloads{};
     std::uint64_t memory{};
     std::uint64_t absorbed{};
+    // The third version.
+    std::uint64_t budget_plan_failed{};
+    std::uint64_t budget_binding_failed{};
+    std::uint64_t budget_lower{};
+    std::uint64_t budget_plan{};
 };
 thread_local Totals totals{};
 
@@ -189,6 +205,7 @@ struct Owner {
     bool handled{};
     bool abandoned{};
     bool loops{};
+    bool budget{};
 };
 thread_local Owner owner{};
 
@@ -345,6 +362,109 @@ struct Moved {
     return false;
 }
 
+// The third version's records (docs/registers.md).
+enum class Spot : unsigned char { entry, node, gap, exit };
+
+// One place of a value, in its block, over the function's points.
+struct Element {
+    unsigned block{};
+    Spot spot{Spot::node};
+    MachineInstr* instr{};
+    stx_budget::Place place{};
+};
+
+// A change between two elements, with where its code goes, resolved before
+// anything is inserted: before anchor, or at the end of block without one.
+struct Link {
+    stx_budget::Change change{};
+    MachineBasicBlock* block{};
+    MachineInstr* anchor{};
+    bool cross{};
+    // A control-flow change placed at the top of the block it reaches.
+    bool at_top{};
+};
+
+// A value as the third version sees it, and its residences: final (reg,
+// inv), proposed by the last solve that covered the place, and the region
+// each place in a register belongs to.
+struct Planned {
+    bool present{};
+    unsigned bank{};
+    unsigned width{1U};
+    bool remat{};
+    bool lanes{};
+    bool lowered{};
+    std::vector<Element> elements{};
+    std::vector<Link> links{};
+    std::vector<std::uint8_t> reg{};
+    std::vector<std::uint8_t> inv{};
+    std::vector<std::uint8_t> decided{};
+    std::vector<std::uint8_t> proposed_reg{};
+    std::vector<std::uint8_t> proposed_inv{};
+    std::vector<std::uint32_t> region{};
+    std::vector<unsigned> tiles{};
+};
+
+struct Own {
+    std::uint32_t element{};
+    std::uint32_t place{};
+};
+
+struct Whole {
+    unsigned tile{};
+    std::uint32_t place{};
+};
+
+struct Mapped {
+    unsigned reg{};
+    std::vector<Own> own{};
+    std::vector<Whole> whole{};
+};
+
+// One pair's map from the problem back to the function.
+struct Pair {
+    std::vector<std::uint32_t> local{};
+    std::vector<std::uint32_t> child_first{};
+    std::vector<std::uint32_t> child_end{};
+    std::vector<unsigned> grand_tiles{};
+    std::vector<Mapped> values{};
+};
+
+struct Curves {
+    std::array<std::vector<stx_budget::Cost>,2> curve{};
+    std::array<std::vector<stx_budget::Cost>,2> upper{};
+};
+
+// The places of one value in one register.
+struct Region {
+    unsigned value{};
+    std::vector<std::uint32_t> elements{};
+    unsigned depth{};
+    std::uint32_t first{};
+    // Across a call: only the chosen callee-saved registers will do.
+    bool across{};
+};
+
+struct BudgetCounts {
+    std::uint64_t tries{};
+    std::uint64_t solves{};
+    std::uint64_t raises{};
+    std::uint64_t stores{};
+    std::uint64_t remats{};
+    std::uint64_t remat_weight{};
+    std::uint64_t moved{};
+    std::uint64_t extra{};
+    std::uint64_t dead{};
+    std::uint64_t forced{};
+    std::uint64_t forced_weight{};
+};
+
+// Block numbers by their place in the layout.
+struct Layout {
+    const std::vector<unsigned>* order{};
+    [[nodiscard]] bool operator()(const unsigned a,const unsigned b) const { return (*order)[a]<(*order)[b]; }
+};
+
 class Assignment final : public llvm::MachineFunctionPass,
                          private llvm::RegAllocBase,
                          private llvm::LiveRangeEdit::Delegate {
@@ -425,6 +545,39 @@ private:
     [[nodiscard]] bool allocate_tile(unsigned tile);
     [[nodiscard]] bool rather_memory(const LiveInterval& value) const;
     [[nodiscard]] bool rematerializable(const LiveInterval& value) const;
+
+    // The third version.
+    [[nodiscard]] bool run_budget(llvm::MachineFunction& function,llvm::SlotIndexes& indexes);
+    void budget_line();
+    [[nodiscard]] bool budget_banks();
+    void budget_fixed();
+    [[nodiscard]] stx_budget::Cost budget_at(unsigned bank,unsigned m,std::uint32_t point) const;
+    [[nodiscard]] bool budget_bank_of(const llvm::TargetRegisterClass* rc,unsigned& bank,unsigned& width) const;
+    [[nodiscard]] std::uint32_t point_of(const MachineInstr& instruction) const;
+    void budget_value(Register reg);
+    [[nodiscard]] std::uint64_t visits_of(const MachineBasicBlock* block) const;
+    [[nodiscard]] unsigned tile_depth(unsigned tile) const;
+    [[nodiscard]] unsigned ancestor_at(unsigned tile,unsigned depth) const;
+    [[nodiscard]] bool budget_through(const Planned& planned,Register reg,unsigned tile) const;
+    void budget_tree();
+    void budget_lists();
+    void budget_problem(unsigned tile,bool down,unsigned bank,unsigned m,stx_budget::Cost reduce,
+                        stx_budget::Problem& problem,Pair& pair);
+    void budget_write(const Pair& pair,const stx_budget::Plan& plan,unsigned tile,bool down);
+    [[nodiscard]] stx_budget::Cost budget_kept(unsigned tile,unsigned bank) const;
+    [[nodiscard]] stx_budget::Cost budget_through_units(unsigned tile,unsigned bank) const;
+    [[nodiscard]] bool budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper);
+    void budget_regions(std::vector<Region>& regions);
+    void budget_order(Register reg,unsigned bank,llvm::SmallVectorImpl<MCRegister>& order) const;
+    [[nodiscard]] bool budget_bind(std::vector<Region>& regions,std::vector<MCRegister>& chosen,unsigned& failed,bool split);
+    [[nodiscard]] bool budget_free(const Planned& planned,const std::vector<std::uint32_t>& elements,MCRegister physical,
+                                   const std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied) const;
+    void budget_mark(const Planned& planned,const std::vector<std::uint32_t>& elements,MCRegister physical,
+                     std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied) const;
+    [[nodiscard]] bool budget_realize(const std::vector<Region>& regions,const std::vector<MCRegister>& chosen);
+    [[nodiscard]] bool budget_assign(Register reg,MCRegister wanted);
+    void budget_line_counts(const llvm::MachineFunction& function,const char* status,stx_budget::Cost lower,
+                            stx_budget::Cost upper) const;
     void summarize(unsigned tile);
     void check_inside();
     void line_counts(const llvm::MachineFunction& function,bool lanes) const;
@@ -464,6 +617,33 @@ private:
     Local local_{};
     llvm::MachineBranchProbabilityInfo* probabilities_{};
     llvm::MachineDominatorTree* dominators_{};
+
+    // The third version: the line (two points per instruction), the banks,
+    // the values, the tile tree's depths, children and curves.
+    std::vector<std::uint32_t> first_point_{};
+    std::vector<std::uint32_t> end_point_{};
+    std::vector<unsigned> layout_{};
+    std::vector<std::vector<std::uint32_t>> block_calls_{};
+    std::vector<SlotIndex> slots_{};
+    std::vector<MachineInstr*> instrs_{};
+    std::vector<std::uint8_t> calls_{};
+    std::array<std::vector<MCRegister>,2> primaries_{};
+    std::array<std::vector<std::uint8_t>,2> saved_{};
+    std::array<std::vector<MCRegister>,2> csr_order_{};
+    std::array<unsigned,2> caller_{};
+    std::array<std::vector<std::vector<std::uint64_t>>,2> busy_{};
+    std::array<std::vector<std::uint16_t>,2> fixed_{};
+    std::array<std::vector<std::uint16_t>,2> fixed_csr_{};
+    std::array<std::vector<stx_budget::Cost>,2> penalty_{};
+    std::vector<Planned> planned_{};
+    std::vector<std::vector<unsigned>> values_in_{};
+    std::vector<unsigned> stamp_{};
+    unsigned stamp_now_{};
+    std::vector<unsigned> depth_{};
+    std::vector<std::vector<unsigned>> children_{};
+    std::vector<Curves> curves_{};
+    std::array<unsigned,2> chosen_m_{};
+    BudgetCounts budget_counts_{};
 };
 
 char Assignment::ID=0;
@@ -496,7 +676,7 @@ Assignment::Assignment() : llvm::MachineFunctionPass(ID) {
 
 void Assignment::getAnalysisUsage(llvm::AnalysisUsage& usage) const {
     // By loops the pass splits edges, so it keeps only what it updates.
-    if (by_loops()) usage.addRequired<llvm::MachineBranchProbabilityInfoWrapperPass>();
+    if (splits_edges()) usage.addRequired<llvm::MachineBranchProbabilityInfoWrapperPass>();
     else usage.setPreservesCFG();
     usage.addRequired<llvm::MachineBlockFrequencyInfoWrapperPass>();
     usage.addPreserved<llvm::MachineBlockFrequencyInfoWrapperPass>();
@@ -536,6 +716,12 @@ void Assignment::releaseMemory() {
     through_.clear();
     ahead_.clear();
     shrunk_.clear();
+    planned_.clear();
+    values_in_.clear();
+    curves_.clear();
+    slots_.clear();
+    instrs_.clear();
+    calls_.clear();
     current_=unowned;
     while (!queue_.empty()) queue_.pop();
 }
@@ -570,7 +756,7 @@ void Assignment::LRE_WillShrinkVirtReg(const Register reg) {
     // By loops a solved tile's value is never taken again: it shrinks
     // because a parent's spill removed a copy it fed, keeps its register
     // over the smaller interval, and gets it back once the edit is done.
-    if (by_loops() && owner_of(reg)!=current_) {
+    if (by_budget() || (by_loops() && owner_of(reg)!=current_)) {
         shrunk_.push_back(Moved{reg,(*VRM).getPhys(reg)});
         (*Matrix).unassign(interval);
         return;
@@ -598,6 +784,14 @@ void Assignment::LRE_DidCloneVirtReg(const Register made,const Register from) {
     homes_[at]=home(from);
     if (at>=depths_.size()) depths_.resize(at+1U,0U);
     depths_[at]=static_cast<unsigned char>(depth(from));
+    if (by_budget()) {
+        for (std::size_t k=0U;k<shrunk_.size();++k) {
+            if (shrunk_[k].reg!=from) continue;
+            const MCRegister held=shrunk_[k].from;
+            shrunk_.push_back(Moved{made,held});
+            break;
+        }
+    }
     if (by_loops()) {
         set_owner(made,owner_of(from));
         // A piece of a shrunk value of a solved tile keeps that register.
@@ -1980,12 +2174,1532 @@ bool Assignment::allocate_tile(const unsigned tile) {
     return allocate();
 }
 
+// ---------------------------------------------------------------------------
+// The third version: one budget over two levels (docs/registers.md). The
+// price solver is scheduler/llvm/budget.cpp; this is the part that knows
+// LLVM: the line, the banks, each value's places, the pairs of levels, and
+// turning the chosen residences into code and registers.
+
+// Each instruction is two points: its use side (what is live as it reads)
+// and its definition side (what is live as it writes).
+[[nodiscard]] std::uint32_t use_side(const std::uint32_t instruction) noexcept {
+    return 2U*instruction;
+}
+
+[[nodiscard]] std::uint32_t def_side(const std::uint32_t instruction) noexcept {
+    return 2U*instruction+1U;
+}
+
+void Assignment::budget_line() {
+    const unsigned blocks=(*function_).getNumBlockIDs();
+    first_point_.assign(blocks,0U);
+    end_point_.assign(blocks,0U);
+    layout_.assign(blocks,0U);
+    block_calls_.assign(blocks,std::vector<std::uint32_t>{});
+    slots_.clear();
+    instrs_.clear();
+    calls_.clear();
+    unsigned order=0U;
+    for (MachineBasicBlock& block : *function_) {
+        const unsigned number=static_cast<unsigned>(block.getNumber());
+        layout_[number]=order;
+        ++order;
+        first_point_[number]=static_cast<std::uint32_t>(2U*instrs_.size());
+        for (MachineInstr& instruction : block) {
+            if (instruction.isDebugInstr()) continue;
+            bool call=false;
+            for (const llvm::MachineOperand& operand : instruction.operands()) {
+                if (operand.isRegMask()) call=true;
+            }
+            const std::uint32_t at=static_cast<std::uint32_t>(instrs_.size());
+            if (call) block_calls_[number].push_back(at);
+            slots_.push_back((*LIS).getInstructionIndex(instruction));
+            instrs_.push_back(&instruction);
+            calls_.push_back(call?1U:0U);
+        }
+        end_point_[number]=static_cast<std::uint32_t>(2U*instrs_.size());
+    }
+}
+
+// The banks: general registers by GPR64's allocation order, floating point
+// by FPR128's. A primary is one register of that order; the callee-saved
+// primaries are kept in allocation order, the first m of them are the ones
+// a plan with m may use.
+bool Assignment::budget_banks() {
+    const char* names[2]={"GPR64","FPR128"};
+    const llvm::MCPhysReg* saved=(*MRI).getCalleeSavedRegs();
+    for (unsigned bank=0U;bank<2U;++bank) {
+        primaries_[bank].clear();
+        saved_[bank].clear();
+        csr_order_[bank].clear();
+        const llvm::TargetRegisterClass* found=nullptr;
+        for (unsigned i=0U;i<(*TRI).getNumRegClasses();++i) {
+            const llvm::TargetRegisterClass* rc=(*TRI).getRegClass(i);
+            if (llvm::StringRef((*TRI).getRegClassName(rc))==names[bank]) found=rc;
+        }
+        if (!found) return false;
+        for (const MCRegister physical : RegClassInfo.getOrder(found)) {
+            bool callee=false;
+            const llvm::MCPhysReg* walk=saved;
+            while (walk && *walk) {
+                if ((*TRI).regsOverlap(physical,MCRegister(*walk))) callee=true;
+                ++walk;
+            }
+            primaries_[bank].push_back(physical);
+            saved_[bank].push_back(callee?1U:0U);
+            if (callee) csr_order_[bank].push_back(physical);
+        }
+        caller_[bank]=static_cast<unsigned>(primaries_[bank].size()-csr_order_[bank].size());
+    }
+    return true;
+}
+
+// Points where a physical register of the bank is live: arguments, results,
+// the operands of calls. Each primary is a bit set over the points.
+void Assignment::budget_fixed() {
+    const std::uint32_t points=static_cast<std::uint32_t>(2U*instrs_.size());
+    const std::size_t words=points/64U+1U;
+    for (unsigned bank=0U;bank<2U;++bank) {
+        busy_[bank].assign(primaries_[bank].size(),std::vector<std::uint64_t>(words,0U));
+        fixed_[bank].assign(points,0U);
+        fixed_csr_[bank].assign(points,0U);
+        for (std::size_t k=0U;k<primaries_[bank].size();++k) {
+            std::vector<std::uint64_t>& bits=busy_[bank][k];
+            for (const llvm::MCRegUnit unit : (*TRI).regunits(primaries_[bank][k])) {
+                const llvm::LiveRange& range=(*LIS).getRegUnit(unit);
+                for (const llvm::LiveRange::Segment& segment : range.segments) {
+                    std::vector<SlotIndex>::const_iterator from=
+                        std::lower_bound(slots_.begin(),slots_.end(),segment.start.getBaseIndex());
+                    for (;from!=slots_.end();++from) {
+                        const SlotIndex at=*from;
+                        if (!(at.getBaseIndex()<segment.end)) break;
+                        const std::uint32_t i=static_cast<std::uint32_t>(from-slots_.begin());
+                        if (range.liveAt(at.getBaseIndex())) bits[use_side(i)/64U]|=std::uint64_t{1}<<(use_side(i)%64U);
+                        if (range.liveAt(at.getRegSlot())) bits[def_side(i)/64U]|=std::uint64_t{1}<<(def_side(i)%64U);
+                    }
+                }
+            }
+            for (std::uint32_t p=0U;p<points;++p) {
+                if (!((bits[p/64U]>>(p%64U))&1U)) continue;
+                ++fixed_[bank][p];
+                if (saved_[bank][k]) ++fixed_csr_[bank][p];
+            }
+        }
+    }
+}
+
+// The budget at a point for a plan that may use the first m callee-saved
+// primaries: across a call only those, elsewhere also every caller-saved
+// one, less the primaries a physical register holds there, less the
+// binding's penalty.
+stx_budget::Cost Assignment::budget_at(const unsigned bank,const unsigned m,const std::uint32_t point) const {
+    stx_budget::Cost base=0;
+    // Only the definition side of a call is across it: its uses read
+    // before the call clobbers anything.
+    if (calls_[point/2U] && (point&1U)) base=static_cast<stx_budget::Cost>(m)-static_cast<stx_budget::Cost>(fixed_csr_[bank][point]);
+    else base=static_cast<stx_budget::Cost>(caller_[bank]+m)-static_cast<stx_budget::Cost>(fixed_[bank][point]);
+    if (point<penalty_[bank].size()) base-=penalty_[bank][point];
+    return base<0?0:base;
+}
+
+// The bank of a class and how many of its primaries one register takes.
+bool Assignment::budget_bank_of(const llvm::TargetRegisterClass* rc,unsigned& bank,unsigned& width) const {
+    const llvm::ArrayRef<llvm::MCPhysReg> order=RegClassInfo.getOrder(rc);
+    if (order.empty()) return false;
+    const MCRegister first(order[0]);
+    for (unsigned b=0U;b<2U;++b) {
+        unsigned count=0U;
+        for (const MCRegister primary : primaries_[b]) {
+            if ((*TRI).regsOverlap(primary,first)) ++count;
+        }
+        if (count) {
+            bank=b;
+            width=count;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::uint32_t Assignment::point_of(const MachineInstr& instruction) const {
+    const SlotIndex at=(*LIS).getInstructionIndex(instruction);
+    const std::vector<SlotIndex>::const_iterator found=std::lower_bound(slots_.begin(),slots_.end(),at);
+    return static_cast<std::uint32_t>(found-slots_.begin());
+}
+
+// Where code for a change goes, before anything is inserted: before an
+// instruction, or at the end of the block when there is none.
+[[nodiscard]] MachineInstr* end_anchor(MachineBasicBlock& block) {
+    const MachineBasicBlock::iterator at=block.getFirstTerminator();
+    return at==block.end()?nullptr:&*at;
+}
+
+[[nodiscard]] MachineInstr* top_anchor(MachineBasicBlock& block) {
+    const MachineBasicBlock::iterator at=block.SkipPHIsAndLabels(block.begin());
+    return at==block.end()?nullptr:&*at;
+}
+
+[[nodiscard]] MachineInstr* after_anchor(MachineInstr& instruction) {
+    MachineBasicBlock& block=*instruction.getParent();
+    if (instruction.isTerminator()) return end_anchor(block);
+    MachineBasicBlock::iterator next=std::next(MachineBasicBlock::iterator(instruction));
+    while (next!=block.end() && (*next).isDebugInstr()) ++next;
+    if (next==block.end()) return nullptr;
+    if ((*next).isTerminator()) return end_anchor(block);
+    return &*next;
+}
+
+[[nodiscard]] MachineInstr* before_anchor(MachineInstr& instruction) {
+    if (instruction.isTerminator()) return end_anchor(*instruction.getParent());
+    return &instruction;
+}
+
+struct Visit {
+    std::uint32_t point{};
+    MachineInstr* instr{};
+    bool use{};
+    bool def{};
+};
+
+[[nodiscard]] bool earlier_visit(const Visit& a,const Visit& b) noexcept {
+    return a.point<b.point;
+}
+
+// One value's places: per block where it lives, its entry, the nodes at its
+// instructions and at calls it is live across, its exit, and the gaps
+// between; the changes between consecutive places and across control-flow
+// edges.
+void Assignment::budget_value(const Register reg) {
+    Planned& planned=planned_[reg.virtRegIndex()];
+    planned=Planned{};
+    const LiveInterval& interval=(*LIS).getInterval(reg);
+    if (interval.empty()) return;
+    unsigned bank=0U;
+    unsigned width=1U;
+    if (!budget_bank_of((*MRI).getRegClass(reg),bank,width)) return;
+    planned.present=true;
+    planned.bank=bank;
+    planned.width=width;
+    planned.lanes=interval.hasSubRanges();
+    planned.remat=rematerializable(interval);
+    // The blocks it lives in, in layout order.
+    std::vector<unsigned> blocks{};
+    for (const llvm::LiveRange::Segment& segment : interval.segments) {
+        MachineBasicBlock* block=(*LIS).getMBBFromIndex(segment.start);
+        llvm::MachineFunction::iterator walk(block);
+        for (;walk!=(*function_).end();++walk) {
+            if (!((*LIS).getMBBStartIdx(&*walk)<segment.end)) break;
+            const unsigned number=static_cast<unsigned>((*walk).getNumber());
+            if (stamp_[number]!=stamp_now_) {
+                stamp_[number]=stamp_now_;
+                blocks.push_back(number);
+            }
+        }
+    }
+    ++stamp_now_;
+    std::sort(blocks.begin(),blocks.end(),Layout{&layout_});
+    // Its instructions, by block.
+    std::vector<Visit> visits{};
+    for (llvm::MachineOperand& operand : (*MRI).reg_nodbg_operands(reg)) {
+        MachineInstr& instruction=*operand.getParent();
+        const std::uint32_t at=point_of(instruction);
+        bool known=false;
+        for (Visit& visit : visits) {
+            if (visit.instr!=&instruction) continue;
+            known=true;
+            visit.use=visit.use || operand.readsReg();
+            visit.def=visit.def || operand.isDef();
+        }
+        if (!known) visits.push_back(Visit{at,&instruction,operand.readsReg(),operand.isDef()});
+        const unsigned tile=tile_of(instruction.getParent());
+        bool seen=false;
+        for (const unsigned t : planned.tiles) seen=seen || t==tile;
+        if (!seen) planned.tiles.push_back(tile);
+    }
+    std::sort(visits.begin(),visits.end(),earlier_visit);
+    std::vector<std::uint32_t> entry_of(blocks.size(),0xffffffffU);
+    std::vector<std::uint32_t> exit_of(blocks.size(),0xffffffffU);
+    for (std::size_t bi=0U;bi<blocks.size();++bi) {
+        const unsigned number=blocks[bi];
+        MachineBasicBlock* block=(*function_).getBlockNumbered(number);
+        const stx_budget::Cost weight=static_cast<stx_budget::Cost>(visits_of(block));
+        const bool live_in=(*LIS).isLiveInToMBB(interval,block);
+        const bool live_out=(*LIS).isLiveOutOfMBB(interval,block);
+        std::vector<Visit> here{};
+        for (const Visit& visit : visits) {
+            if ((*visit.instr).getParent()==block) here.push_back(visit);
+        }
+        for (const std::uint32_t call : block_calls_[number]) {
+            bool operand=false;
+            for (const Visit& visit : here) operand=operand || visit.point==call;
+            if (operand || !interval.liveAt(slots_[call].getRegSlot()) || !interval.liveAt(slots_[call].getBaseIndex())) continue;
+            here.push_back(Visit{call,instrs_[call],false,false});
+        }
+        std::sort(here.begin(),here.end(),earlier_visit);
+        // The chain: entry, nodes, exit; a gap between two of them where the
+        // value flows on and points lie between.
+        const std::uint32_t none=0xffffffffU;
+        std::uint32_t previous=none;
+        std::uint32_t previous_end=0U;
+        bool previous_flows=false;
+        MachineInstr* previous_instr=nullptr;
+        const std::size_t total=here.size()+(live_in?1U:0U)+(live_out?1U:0U);
+        for (std::size_t k=0U;k<total;++k) {
+            Element element{};
+            element.block=number;
+            bool flows=false;
+            std::uint32_t lo=0U;
+            std::uint32_t hi=0U;
+            MachineInstr* instr=nullptr;
+            const bool is_entry=live_in && k==0U;
+            const bool is_exit=live_out && k+1U==total;
+            if (is_entry) {
+                element.spot=Spot::entry;
+                lo=first_point_[number];
+                hi=lo;
+                flows=true;
+            } else if (is_exit) {
+                element.spot=Spot::exit;
+                lo=end_point_[number];
+                hi=lo;
+            } else {
+                const Visit& visit=here[k-(live_in?1U:0U)];
+                const std::uint32_t at=visit.point;
+                element.spot=Spot::node;
+                element.instr=visit.instr;
+                instr=visit.instr;
+                element.place.use=visit.use;
+                element.place.def=visit.def;
+                const bool continues=interval.liveAt(slots_[at].getDeadSlot());
+                const bool reads=visit.use || !visit.def;
+                lo=reads?use_side(at):def_side(at);
+                hi=(continues || visit.def)?def_side(at)+1U:use_side(at)+1U;
+                flows=continues;
+                if (planned.lanes) element.place.fixed_register=1;
+            }
+            element.place.first=lo;
+            element.place.count=hi-lo;
+            const std::uint32_t here_index=static_cast<std::uint32_t>(planned.elements.size());
+            planned.elements.push_back(element);
+            if (is_entry) entry_of[bi]=here_index;
+            if (is_exit) exit_of[bi]=here_index;
+            if (previous!=none && previous_flows) {
+                MachineInstr* after=previous_instr?after_anchor(*previous_instr):top_anchor(*block);
+                MachineInstr* before=is_exit?end_anchor(*block):before_anchor(*instr);
+                if (lo>previous_end) {
+                    Element gap{};
+                    gap.block=number;
+                    gap.spot=Spot::gap;
+                    gap.place.first=previous_end;
+                    gap.place.count=lo-previous_end;
+                    const std::uint32_t g=static_cast<std::uint32_t>(planned.elements.size());
+                    planned.elements.push_back(gap);
+                    Link into{};
+                    into.change.from=previous;
+                    into.change.to=g;
+                    into.change.raise=weight;
+                    into.change.store=weight;
+                    into.block=block;
+                    into.anchor=after;
+                    planned.links.push_back(into);
+                    Link out{};
+                    out.change.from=g;
+                    out.change.to=here_index;
+                    out.change.raise=weight;
+                    out.change.store=weight;
+                    out.change.into_def=element.place.def;
+                    out.block=block;
+                    out.anchor=before;
+                    planned.links.push_back(out);
+                } else {
+                    Link link{};
+                    link.change.from=previous;
+                    link.change.to=here_index;
+                    link.change.raise=weight;
+                    link.change.store=weight;
+                    link.change.into_def=element.place.def;
+                    link.block=block;
+                    link.anchor=previous_instr?after:before;
+                    planned.links.push_back(link);
+                }
+            }
+            previous=here_index;
+            previous_end=hi;
+            previous_flows=flows;
+            previous_instr=instr;
+        }
+    }
+    // Across control-flow edges.
+    for (std::size_t bi=0U;bi<blocks.size();++bi) {
+        if (exit_of[bi]==0xffffffffU) continue;
+        MachineBasicBlock* block=(*function_).getBlockNumbered(blocks[bi]);
+        for (MachineBasicBlock* successor : (*block).successors()) {
+            std::size_t si=blocks.size();
+            for (std::size_t k=0U;k<blocks.size();++k) {
+                if (blocks[k]==static_cast<unsigned>((*successor).getNumber())) si=k;
+            }
+            if (si==blocks.size() || entry_of[si]==0xffffffffU) continue;
+            Link link{};
+            link.change.from=exit_of[bi];
+            link.change.to=entry_of[si];
+            if ((*block).succ_size()==1U) {
+                const stx_budget::Cost weight=static_cast<stx_budget::Cost>(visits_of(block));
+                link.change.raise=weight;
+                link.change.store=weight;
+                link.block=block;
+                link.anchor=end_anchor(*block);
+            } else if ((*successor).pred_size()==1U) {
+                const stx_budget::Cost weight=static_cast<stx_budget::Cost>(visits_of(successor));
+                link.change.raise=weight;
+                link.change.store=weight;
+                link.block=successor;
+                link.anchor=top_anchor(*successor);
+                link.at_top=true;
+            } else {
+                link.change.frozen=true;
+                link.block=block;
+            }
+            link.cross=true;
+            planned.links.push_back(link);
+        }
+    }
+    // A value with lane-tracked sub-ranges stays in a register: a full copy
+    // would read lanes that are not live.
+    if (planned.lanes) {
+        for (Element& element : planned.elements) element.place.fixed_register=1;
+    }
+    planned.reg.assign(planned.elements.size(),1U);
+    planned.inv.assign(planned.elements.size(),1U);
+    planned.decided.assign(planned.elements.size(),0U);
+    planned.proposed_reg.assign(planned.elements.size(),1U);
+    planned.proposed_inv.assign(planned.elements.size(),1U);
+}
+
+std::uint64_t Assignment::visits_of(const MachineBasicBlock* block) const {
+    return visits(block);
+}
+
+unsigned Assignment::tile_depth(const unsigned tile) const {
+    return depth_[tile];
+}
+
+// The ancestor of tile at the given depth, or tile itself.
+unsigned Assignment::ancestor_at(unsigned tile,const unsigned depth) const {
+    while (depth_[tile]>depth) tile=tiles_[tile].parent;
+    return tile;
+}
+
+// The value lives through the tile and is used nowhere inside it.
+bool Assignment::budget_through(const Planned& planned,const Register reg,const unsigned tile) const {
+    if (!tiles_[tile].loop) return false;
+    for (const unsigned t : planned.tiles) {
+        if (holds_tile(tile,t)) return false;
+    }
+    return (*LIS).isLiveInToMBB((*LIS).getInterval(reg),(*tiles_[tile].loop).getHeader());
+}
+
+void Assignment::budget_tree() {
+    const unsigned count=static_cast<unsigned>(tiles_.size());
+    const unsigned root=count-1U;
+    depth_.assign(count,0U);
+    children_.assign(count,std::vector<unsigned>{});
+    for (unsigned k=count;k>0U;--k) {
+        const unsigned t=k-1U;
+        if (t==root) continue;
+        depth_[t]=depth_[tiles_[t].parent]+1U;
+    }
+    for (unsigned t=0U;t<root;++t) children_[tiles_[t].parent].push_back(t);
+    curves_.assign(count,Curves{});
+}
+
+// The problem of one pair: the tile and its children in full (the tile's
+// own blocks first, then each child's, each child's points contiguous), its
+// grandchildren as curves. A value live through a child unused in it is one
+// place over all the child's points; one live through a grandchild unused
+// in it is one place without points. In the down pass the places at the
+// tile's edges take the residence the level around chose; in the up pass
+// they are free. Values through the tile itself are not in it: they are the
+// units reduce, kept through by the level around.
+void Assignment::budget_problem(const unsigned tile,const bool down,const unsigned bank,const unsigned m,
+                                const stx_budget::Cost reduce,stx_budget::Problem& problem,Pair& pair) {
+    problem=stx_budget::Problem{};
+    pair=Pair{};
+    const unsigned blocks=(*function_).getNumBlockIDs();
+    pair.local.assign(blocks,0xffffffffU);
+    std::vector<unsigned> members{};
+    members.push_back(tile);
+    for (const unsigned child : children_[tile]) members.push_back(child);
+    std::uint32_t next=0U;
+    pair.child_first.assign(members.size(),0U);
+    pair.child_end.assign(members.size(),0U);
+    std::vector<std::uint32_t> global{};
+    for (std::size_t mi=0U;mi<members.size();++mi) {
+        pair.child_first[mi]=next;
+        for (const MachineBasicBlock& block : *function_) {
+            const unsigned number=static_cast<unsigned>(block.getNumber());
+            if (tile_of(&block)!=members[mi]) continue;
+            pair.local[number]=next;
+            for (std::uint32_t p=first_point_[number];p<end_point_[number];++p) global.push_back(p);
+            next+=end_point_[number]-first_point_[number];
+        }
+        pair.child_end[mi]=next;
+    }
+    problem.points=next;
+    problem.budget.assign(next,0);
+    problem.weight.assign(next,0);
+    for (std::uint32_t p=0U;p<next;++p) {
+        const std::uint32_t g=global[p];
+        // Negative where the units kept through cannot fit: the solver then
+        // finds the pair infeasible.
+        problem.budget[p]=budget_at(bank,m,g)-reduce;
+        problem.weight[p]=static_cast<stx_budget::Cost>(visits_of((*instrs_[g/2U]).getParent()));
+    }
+    // Grandchildren, under each child.
+    for (std::size_t mi=1U;mi<members.size();++mi) {
+        for (const unsigned grand : children_[members[mi]]) {
+            pair.grand_tiles.push_back(grand);
+            stx_budget::Grandchild entry{};
+            entry.curve=curves_[grand].curve[bank];
+            entry.upper=curves_[grand].upper[bank];
+            // Budgets depend on the callee-saved count m and the units kept
+            // through only by m - h; curves are computed at the full count.
+            entry.shift=static_cast<std::uint32_t>(reduce)+static_cast<std::uint32_t>(csr_order_[bank].size()-m);
+            entry.weight=static_cast<stx_budget::Cost>(visits_of((*tiles_[grand].loop).getHeader()));
+            problem.grandchildren.push_back(entry);
+        }
+    }
+    for (const unsigned k : values_in_[tile]) {
+        const Register reg=Register::index2VirtReg(k);
+        if (!planned_[k].present || planned_[k].bank!=bank) continue;
+        const Planned& planned=planned_[k];
+        if (budget_through(planned,reg,tile)) continue;
+        stx_budget::Value value{};
+        value.width=planned.width;
+        value.remat=planned.remat;
+        Mapped mapped{};
+        mapped.reg=k;
+        const std::uint32_t none=0xffffffffU;
+        std::vector<std::uint32_t> place_of(planned.elements.size(),none);
+        // Places for whole children and grandchildren passed unused.
+        std::vector<std::uint32_t> child_place(members.size(),none);
+        for (std::size_t mi=1U;mi<members.size();++mi) {
+            if (!budget_through(planned,reg,members[mi])) continue;
+            stx_budget::Place place{};
+            place.first=pair.child_first[mi];
+            place.count=pair.child_end[mi]-pair.child_first[mi];
+            place.grand_first=static_cast<std::uint32_t>(value.grand.size());
+            for (std::size_t g=0U;g<pair.grand_tiles.size();++g) {
+                if (tiles_[pair.grand_tiles[g]].parent==members[mi]) value.grand.push_back(static_cast<std::uint32_t>(g));
+            }
+            place.grand_count=static_cast<std::uint32_t>(value.grand.size())-place.grand_first;
+            child_place[mi]=static_cast<std::uint32_t>(value.places.size());
+            value.places.push_back(place);
+            mapped.whole.push_back(Whole{members[mi],child_place[mi]});
+        }
+        std::vector<std::uint32_t> grand_place(pair.grand_tiles.size(),none);
+        for (std::size_t g=0U;g<pair.grand_tiles.size();++g) {
+            const unsigned parent=tiles_[pair.grand_tiles[g]].parent;
+            bool under_whole=false;
+            for (std::size_t mi=1U;mi<members.size();++mi) under_whole=under_whole || (members[mi]==parent && child_place[mi]!=none);
+            if (under_whole || !budget_through(planned,reg,pair.grand_tiles[g])) continue;
+            stx_budget::Place place{};
+            place.grand_first=static_cast<std::uint32_t>(value.grand.size());
+            value.grand.push_back(static_cast<std::uint32_t>(g));
+            place.grand_count=1U;
+            grand_place[g]=static_cast<std::uint32_t>(value.places.size());
+            value.places.push_back(place);
+        }
+        for (std::size_t e=0U;e<planned.elements.size();++e) {
+            const Element& element=planned.elements[e];
+            const unsigned bt=tile_of((*function_).getBlockNumbered(element.block));
+            if (!holds_tile(tile,bt)) continue;
+            bool member=false;
+            std::size_t which=0U;
+            for (std::size_t mi=0U;mi<members.size();++mi) {
+                if (members[mi]==bt) {
+                    member=true;
+                    which=mi;
+                }
+            }
+            if (member && which>0U && child_place[which]!=none) {
+                place_of[e]=child_place[which];
+                continue;
+            }
+            if (!member) {
+                // Inside a grandchild's subtree.
+                const unsigned grand=ancestor_at(bt,depth_[tile]+2U);
+                const unsigned parent=tiles_[grand].parent;
+                for (std::size_t mi=1U;mi<members.size();++mi) {
+                    if (members[mi]==parent && child_place[mi]!=none) place_of[e]=child_place[mi];
+                }
+                if (place_of[e]!=none) continue;
+                for (std::size_t g=0U;g<pair.grand_tiles.size();++g) {
+                    if (pair.grand_tiles[g]==grand && grand_place[g]!=none) place_of[e]=grand_place[g];
+                }
+                continue;
+            }
+            stx_budget::Place place=element.place;
+            place.first=pair.local[element.block]+(element.place.first-first_point_[element.block]);
+            if (element.spot==Spot::exit) place.first=pair.local[element.block]+(end_point_[element.block]-first_point_[element.block]);
+            place.grand_first=0U;
+            place.grand_count=0U;
+            place_of[e]=static_cast<std::uint32_t>(value.places.size());
+            mapped.own.push_back(Own{static_cast<std::uint32_t>(e),place_of[e]});
+            value.places.push_back(place);
+        }
+        if (value.places.empty()) continue;
+        for (const Link& link : planned.links) {
+            const std::uint32_t a=place_of[link.change.from];
+            const std::uint32_t b=place_of[link.change.to];
+            if (a!=none && b!=none) {
+                if (a==b) continue;
+                stx_budget::Change change=link.change;
+                change.from=a;
+                change.to=b;
+                value.changes.push_back(change);
+                continue;
+            }
+            if (!down) continue;
+            // An edge to the level around: the place on this side keeps the
+            // residence the level around chose.
+            const std::uint32_t inside=a!=none?a:b;
+            const std::uint32_t element=a!=none?link.change.from:link.change.to;
+            const std::uint32_t outside_element=a!=none?link.change.to:link.change.from;
+            if (inside==none) continue;
+            const unsigned ot=tile_of((*function_).getBlockNumbered(planned.elements[outside_element].block));
+            if (holds_tile(tile,ot)) continue;
+            stx_budget::Place& place=value.places[inside];
+            place.fixed_register=static_cast<std::int8_t>(planned.proposed_reg[element]);
+            // Entering, memory is as the level around left it. Leaving,
+            // memory must be valid where the level around relies on it; where
+            // it does not, valid memory does no harm.
+            const bool entering=b!=none;
+            if (entering || !planned.proposed_inv[element])
+                place.fixed_invalid=static_cast<std::int8_t>(planned.proposed_inv[element]);
+        }
+        pair.values.push_back(mapped);
+        problem.values.push_back(value);
+    }
+}
+
+// The labels of a solved pair: proposals for its places; in the down pass,
+// final for the tile's own blocks and, for values passing a child unused,
+// for every element in that child's subtree.
+void Assignment::budget_write(const Pair& pair,const stx_budget::Plan& plan,const unsigned tile,const bool down) {
+    for (std::size_t v=0U;v<pair.values.size();++v) {
+        const Mapped& mapped=pair.values[v];
+        Planned& planned=planned_[mapped.reg];
+        for (const Own& own : mapped.own) {
+            planned.proposed_reg[own.element]=plan.in_register[v][own.place];
+            planned.proposed_inv[own.element]=plan.invalid[v][own.place];
+            if (!down) continue;
+            if (tile_of((*function_).getBlockNumbered(planned.elements[own.element].block))!=tile) continue;
+            planned.reg[own.element]=plan.in_register[v][own.place];
+            planned.inv[own.element]=plan.invalid[v][own.place];
+            planned.decided[own.element]=1U;
+        }
+        if (!down) continue;
+        for (const Whole& whole : mapped.whole) {
+            for (std::size_t e=0U;e<planned.elements.size();++e) {
+                const unsigned bt=tile_of((*function_).getBlockNumbered(planned.elements[e].block));
+                if (!holds_tile(whole.tile,bt)) continue;
+                planned.reg[e]=plan.in_register[v][whole.place];
+                planned.inv[e]=plan.invalid[v][whole.place];
+                planned.proposed_reg[e]=planned.reg[e];
+                planned.proposed_inv[e]=planned.inv[e];
+                planned.decided[e]=1U;
+            }
+        }
+    }
+}
+
+// Units of the bank kept through the tile by the level around, from the
+// residences already final at its header.
+stx_budget::Cost Assignment::budget_kept(const unsigned tile,const unsigned bank) const {
+    stx_budget::Cost units=0;
+    const MachineBasicBlock* header=(*tiles_[tile].loop).getHeader();
+    for (const unsigned k : values_in_[tile]) {
+        const Planned& planned=planned_[k];
+        if (!planned.present || planned.bank!=bank) continue;
+        if (!budget_through(planned,Register::index2VirtReg(k),tile)) continue;
+        for (std::size_t e=0U;e<planned.elements.size();++e) {
+            const Element& element=planned.elements[e];
+            if (element.spot!=Spot::entry || element.block!=static_cast<unsigned>((*header).getNumber())) continue;
+            if (planned.reg[e]) units+=planned.width;
+        }
+    }
+    return units;
+}
+
+stx_budget::Cost Assignment::budget_through_units(const unsigned tile,const unsigned bank) const {
+    stx_budget::Cost units=0;
+    for (const unsigned k : values_in_[tile]) {
+        const Planned& planned=planned_[k];
+        if (!planned.present || planned.bank!=bank) continue;
+        if (budget_through(planned,Register::index2VirtReg(k),tile)) units+=planned.width;
+    }
+    return units;
+}
+
+// A callee-saved register costs a save and a restore per entry.
+[[nodiscard]] stx_budget::Cost saved_cost(const unsigned m) noexcept {
+    return static_cast<stx_budget::Cost>(m)*2*256;
+}
+
+// Up, the callee-saved choice at the root, down. False when no feasible
+// plan was found; lower and upper are the function's bounds.
+bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper) {
+    const unsigned root=static_cast<unsigned>(tiles_.size())-1U;
+    stx_budget::Settings curve_settings{};
+    curve_settings.steps=8U;
+    curve_settings.repair_every=4U;
+    stx_budget::Settings settings{};
+    for (unsigned t=0U;t<root;++t) {
+        if (depth_[t]<2U) continue;
+        for (unsigned bank=0U;bank<2U;++bank) {
+            // h runs over the units kept through it and every callee-saved
+            // register a smaller m leaves out.
+            const stx_budget::Cost most=static_cast<stx_budget::Cost>(primaries_[bank].size());
+            stx_budget::Cost through=budget_through_units(t,bank)+static_cast<stx_budget::Cost>(csr_order_[bank].size());
+            if (through>most) through=most;
+            std::vector<stx_budget::Cost>& curve=curves_[t].curve[bank];
+            curve.assign(static_cast<std::size_t>(through)+1U,stx_budget::infinite);
+            std::vector<stx_budget::Cost>& upper_curve=curves_[t].upper[bank];
+            upper_curve.assign(static_cast<std::size_t>(through)+1U,stx_budget::infinite);
+            std::vector<stx_budget::Cost> lambda{};
+            std::vector<stx_budget::Cost> mu{};
+            stx_budget::Cost previous=0;
+            // Solved at h = 0..4, then at doubling steps; between two solved
+            // points the curve keeps the lower one's bound, still a lower
+            // bound since the least cost never falls as h grows.
+            stx_budget::Cost h=0;
+            bool open=true;
+            while (open && h<=through) {
+                stx_budget::Problem problem{};
+                Pair pair{};
+                budget_problem(t,false,bank,static_cast<unsigned>(csr_order_[bank].size()),h,problem,pair);
+                const stx_budget::Plan plan=stx_budget::solve(problem,curve_settings,lambda,mu);
+                ++budget_counts_.solves;
+                if (plan.lower>=stx_budget::infinite) break;
+                previous=std::max(previous,plan.lower);
+                const stx_budget::Cost repaired=plan.feasible?std::max(plan.upper,previous):stx_budget::infinite;
+                const stx_budget::Cost next=h<4?h+1:h+h/2;
+                for (stx_budget::Cost k=h;k<next && k<=through;++k) {
+                    curve[static_cast<std::size_t>(k)]=previous;
+                    upper_curve[static_cast<std::size_t>(k)]=repaired;
+                }
+                if (problem.values.empty() && problem.grandchildren.empty()) {
+                    for (stx_budget::Cost k=next;k<=through;++k) {
+                        curve[static_cast<std::size_t>(k)]=previous;
+                        upper_curve[static_cast<std::size_t>(k)]=repaired;
+                    }
+                    open=false;
+                }
+                h=next;
+            }
+        }
+    }
+    lower=0;
+    upper=0;
+    for (unsigned bank=0U;bank<2U;++bank) {
+        bool found=false;
+        stx_budget::Cost best_lower=stx_budget::infinite;
+        stx_budget::Cost best_upper=stx_budget::infinite;
+        stx_budget::Plan best{};
+        Pair best_pair{};
+        std::vector<stx_budget::Cost> lambda{};
+        std::vector<stx_budget::Cost> mu{};
+        const unsigned most=static_cast<unsigned>(csr_order_[bank].size());
+        for (unsigned m=0U;m<=most;++m) {
+            stx_budget::Problem problem{};
+            Pair pair{};
+            budget_problem(root,true,bank,m,0,problem,pair);
+            const stx_budget::Plan plan=stx_budget::solve(problem,settings,lambda,mu);
+            ++budget_counts_.solves;
+            if (plan.lower<stx_budget::infinite) best_lower=std::min(best_lower,plan.lower+saved_cost(m));
+            if (!plan.feasible) continue;
+            const stx_budget::Cost total=plan.upper+saved_cost(m);
+            if (!found || total<best_upper) {
+                found=true;
+                best_upper=total;
+                best=plan;
+                best_pair=pair;
+                chosen_m_[bank]=m;
+            }
+            if (problem.values.empty()) break;
+            // The saves of one more register alone cost more than the best.
+            if (found && saved_cost(m+1U)>=best_upper) break;
+        }
+        if (!found) return false;
+        lower+=best_lower;
+        budget_write(best_pair,best,root,true);
+    }
+    // Down: each tile in preorder, with the level around fixed at its edges.
+    for (unsigned k=root;k>0U;--k) {
+        const unsigned t=k-1U;
+        for (unsigned bank=0U;bank<2U;++bank) {
+            const stx_budget::Cost kept=budget_kept(t,bank);
+            stx_budget::Problem problem{};
+            Pair pair{};
+            budget_problem(t,true,bank,chosen_m_[bank],kept,problem,pair);
+            if (problem.values.empty()) continue;
+            std::vector<stx_budget::Cost> lambda{};
+            std::vector<stx_budget::Cost> mu{};
+            const stx_budget::Plan plan=stx_budget::solve(problem,settings,lambda,mu);
+            ++budget_counts_.solves;
+            if (!plan.feasible) {
+                if (tracing) llvm::errs()<<"  down solve infeasible: tile "<<printMBBReference(*(*tiles_[t].loop).getHeader())
+                                        <<" bank "<<bank<<" kept "<<kept<<" lower "<<plan.lower<<'\n';
+                return false;
+            }
+            budget_write(pair,plan,t,true);
+        }
+    }
+    // The plan's cost over every value, with every change, and the saves.
+    const unsigned count=(*MRI).getNumVirtRegs();
+    for (unsigned k=0U;k<count && k<planned_.size();++k) {
+        const Planned& planned=planned_[k];
+        if (!planned.present) continue;
+        for (std::size_t e=0U;e<planned.decided.size();++e) {
+            if (planned.decided[e]) continue;
+            if (tracing) llvm::errs()<<"  undecided: "<<llvm::printReg(Register::index2VirtReg(k),TRI)<<" element "<<e
+                                    <<" in "<<printMBBReference(*(*function_).getBlockNumbered(planned.elements[e].block))<<'\n';
+            return false;
+        }
+        stx_budget::Value value{};
+        for (const Element& element : planned.elements) value.places.push_back(element.place);
+        for (const Link& link : planned.links) value.changes.push_back(link.change);
+        upper=stx_budget::Cost(upper+stx_budget::real_cost(value,planned.reg,planned.inv));
+    }
+    upper+=saved_cost(chosen_m_[0])+saved_cost(chosen_m_[1]);
+    return true;
+}
+
+// Every value is listed in each tile its places lie in and in every tile
+// around those.
+void Assignment::budget_lists() {
+    values_in_.assign(tiles_.size(),std::vector<unsigned>{});
+    std::vector<unsigned> seen(tiles_.size(),0xffffffffU);
+    for (unsigned k=0U;k<planned_.size();++k) {
+        const Planned& planned=planned_[k];
+        if (!planned.present) continue;
+        for (const Element& element : planned.elements) {
+            unsigned t=tile_of((*function_).getBlockNumbered(element.block));
+            for (;;) {
+                if (seen[t]!=k) {
+                    seen[t]=k;
+                    values_in_[t].push_back(k);
+                }
+                if (tiles_[t].parent==t) break;
+                t=tiles_[t].parent;
+            }
+        }
+    }
+    for (std::vector<unsigned>& list : values_in_) std::sort(list.begin(),list.end());
+}
+
+// Regions across a call first, since only callee-saved registers suit
+// them; then top-down by level, then along the line.
+[[nodiscard]] bool earlier_region(const Region& a,const Region& b) noexcept {
+    if (a.across!=b.across) return a.across;
+    if (a.depth!=b.depth) return a.depth<b.depth;
+    if (a.first!=b.first) return a.first<b.first;
+    if (a.value!=b.value) return a.value<b.value;
+    return a.elements[0]<b.elements[0];
+}
+
+[[nodiscard]] std::uint32_t find_root(std::vector<std::uint32_t>& parent,std::uint32_t x) {
+    while (parent[x]!=x) {
+        parent[x]=parent[parent[x]];
+        x=parent[x];
+    }
+    return x;
+}
+
+// The places a value holds a register in, joined where a change keeps it
+// there: each such region becomes one register. A value never lowered is
+// one region, its own register.
+void Assignment::budget_regions(std::vector<Region>& regions) {
+    regions.clear();
+    for (unsigned k=0U;k<planned_.size();++k) {
+        Planned& planned=planned_[k];
+        if (!planned.present) continue;
+        const std::uint32_t count=static_cast<std::uint32_t>(planned.elements.size());
+        planned.region.assign(count,0xffffffffU);
+        bool lowered=false;
+        for (const std::uint8_t r : planned.reg) lowered=lowered || !r;
+        planned.lowered=lowered;
+        std::vector<std::uint32_t> parent(count,0U);
+        for (std::uint32_t e=0U;e<count;++e) parent[e]=e;
+        for (const Link& link : planned.links) {
+            if (!planned.reg[link.change.from] || !planned.reg[link.change.to]) continue;
+            const std::uint32_t a=find_root(parent,link.change.from);
+            const std::uint32_t b=find_root(parent,link.change.to);
+            if (a!=b) parent[std::max(a,b)]=std::min(a,b);
+        }
+        std::vector<std::uint32_t> index(count,0xffffffffU);
+        for (std::uint32_t e=0U;e<count;++e) {
+            if (!planned.reg[e]) continue;
+            const std::uint32_t root=lowered?find_root(parent,e):0U;
+            if (index[root]==0xffffffffU) {
+                index[root]=static_cast<std::uint32_t>(regions.size());
+                Region region{};
+                region.value=k;
+                region.depth=0xffffffffU;
+                region.first=0xffffffffU;
+                regions.push_back(region);
+            }
+            Region& region=regions[index[root]];
+            region.elements.push_back(e);
+            const Element& element=planned.elements[e];
+            region.depth=std::min(region.depth,depth_[tile_of((*function_).getBlockNumbered(element.block))]);
+            region.first=std::min(region.first,element.place.first);
+            for (std::uint32_t p=element.place.first;p<element.place.first+element.place.count;++p) {
+                if (calls_[p/2U] && (p&1U)) region.across=true;
+            }
+        }
+    }
+    std::sort(regions.begin(),regions.end(),earlier_region);
+    for (std::uint32_t r=0U;r<regions.size();++r) {
+        Planned& planned=planned_[regions[r].value];
+        for (const std::uint32_t e : regions[r].elements) planned.region[e]=r;
+    }
+}
+
+// The physical registers a value of this class may take under the plan's
+// callee-saved choice, in LLVM's allocation order.
+void Assignment::budget_order(const Register reg,const unsigned bank,llvm::SmallVectorImpl<MCRegister>& order) const {
+    order.clear();
+    for (const MCRegister physical : RegClassInfo.getOrder((*MRI).getRegClass(reg))) {
+        bool allowed=true;
+        for (std::size_t k=0U;k<primaries_[bank].size();++k) {
+            if (!saved_[bank][k] || !(*TRI).regsOverlap(primaries_[bank][k],physical)) continue;
+            bool chosen=false;
+            for (unsigned c=0U;c<chosen_m_[bank] && c<csr_order_[bank].size();++c)
+                chosen=chosen || csr_order_[bank][c]==primaries_[bank][k];
+            if (!chosen) allowed=false;
+        }
+        if (allowed) order.push_back(physical);
+    }
+}
+
+// Whether a register is free on a set of a value's places: against the
+// physical registers live there, the regions already given one, and the
+// clobbers of the calls they are across.
+bool Assignment::budget_free(const Planned& planned,const std::vector<std::uint32_t>& elements,const MCRegister physical,
+                             const std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied) const {
+    const unsigned bank=planned.bank;
+    for (std::size_t k=0U;k<primaries_[bank].size();++k) {
+        if (!(*TRI).regsOverlap(primaries_[bank][k],physical)) continue;
+        const std::vector<std::uint64_t>& bits=occupied[bank][k];
+        for (const std::uint32_t e : elements) {
+            const stx_budget::Place& place=planned.elements[e].place;
+            for (std::uint32_t p=place.first;p<place.first+place.count;++p) {
+                if ((bits[p/64U]>>(p%64U))&1U) return false;
+            }
+        }
+    }
+    for (const std::uint32_t e : elements) {
+        const stx_budget::Place& place=planned.elements[e].place;
+        for (std::uint32_t p=place.first;p<place.first+place.count;++p) {
+            if (!calls_[p/2U] || !(p&1U)) continue;
+            for (const llvm::MachineOperand& operand : (*instrs_[p/2U]).operands()) {
+                if (operand.isRegMask() && operand.clobbersPhysReg(physical)) return false;
+            }
+        }
+    }
+    return true;
+}
+
+void Assignment::budget_mark(const Planned& planned,const std::vector<std::uint32_t>& elements,const MCRegister physical,
+                             std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied) const {
+    const unsigned bank=planned.bank;
+    for (std::size_t k=0U;k<primaries_[bank].size();++k) {
+        if (!(*TRI).regsOverlap(primaries_[bank][k],physical)) continue;
+        std::vector<std::uint64_t>& bits=occupied[bank][k];
+        for (const std::uint32_t e : elements) {
+            const stx_budget::Place& place=planned.elements[e].place;
+            for (std::uint32_t p=place.first;p<place.first+place.count;++p) bits[p/64U]|=std::uint64_t{1}<<(p%64U);
+        }
+    }
+}
+
+struct Ordered {
+    const std::vector<Element>* elements{};
+    [[nodiscard]] bool operator()(const std::uint32_t a,const std::uint32_t b) const {
+        const std::uint32_t pa=(*elements)[a].place.first;
+        const std::uint32_t pb=(*elements)[b].place.first;
+        if (pa!=pb) return pa<pb;
+        return a<b;
+    }
+};
+
+// Registers for the regions, top-down: those across calls first, then the
+// root's, then each level's, on the points each covers. A region that finds
+// no register over all of it is split along the line into parts that each
+// find one, joined by a move where they meet (forced moves): a part keeps a
+// neighbour's register where it is free. A place that finds no register at
+// all, or a part that would need a move on a critical edge not split,
+// records the region.
+bool Assignment::budget_bind(std::vector<Region>& regions,std::vector<MCRegister>& chosen,unsigned& failed,const bool split) {
+    chosen.assign(regions.size(),MCRegister());
+    std::array<std::vector<std::vector<std::uint64_t>>,2> occupied=busy_;
+    for (std::uint32_t r=0U;r<regions.size();++r) {
+        if (regions[r].elements.empty()) continue;
+        const Region region=regions[r];
+        const Planned& planned=planned_[region.value];
+        const Register reg=Register::index2VirtReg(region.value);
+        llvm::SmallVector<MCRegister,32> order{};
+        budget_order(reg,planned.bank,order);
+        llvm::SmallVector<MCRegister,4> hints{};
+        for (const std::uint32_t e : region.elements) {
+            const Element& element=planned.elements[e];
+            if (element.spot!=Spot::node || !(*element.instr).isFullCopy()) continue;
+            const Register a=(*element.instr).getOperand(0U).getReg();
+            const Register b=(*element.instr).getOperand(1U).getReg();
+            const Register other=a==reg?b:a;
+            if (other.isPhysical()) {
+                hints.push_back(other.asMCReg());
+                continue;
+            }
+            // A virtual partner whose region at this copy has a register.
+            if (!other.isVirtual() || other.virtRegIndex()>=planned_.size()) continue;
+            const Planned& partner=planned_[other.virtRegIndex()];
+            if (!partner.present) continue;
+            for (std::uint32_t pe=0U;pe<partner.elements.size();++pe) {
+                if (partner.elements[pe].spot!=Spot::node || partner.elements[pe].instr!=element.instr) continue;
+                const std::uint32_t pr=partner.region[pe];
+                if (pr!=0xffffffffU && pr<chosen.size() && chosen[pr]) hints.push_back(chosen[pr]);
+            }
+        }
+        MCRegister found{};
+        for (unsigned pass=0U;pass<2U && !found;++pass) {
+            for (const MCRegister physical : order) {
+                if (pass==0U) {
+                    bool hinted=false;
+                    for (const MCRegister hint : hints) hinted=hinted || hint==physical;
+                    if (!hinted) continue;
+                }
+                if (!budget_free(planned,region.elements,physical,occupied)) continue;
+                found=physical;
+                break;
+            }
+        }
+        if (found) {
+            chosen[r]=found;
+            budget_mark(planned,region.elements,found,occupied);
+            continue;
+        }
+        if (!split) {
+            failed=r;
+            return false;
+        }
+        // Split along the line. Places joined by a critical edge that was
+        // not split share one register: they form one atom, and the split
+        // falls only between atoms.
+        const std::uint32_t none=0xffffffffU;
+        const std::uint32_t total=static_cast<std::uint32_t>(planned.elements.size());
+        std::vector<std::uint8_t> inside(total,0U);
+        for (const std::uint32_t e : region.elements) inside[e]=1U;
+        std::vector<std::uint32_t> root_of(total,0U);
+        for (std::uint32_t e=0U;e<total;++e) root_of[e]=e;
+        for (const Link& link : planned.links) {
+            if (!link.change.frozen || !inside[link.change.from] || !inside[link.change.to]) continue;
+            const std::uint32_t a=find_root(root_of,link.change.from);
+            const std::uint32_t b=find_root(root_of,link.change.to);
+            if (a!=b) root_of[std::max(a,b)]=std::min(a,b);
+        }
+        std::vector<std::uint32_t> sorted=region.elements;
+        std::sort(sorted.begin(),sorted.end(),Ordered{&planned.elements});
+        std::vector<std::uint32_t> atom_index(total,none);
+        std::vector<std::vector<std::uint32_t>> atoms{};
+        for (const std::uint32_t e : sorted) {
+            const std::uint32_t root=find_root(root_of,e);
+            if (atom_index[root]==none) {
+                atom_index[root]=static_cast<std::uint32_t>(atoms.size());
+                atoms.push_back(std::vector<std::uint32_t>{});
+            }
+            atoms[atom_index[root]].push_back(e);
+        }
+        std::vector<std::uint32_t> part_of(total,none);
+        std::vector<MCRegister> part_reg{};
+        std::vector<std::vector<std::uint32_t>> part_elements{};
+        for (const std::vector<std::uint32_t>& atom : atoms) {
+            std::uint32_t joined=none;
+            for (const Link& link : planned.links) {
+                bool from_atom=false;
+                bool to_atom=false;
+                for (const std::uint32_t e : atom) {
+                    from_atom=from_atom || link.change.from==e;
+                    to_atom=to_atom || link.change.to==e;
+                }
+                if (from_atom==to_atom) continue;
+                const std::uint32_t other=from_atom?link.change.to:link.change.from;
+                const std::uint32_t part=part_of[other];
+                if (part==none) continue;
+                if (budget_free(planned,atom,part_reg[part],occupied)) {
+                    joined=part;
+                    break;
+                }
+            }
+            if (joined==none) {
+                MCRegister pick{};
+                for (const MCRegister physical : order) {
+                    if (budget_free(planned,atom,physical,occupied)) {
+                        pick=physical;
+                        break;
+                    }
+                }
+                if (!pick) {
+                    failed=r;
+                    return false;
+                }
+                joined=static_cast<std::uint32_t>(part_reg.size());
+                part_reg.push_back(pick);
+                part_elements.push_back(std::vector<std::uint32_t>{});
+            }
+            for (const std::uint32_t e : atom) {
+                part_of[e]=joined;
+                part_elements[joined].push_back(e);
+            }
+            budget_mark(planned,atom,part_reg[joined],occupied);
+        }
+        for (const Link& link : planned.links) {
+            const std::uint32_t a=part_of[link.change.from];
+            const std::uint32_t b=part_of[link.change.to];
+            if (a!=none && b!=none && a!=b) ++budget_counts_.forced;
+        }
+        regions[r].elements.clear();
+        for (std::size_t k=0U;k<part_reg.size();++k) {
+            Region part=region;
+            part.elements=part_elements[k];
+            regions.push_back(part);
+            chosen.push_back(part_reg[k]);
+        }
+    }
+    // Each place's region, after the splits.
+    for (Planned& planned : planned_) {
+        if (!planned.present) continue;
+        std::fill(planned.region.begin(),planned.region.end(),0xffffffffU);
+    }
+    std::vector<unsigned> parts(planned_.size(),0U);
+    for (std::uint32_t r=0U;r<regions.size();++r) {
+        if (regions[r].elements.empty()) continue;
+        Planned& planned=planned_[regions[r].value];
+        for (const std::uint32_t e : regions[r].elements) planned.region[e]=r;
+        ++parts[regions[r].value];
+    }
+    for (unsigned k=0U;k<planned_.size();++k) {
+        if (planned_[k].present && parts[k]>1U) planned_[k].lowered=true;
+    }
+    return true;
+}
+
+[[nodiscard]] MachineBasicBlock::iterator anchor_at(MachineBasicBlock& block,MachineInstr* anchor) {
+    if (!anchor) return block.end();
+    return MachineBasicBlock::iterator(anchor);
+}
+
+// The residences as code. Each lowered value's regions become registers of
+// their own, its operands go to the region of their instruction, a raising
+// becomes a copy from its memory register (spilled below, so a reload) or
+// LLVM's recomputation, a store a copy into the memory register. The
+// original keeps its interval, which LLVM's spiller reads.
+bool Assignment::budget_realize(const std::vector<Region>& regions,const std::vector<MCRegister>& chosen) {
+    const llvm::TargetInstrInfo& info=*(*function_).getSubtarget().getInstrInfo();
+    std::vector<Register> piece(regions.size(),Register());
+    std::vector<Register> memories{};
+    std::vector<Register> changed{};
+    std::vector<Register> fresh{};
+    std::vector<MCRegister> fresh_phys{};
+    std::vector<MachineInstr*> inserted{};
+    for (unsigned k=0U;k<planned_.size();++k) {
+        Planned& planned=planned_[k];
+        if (!planned.present || !planned.lowered) continue;
+        const Register reg=Register::index2VirtReg(k);
+        const Register original=(*VRM).getOriginal(reg);
+        for (std::uint32_t e=0U;e<planned.elements.size();++e) {
+            const std::uint32_t r=planned.region[e];
+            if (r==0xffffffffU || piece[r]) continue;
+            piece[r]=(*MRI).cloneVirtualRegister(reg);
+        }
+        bool out=false;
+        for (const std::uint8_t r : planned.reg) out=out || !r;
+        Register memory{};
+        if (!planned.remat && out) memory=(*MRI).cloneVirtualRegister(reg);
+        (*VRM).grow();
+        if (memory) (*VRM).setIsSplitFromReg(memory,original);
+        // The recomputed definitions, read before any code moves.
+        std::vector<const MachineInstr*> remat_from(planned.links.size(),nullptr);
+        for (std::size_t l=0U;l<planned.links.size();++l) {
+            const Link& link=planned.links[l];
+            if (!planned.remat || planned.reg[link.change.from] || !planned.reg[link.change.to]) continue;
+            const SlotIndex at=link.anchor?(*LIS).getInstructionIndex(*link.anchor):(*LIS).getMBBEndIdx(link.block);
+            const LiveInterval& whole=(*LIS).getInterval(original);
+            const llvm::VNInfo* value=whole.getVNInfoBefore(at);
+            if (!value || (*value).isPHIDef()) return false;
+            remat_from[l]=(*LIS).getInstructionFromIndex((*value).def);
+            if (!remat_from[l]) return false;
+        }
+        llvm::SmallVector<llvm::MachineOperand*,16> operands{};
+        for (llvm::MachineOperand& operand : (*MRI).reg_operands(reg)) operands.push_back(&operand);
+        for (llvm::MachineOperand* operand : operands) {
+            MachineInstr& user=*(*operand).getParent();
+            if (user.isDebugInstr()) {
+                (*operand).setReg(Register());
+                continue;
+            }
+            std::uint32_t element=0xffffffffU;
+            for (std::uint32_t e=0U;e<planned.elements.size();++e) {
+                if (planned.elements[e].spot==Spot::node && planned.elements[e].instr==&user) element=e;
+            }
+            if (element==0xffffffffU || planned.region[element]==0xffffffffU) return false;
+            (*operand).setReg(piece[planned.region[element]]);
+        }
+        // Three passes keep the order of changes at one anchor: those at the
+        // top of a block a control-flow edge reaches, those inside blocks,
+        // those at the end of a block an edge leaves.
+        for (unsigned pass=0U;pass<3U;++pass)
+        for (std::size_t l=0U;l<planned.links.size();++l) {
+            const Link& link=planned.links[l];
+            const unsigned phase=link.cross?(link.at_top?0U:2U):1U;
+            if (phase!=pass) continue;
+            const std::uint32_t a=link.change.from;
+            const std::uint32_t b=link.change.to;
+            if (link.change.frozen) continue;
+            MachineBasicBlock& block=*link.block;
+            // A forced move between two parts of one region.
+            if (planned.reg[a] && planned.reg[b] && planned.region[a]!=planned.region[b]) {
+                llvm::MachineInstrBuilder copy=llvm::BuildMI(block,anchor_at(block,link.anchor),llvm::DebugLoc(),
+                                                             info.get(llvm::TargetOpcode::COPY),piece[planned.region[b]]);
+                copy.addReg(piece[planned.region[a]]);
+                inserted.push_back(copy.getInstr());
+                budget_counts_.forced_weight+=static_cast<std::uint64_t>(visits_of(&block));
+            }
+            if (planned.inv[a] && !planned.inv[b]) {
+                if (!memory || planned.region[a]==0xffffffffU) return false;
+                llvm::MachineInstrBuilder copy=llvm::BuildMI(block,anchor_at(block,link.anchor),llvm::DebugLoc(),
+                                                             info.get(llvm::TargetOpcode::COPY),memory);
+                copy.addReg(piece[planned.region[a]]);
+                inserted.push_back(copy.getInstr());
+                ++budget_counts_.stores;
+            }
+            if (!planned.reg[a] && planned.reg[b]) {
+                const Register into=piece[planned.region[b]];
+                if (planned.remat) {
+                    const MachineBasicBlock::iterator where=anchor_at(block,link.anchor);
+                    info.reMaterialize(block,where,into,0U,*remat_from[l]);
+                    MachineBasicBlock::iterator made=where;
+                    --made;
+                    inserted.push_back(&*made);
+                    ++budget_counts_.remats;
+                    budget_counts_.remat_weight+=static_cast<std::uint64_t>(link.change.raise);
+                } else {
+                    llvm::MachineInstrBuilder copy=llvm::BuildMI(block,anchor_at(block,link.anchor),llvm::DebugLoc(),
+                                                                 info.get(llvm::TargetOpcode::COPY),into);
+                    copy.addReg(memory);
+                    inserted.push_back(copy.getInstr());
+                    ++budget_counts_.raises;
+                }
+            }
+        }
+        changed.push_back(reg);
+        if (memory) memories.push_back(memory);
+    }
+    for (MachineInstr* instruction : inserted) (*LIS).InsertMachineInstrInMaps(*instruction);
+    (*VRM).grow();
+    for (std::uint32_t r=0U;r<regions.size();++r) {
+        if (!piece[r]) continue;
+        (*VRM).setIsSplitFromReg(piece[r],(*VRM).getOriginal(Register::index2VirtReg(regions[r].value)));
+    }
+    // A recomputable value lowered right after its definition and read
+    // there by nothing leaves that definition dead: it goes.
+    for (std::uint32_t r=0U;r<regions.size();++r) {
+        if (!piece[r] || !(*MRI).use_nodbg_empty(piece[r])) continue;
+        llvm::SmallVector<MachineInstr*,4> dead{};
+        bool removable=true;
+        for (MachineInstr& definition : (*MRI).def_instructions(piece[r])) {
+            if (!info.isTriviallyReMaterializable(definition) || definition.getNumDefs()!=1U) removable=false;
+            dead.push_back(&definition);
+        }
+        if (!removable) continue;
+        for (MachineInstr* definition : dead) {
+            (*LIS).RemoveMachineInstrFromMaps(*definition);
+            (*definition).eraseFromParent();
+            ++budget_counts_.dead;
+        }
+        piece[r]=Register();
+    }
+    // Intervals from the code.
+    std::vector<Register> spill{};
+    for (std::uint32_t r=0U;r<regions.size();++r) {
+        if (!piece[r]) continue;
+        (*MRI).clearKillFlags(piece[r]);
+        LiveInterval& made=(*LIS).createAndComputeVirtRegInterval(piece[r]);
+        llvm::SmallVector<LiveInterval*,4> parts{};
+        (*LIS).splitSeparateComponents(made,parts);
+        (*VRM).grow();
+        fresh.push_back(piece[r]);
+        fresh_phys.push_back(chosen[r]);
+        for (const LiveInterval* part : parts) {
+            (*VRM).setIsSplitFromReg((*part).reg(),(*VRM).getOriginal(piece[r]));
+            fresh.push_back((*part).reg());
+            fresh_phys.push_back(chosen[r]);
+        }
+    }
+    for (const Register memory : memories) {
+        (*MRI).clearKillFlags(memory);
+        LiveInterval& made=(*LIS).createAndComputeVirtRegInterval(memory);
+        llvm::SmallVector<LiveInterval*,4> parts{};
+        (*LIS).splitSeparateComponents(made,parts);
+        (*VRM).grow();
+        spill.push_back(memory);
+        for (const LiveInterval* part : parts) {
+            (*VRM).setIsSplitFromReg((*part).reg(),(*VRM).getOriginal(memory));
+            spill.push_back((*part).reg());
+        }
+    }
+    for (const Register reg : changed) {
+        llvm::SmallVector<Register,8> news{};
+        for (std::uint32_t r=0U;r<regions.size();++r) {
+            if (regions[r].value==reg.virtRegIndex() && piece[r]) news.push_back(piece[r]);
+        }
+        (*debug_).splitRegister(reg,news,*LIS);
+    }
+    if (tracing) {
+        for (const Register reg : changed) {
+            const Planned& planned=planned_[reg.virtRegIndex()];
+            llvm::errs()<<"  labels of "<<llvm::printReg(reg,TRI)<<':';
+            for (std::size_t e=0U;e<planned.elements.size();++e) {
+                const Element& element=planned.elements[e];
+                llvm::errs()<<' '<<e<<"=bb."<<element.block<<'/'<<static_cast<unsigned>(element.spot)<<'/'
+                            <<static_cast<unsigned>(planned.reg[e])<<static_cast<unsigned>(planned.inv[e])<<"/r"
+                            <<static_cast<int>(planned.region[e]);
+            }
+            llvm::errs()<<"\n  links:";
+            for (const Link& link : planned.links)
+                llvm::errs()<<' '<<link.change.from<<'>'<<link.change.to<<(link.change.frozen?"f":"")<<(link.cross?"x":"");
+            llvm::errs()<<'\n';
+        }
+        for (std::uint32_t r=0U;r<regions.size();++r) {
+            if (!piece[r]) continue;
+            llvm::errs()<<"  region "<<r<<" of "<<llvm::printReg(Register::index2VirtReg(regions[r].value),TRI)<<" is "
+                        <<llvm::printReg(piece[r],TRI)<<" elements";
+            for (const std::uint32_t e : regions[r].elements) llvm::errs()<<' '<<e;
+            llvm::errs()<<'\n';
+        }
+        (*function_).print(llvm::errs(),(*LIS).getSlotIndexes());
+    }
+    // Registers: values never lowered keep their own; regions take theirs.
+    std::vector<Register> order{};
+    std::vector<MCRegister> wanted{};
+    for (std::uint32_t r=0U;r<regions.size();++r) {
+        const Planned& planned=planned_[regions[r].value];
+        if (planned.lowered) continue;
+        order.push_back(Register::index2VirtReg(regions[r].value));
+        wanted.push_back(chosen[r]);
+    }
+    for (std::size_t f=0U;f<fresh.size();++f) {
+        order.push_back(fresh[f]);
+        wanted.push_back(fresh_phys[f]);
+    }
+    aux_=std::make_unique<llvm::VirtRegAuxInfo>(*function_,*LIS,*VRM,*loops_,*frequencies_);
+    (*aux_).calculateSpillWeightsAndHints();
+    for (std::size_t k=0U;k<order.size();++k) {
+        if (!budget_assign(order[k],wanted[k])) return false;
+    }
+    // The memory registers go to the stack: their copies become loads and
+    // stores.
+    llvm::LiveStacks& stacks=getAnalysis<llvm::LiveStacksWrapperLegacy>().getLS();
+    const llvm::Spiller::RequiredAnalyses needs{*LIS,stacks,*dominators_,*frequencies_};
+    spiller_.reset(llvm::createInlineSpiller(needs,*function_,*VRM,*aux_,Matrix));
+    for (const Register memory : spill) {
+        if (!(*LIS).hasInterval(memory) || (*MRI).reg_nodbg_empty(memory)) continue;
+        LiveInterval& interval=(*LIS).getInterval(memory);
+        llvm::SmallVector<Register,4> made{};
+        llvm::LiveRangeEdit edit(&interval,made,*function_,*LIS,VRM,this,&DeadRemats);
+        spiller().spill(edit,nullptr);
+        restore_shrunk();
+        for (const Register extra : made) {
+            if (!(*LIS).hasInterval(extra) || (*MRI).reg_nodbg_empty(extra) || (*VRM).hasPhys(extra)) continue;
+            ++budget_counts_.extra;
+            if (!budget_assign(extra,MCRegister())) return false;
+        }
+    }
+    return true;
+}
+
+// The register the binding chose if it is still free on the code's own
+// interval, else the first free one the plan allows.
+bool Assignment::budget_assign(const Register reg,const MCRegister wanted) {
+    if (!(*LIS).hasInterval(reg) || (*MRI).reg_nodbg_empty(reg)) return true;
+    LiveInterval& interval=(*LIS).getInterval(reg);
+    if (interval.empty()) return true;
+    if (wanted && (*Matrix).checkInterference(interval,wanted)==LiveRegMatrix::IK_Free) {
+        (*Matrix).assign(interval,wanted);
+        return true;
+    }
+    unsigned bank=0U;
+    unsigned width=1U;
+    if (!budget_bank_of((*MRI).getRegClass(reg),bank,width)) return false;
+    llvm::SmallVector<MCRegister,32> order{};
+    budget_order(reg,bank,order);
+    for (const MCRegister physical : order) {
+        if ((*Matrix).checkInterference(interval,physical)!=LiveRegMatrix::IK_Free) continue;
+        (*Matrix).assign(interval,physical);
+        ++budget_counts_.moved;
+        return true;
+    }
+    if (tracing) llvm::errs()<<"  no register for "<<llvm::printReg(reg,TRI)<<' '<<interval<<'\n';
+    return false;
+}
+
+void Assignment::budget_line_counts(const llvm::MachineFunction& function,const char* status,const stx_budget::Cost lower,
+                                    const stx_budget::Cost upper) const {
+    if (!counting()) return;
+    const BudgetCounts& c=budget_counts_;
+    llvm::errs()<<"STX-BUDGET "<<function.getName()<<' '<<status<<" lower "<<lower<<" plan "<<upper<<" m_general "
+                <<chosen_m_[0]<<" m_float "<<chosen_m_[1]<<" tries "<<c.tries<<" solves "<<c.solves<<" raises "<<c.raises
+                <<" stores "<<c.stores<<" remats "<<c.remats<<" remat_weight "<<c.remat_weight<<" moved "<<c.moved
+                <<" extra "<<c.extra<<" dead "<<c.dead<<" forced "<<c.forced<<" forced_weight "<<c.forced_weight<<" tiles "<<(tiles_.empty()?0U:tiles_.size()-1U)<<" flattened "<<local_.flattened
+                <<" edges "<<local_.edges_split<<" entry_unsplit "<<local_.entry_unsplit<<'\n';
+}
+
+// The third version's whole run on one function.
+bool Assignment::run_budget(llvm::MachineFunction& function,llvm::SlotIndexes& indexes) {
+    budget_counts_=BudgetCounts{};
+    chosen_m_[0]=0U;
+    chosen_m_[1]=0U;
+    (void)build_tiles();
+    const std::uint64_t work=static_cast<std::uint64_t>(tiles_.size())*static_cast<std::uint64_t>((*MRI).getNumVirtRegs());
+    if (work>(std::uint64_t{1}<<24U)) {
+        ++totals.left_size;
+        budget_line_counts(function,"size",0,0);
+        releaseMemory();
+        return false;
+    }
+    probabilities_=&getAnalysis<llvm::MachineBranchProbabilityInfoWrapperPass>().getMBPI();
+    frequencies_=&getAnalysis<llvm::MachineBlockFrequencyInfoWrapperPass>().getMBFI();
+    debug_=&getAnalysis<llvm::LiveDebugVariablesWrapperLegacy>().getLDV();
+    dominators_=&getAnalysis<llvm::MachineDominatorTreeWrapperPass>().getDomTree();
+    indexes.packIndexes();
+    const std::uint64_t merged_before=totals.merged;
+    merge_copies(function);
+    const std::uint64_t merged=totals.merged-merged_before;
+    const std::size_t before=instructions(function);
+    if (!prepare_edges()) {
+        ++totals.abandoned;
+        budget_line_counts(function,"edges",0,0);
+        releaseMemory();
+        return true;
+    }
+    map_blocks();
+    budget_tree();
+    budget_line();
+    if (!budget_banks()) {
+        ++totals.left_class;
+        budget_line_counts(function,"class",0,0);
+        releaseMemory();
+        return true;
+    }
+    budget_fixed();
+    const unsigned count=(*MRI).getNumVirtRegs();
+    planned_.assign(count,Planned{});
+    stamp_.assign((*function_).getNumBlockIDs(),0xffffffffU);
+    stamp_now_=0U;
+    std::uint64_t elements=0U;
+    for (unsigned k=0U;k<count;++k) {
+        const Register reg=Register::index2VirtReg(k);
+        if ((*MRI).reg_nodbg_empty(reg) || !(*LIS).hasInterval(reg)) continue;
+        budget_value(reg);
+        if (!planned_[k].present) {
+            ++totals.left_class;
+            budget_line_counts(function,"class",0,0);
+            releaseMemory();
+            return true;
+        }
+        elements+=planned_[k].elements.size();
+    }
+    if (elements>(std::uint64_t{1}<<22U)) {
+        ++totals.left_size;
+        budget_line_counts(function,"size",0,0);
+        releaseMemory();
+        return true;
+    }
+    budget_lists();
+    const std::uint32_t points=static_cast<std::uint32_t>(2U*instrs_.size());
+    penalty_[0].assign(points,0);
+    penalty_[1].assign(points,0);
+    stx_budget::Cost lower=0;
+    stx_budget::Cost upper=0;
+    std::vector<Region> regions{};
+    std::vector<MCRegister> chosen{};
+    bool bound=false;
+    for (unsigned attempt=0U;attempt<4U && !bound;++attempt) {
+        ++budget_counts_.tries;
+        for (Planned& planned : planned_) {
+            if (!planned.present) continue;
+            std::fill(planned.reg.begin(),planned.reg.end(),1U);
+            std::fill(planned.inv.begin(),planned.inv.end(),1U);
+            std::fill(planned.decided.begin(),planned.decided.end(),0U);
+            std::fill(planned.proposed_reg.begin(),planned.proposed_reg.end(),1U);
+            std::fill(planned.proposed_inv.begin(),planned.proposed_inv.end(),1U);
+        }
+        curves_.assign(tiles_.size(),Curves{});
+        if (!budget_plan(lower,upper)) {
+            ++totals.budget_plan_failed;
+            budget_line_counts(function,"plan",lower,0);
+            releaseMemory();
+            return true;
+        }
+        budget_regions(regions);
+        unsigned failed=0U;
+        // The plan is solved again with a unit less where a region found no
+        // register; only the last try splits regions with forced moves.
+        bound=budget_bind(regions,chosen,failed,attempt==3U);
+        if (bound) break;
+        // The count fitted but no register did: one unit less there, and
+        // the whole plan again.
+        const Region& region=regions[failed];
+        const Planned& planned=planned_[region.value];
+        for (const std::uint32_t e : region.elements) {
+            const stx_budget::Place& place=planned.elements[e].place;
+            for (std::uint32_t p=place.first;p<place.first+place.count;++p) penalty_[planned.bank][p]+=1;
+        }
+    }
+    if (!bound) {
+        ++totals.budget_binding_failed;
+        budget_line_counts(function,"binding",lower,upper);
+        releaseMemory();
+        return true;
+    }
+    owner.handled=true;
+    if (!budget_realize(regions,chosen)) {
+        abandon(function,before,merged);
+        owner.handled=false;
+        owner.abandoned=true;
+        budget_line_counts(function,"assign",lower,upper);
+        releaseMemory();
+        return true;
+    }
+    postOptimization();
+    restore_shrunk();
+    ++totals.handled;
+    totals.budget_lower+=static_cast<std::uint64_t>(lower);
+    totals.budget_plan+=static_cast<std::uint64_t>(upper);
+    budget_line_counts(function,"ok",lower,upper);
+    if (verifying()) function.verify(LIS,&indexes,"After Priroda's budget",&llvm::errs());
+    releaseMemory();
+    return true;
+}
+
 bool Assignment::runOnMachineFunction(llvm::MachineFunction& function) {
     function_=&function;
     owner.registers=&function.getRegInfo();
     owner.handled=false;
     owner.abandoned=false;
     owner.loops=by_loops();
+    owner.budget=by_budget();
     local_=Local{};
     tracing=!traced().empty() && function.getName()==llvm::StringRef(traced().data(),traced().size());
     ++totals.functions;
@@ -2001,6 +3715,7 @@ bool Assignment::runOnMachineFunction(llvm::MachineFunction& function) {
 
     llvm::SlotIndexes& indexes=getAnalysis<llvm::SlotIndexesWrapperPass>().getSI();
     loops_=&getAnalysis<llvm::MachineLoopInfoWrapperPass>().getLI();
+    if (by_budget()) return run_budget(function,indexes);
     if (by_loops()) {
         // Tiles, and the functions they cannot take, before anything
         // changes.
@@ -2109,6 +3824,10 @@ bool Assignment::doFinalization(llvm::Module&) {
                         <<" edge_copies "<<t.edge_copies<<" inside "<<t.inside<<" held "<<t.held<<" entry_needs "
                         <<t.entry_needs<<" exit_needs "<<t.exit_needs<<" tile_spills "<<t.tile_spills<<" tile_reloads "
                         <<t.tile_reloads<<" memory "<<t.memory<<" absorbed "<<t.absorbed;
+        }
+        if (by_budget()) {
+            llvm::errs()<<" plan_failed "<<t.budget_plan_failed<<" binding_failed "<<t.budget_binding_failed
+                        <<" budget_lower "<<t.budget_lower<<" budget_plan "<<t.budget_plan;
         }
         llvm::errs()<<'\n';
     }
@@ -2247,7 +3966,7 @@ bool Report::runOnMachineFunction(llvm::MachineFunction& function) {
     }
     const bool mine=owner.registers==&registers;
     const char* who="greedy";
-    if (mine && owner.handled) who=owner.loops?"loops":"own";
+    if (mine && owner.handled) who=owner.budget?"budget":owner.loops?"loops":"own";
     if (mine && owner.abandoned) who="abandoned";
     std::string text{};
     llvm::raw_string_ostream line(text);

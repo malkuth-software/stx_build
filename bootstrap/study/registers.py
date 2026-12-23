@@ -36,7 +36,7 @@ ORDER={'off':dict(STX_SHAPING='demands'),
        'c-even':dict(STX_SHAPING='demands',STX_READY='live',STX_STUDY='no-bunch,slide-even',STX_SLIDE_PROFILE='1'),
        'd':dict(STX_SHAPING='demands',STX_READY='live',STX_SLIDE_PROFILE='1')}
 KINDS=['copy','pair','subs','fusion']
-ALLOC={'greedy':{},'own':dict(STX_REGISTERS='own'),'loops':dict(STX_REGISTERS='loops')}
+ALLOC={'greedy':{},'own':dict(STX_REGISTERS='own'),'loops':dict(STX_REGISTERS='loops'),'budget':dict(STX_REGISTERS='budget')}
 PICK=[x.split(':')[1].split(',') for x in sys.argv[2:] if x.startswith('versions:')]
 VERSIONS=[tuple(v.split('+')) for v in PICK[0]] if PICK else [('off','greedy'),('before','greedy'),('a','greedy'),('b','greedy'),('c','greedy'),('c-even','greedy')]
 db=json.loads((S/'compile_commands.json').read_text())
@@ -82,9 +82,12 @@ def static(job):
     w,o,a,verify=job
     obj=OUT/f"{w.replace('/','_')}.{o}.{a}.o"
     c,d=command(w,obj,['-mllvm','-verify-machineinstrs'] if verify else [])
+    import time
+    began=time.monotonic()
     p=subprocess.run(['nice',*c],cwd=d,env=environment(o,a,True,obj.stem),capture_output=True,text=True)
+    elapsed=time.monotonic()-began
     if p.returncode: raise RuntimeError(f'{w} {o} {a} failed:\n'+p.stderr[-4000:])
-    functions={}; totals={}; slide=collections.Counter(); spread=collections.Counter(); per={}; loops={}
+    functions={}; totals={}; slide=collections.Counter(); spread=collections.Counter(); per={}; loops={}; budget={}
     for line in p.stderr.splitlines():
         t=line.split()
         if t and t[0]=='SLIDE':
@@ -115,13 +118,16 @@ def static(job):
             for k,v in zip(t[1::2],t[2::2]): totals[k]=totals.get(k,0)+int(v)
         elif t and t[0]=='STX-MOVES':
             for k,v in zip(t[1::2],t[2::2]): totals['moves_'+k]=totals.get('moves_'+k,0)+int(v)
+        elif t and t[0]=='STX-BUDGET':
+            rest=t[3:]
+            budget[t[1]]=dict(status=t[2],**{k:int(v) for k,v in zip(rest[0::2],rest[1::2])})
         elif t and t[0]=='STX-LOOPS':
             loops[t[1]]={k:int(v) for k,v in zip(t[2::2],t[3::2])}
         elif t and t[0]=='STX-LOOPS-INSIDE':
             totals.setdefault('inside_list',[]).append(t[1:])
         elif t and t[0]=='STX-REGISTERS-ABANDONED':
             totals.setdefault('abandoned_list',[]).append(t[1:])
-    return dict(file=w,order=o,alloc=a,kinds=kinds(obj),functions=functions,totals=totals,slide=dict(slide),loops=loops,
+    return dict(file=w,order=o,alloc=a,kinds=kinds(obj),functions=functions,totals=totals,slide=dict(slide),loops=loops,budget=budget,elapsed=elapsed,
                 spread={f'{k[0]}|{k[1]}':v for k,v in spread.items()},per={k:dict(v) for k,v in per.items()},
                 digest=subprocess.check_output(['shasum','-a','256',obj],text=True).split()[0])
 
@@ -146,6 +152,7 @@ def report_static(res):
         v=(r['order'],r['alloc']); K[v].update(r['kinds'])
         for k,x in r['totals'].items():
             if k not in ('abandoned_list','inside_list'): T[v][k]+=x
+        T[v]['elapsed']+=r.get('elapsed',0.0)
         for name,f in r['functions'].items():
             F[(v,r['file'],name)]=f
             for k in('copies','spills','reloads','folded_spills','folded_reloads','weighted_copies','weighted_spills','weighted_reloads'):
@@ -220,9 +227,49 @@ def report_static(res):
             if set(g['csr'])-set(f['csr']): fewer+=1
         print(f"  {o+'+'+al:12} of {seen} functions: {more} write {regs} callee-saved registers greedy left alone; {fewer} leave one greedy wrote")
     by_function(F)
+    budget_report(res,F)
 
 
 NAMED=('moveFrom','FlattenAccessAndTypeLValue','APIntOps3pow','ActOnFinishSwitchStmt')
+
+
+def budget_report(res,F):
+    # The third version: statuses, the bounds per function against greedy's
+    # cost in the same model (weighted spills and reloads, and two
+    # instructions per callee-saved register written), compile time.
+    for v in VERSIONS:
+        if v[1]!='budget': continue
+        status=collections.Counter(); B={}
+        for r in res:
+            if (r['order'],r['alloc'])!=v: continue
+            for n,c in r.get('budget',{}).items(): status[c['status']]+=1; B[(r['file'],n)]=c
+        print(f'\nbudget {v[0]}: functions by status',dict(sorted(status.items())))
+        tot=collections.Counter()
+        for c in B.values():
+            for k in ('raises','stores','remats','remat_weight','forced','moved','extra','dead','solves','tries'): tot[k]+=c.get(k,0)
+        print('  totals',dict(tot))
+        rows=[]; bad=0; floor=[]
+        for (w,n),c in B.items():
+            if c['status']!='ok': continue
+            g=F.get(((v[0],'greedy'),w,n))
+            if not g: continue
+            gcost=g['weighted_spills']+g['weighted_reloads']+512*len(g['csr'])
+            if c['lower']>c['plan']: bad+=1
+            rows.append((c['plan']-c['lower'],c['lower'],c['plan'],gcost,w,n))
+            if gcost<=c['lower']: floor.append((c['lower'],gcost,w,n))
+        print(f"  functions ok {len(rows)}; lower above plan in {bad}; sum lower {sum(x[1] for x in rows)/256:.1f} plan {sum(x[2] for x in rows)/256:.1f} greedy {sum(x[3] for x in rows)/256:.1f} (visits per entry)")
+        rows.sort(key=lambda x:(-x[0],x[5]))
+        print('  largest gaps (plan - lower), visits per entry: lower, plan, greedy')
+        for gap,lo,pl,gc,w,n in rows[:12]: print(f"   {gap/256:9.1f}  {lo/256:9.1f} {pl/256:9.1f} {gc/256:9.1f}  {w:22} {n[:70]}")
+        print(f'  functions where greedy costs no more than our lower bound: {len(floor)}')
+        floor.sort(key=lambda x:(-x[0],x[3]))
+        for lo,gc,w,n in floor[:40]: print(f"   lower {lo/256:9.1f} greedy {gc/256:9.1f}  {w:22} {n[:80]}")
+    print('\ncompile time (wall seconds, the study compiles with stats on and 4 jobs at once)')
+    for v in VERSIONS:
+        per={}
+        for r in res:
+            if (r['order'],r['alloc'])==v: per[r['file']]=r.get('elapsed',0.0)
+        print(f"  {v[0]+'+'+v[1]:14} total {sum(per.values()):8.1f}  "+'  '.join(f"{w.split('/')[-1][:12]} {s:.1f}" for w,s in sorted(per.items())))
 
 
 def by_function(F):

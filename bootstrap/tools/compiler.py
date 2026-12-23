@@ -122,7 +122,7 @@ def build(a):
         libs[lib]=archive
         print('hook',original.name,flush=True)
     linked=[]
-    for file in (a.adapter/'llvm/ready_bridge.cpp',a.adapter/'llvm/gate.cpp',a.adapter/'llvm/study.cpp',a.adapter/'llvm/registers.cpp',src/'network.cpp',src/'bounds.cpp',src/'proofs.cpp',src/'folds.cpp',src/'lives.cpp',src/'binder.cpp',src/'windows.cpp',src/'sinking.cpp',src/'branches.cpp',src/'shaper.cpp'):
+    for file in (a.adapter/'llvm/ready_bridge.cpp',a.adapter/'llvm/gate.cpp',a.adapter/'llvm/study.cpp',a.adapter/'llvm/registers.cpp',a.adapter/'llvm/budget.cpp',src/'network.cpp',src/'bounds.cpp',src/'proofs.cpp',src/'folds.cpp',src/'lives.cpp',src/'binder.cpp',src/'windows.cpp',src/'sinking.cpp',src/'branches.cpp',src/'shaper.cpp'):
         flags=list(common)
         obj=work/(file.stem+'.o')
         flags[flags.index(source)]=str(file)
@@ -191,7 +191,7 @@ def build_llc(a,db,libs,common,source):
             replaced.append(str(replacement))
     link[link.index('-o')+1]=str(work/'llc')
     at=min(link.index(value) for value in replaced)
-    parts=[a.output/'ready_bridge.o',a.output/'gate.o',a.output/'study.o',a.output/'registers.o',detached]
+    parts=[a.output/'ready_bridge.o',a.output/'gate.o',a.output/'study.o',a.output/'registers.o',a.output/'budget.o',detached]
     link[at:at]=[*parts,a.libraries/'libstx_priroda_stalls.a',a.libraries/'libstx_priroda_dispatch.a',a.libraries/'libstx_priroda.a']
     invoke([*link,*sanitizer(a),*runtime(a)],stock,work/'link.log')
     subprocess.run([work/'llc','--version'],check=True,stdout=subprocess.DEVNULL)
