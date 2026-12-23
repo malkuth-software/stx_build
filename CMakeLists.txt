@@ -17,7 +17,8 @@ add_library(stx_priroda STATIC src/encoder.cpp src/program.cpp src/image.cpp src
 target_compile_features(stx_priroda PUBLIC cxx_std_20)
 add_library(stx_priroda_dispatch STATIC src/dispatch.cpp src/ready.cpp src/residency.cpp)
 target_link_libraries(stx_priroda_dispatch PUBLIC stx_priroda)
-add_library(stx_priroda_hierarchy STATIC src/regions.cpp src/hierarchy.cpp src/expand.cpp src/bounds.cpp)
+add_library(stx_priroda_hierarchy STATIC src/regions.cpp src/hierarchy.cpp src/expand.cpp src/bounds.cpp
+            src/validate.cpp)
 target_link_libraries(stx_priroda_hierarchy PUBLIC stx_priroda_dispatch)
 target_include_directories(stx_priroda PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:include>")
 enable_testing()

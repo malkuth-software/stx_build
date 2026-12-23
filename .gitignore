@@ -30,3 +30,9 @@ __pycache__/
 
 *.dna
 *.flow.map
+/proof/.lake/
+/proof/*.olean*
+/proof/Priroda/*.olean*
+/proof/*.ilean
+/proof/Priroda/*.ilean
+/proof/out/

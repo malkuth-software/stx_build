@@ -107,7 +107,8 @@ void show(const Document& document,const Solution& result,const Function id,
                 "\"finish_certified\":%s,\"joint_certified\":%s",
                 r.minimum.elapsed,minimum.integer,minimum.vector,minimum.unresolved,
                 time_ok?"true":"false",joint?"true":"false");
-    std::printf(",\"guided\":%u,\"bindings\":[",r.guided);
+    std::printf(",\"guided\":%u,\"read_only\":%s,\"tightened_calls\":%u,\"bindings\":[",
+                r.guided,r.read_only?"true":"false",r.tightened_calls);
     bool first=true;
     for (const Binding b : result.program.bindings(id)) {
         if (!first) std::putchar(',');

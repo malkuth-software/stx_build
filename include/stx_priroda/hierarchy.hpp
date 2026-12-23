@@ -47,6 +47,9 @@ struct Record {
     Count depth{};
     Count call_moves{};
     Count guided{};
+    // Computed from the whole subtree, independently of the caller's label.
+    bool read_only{};
+    Count tightened_calls{};
     Level leaves{};
     Level groups{};
     Level calls{};

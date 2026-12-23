@@ -120,6 +120,7 @@ struct Plan {
     Architecture arch;
     Budget limits;
     Storage storage{};
+    std::vector<detail::Placement>& inverse;
 };
 
 // Reuse the source model until a phase actually changes its prices or
@@ -159,6 +160,7 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
     record.opaque=plan.source.cost(id).expanded.unknown_calls;
     record.waits_before=waits(initial.summary());
     record.depth=1U;
+    record.read_only=true;
     Layout layout{};
     layout.tape=original;
     layout.links.assign(links.begin(),links.end());
@@ -176,6 +178,12 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
     for (const Binding link : links) {
         const Record& child=plan.result.records.at(link.callee.index);
         Operation& op=layout.tape.code[link.call.index];
+        if (op.kind==Kind::call && !child.read_only) {
+            // Tighten only the planning permission. The callee identity
+            // and operation kind in the actual program must not change.
+            op.kind=Kind::ordered_call;
+            ++record.tightened_calls;
+        }
         if (op.charge<child.original.elapsed || child.selected.elapsed>child.original.elapsed)
             throw std::logic_error("bad child price");
         op.charge-=child.original.elapsed-child.selected.elapsed;
@@ -198,9 +206,11 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
     const Count n=static_cast<Count>(original.code.size());
     Count movable=0;
     Count calls=0;
-    for (const Operation& op : original.code) {
+    for (const Operation& op : layout.tape.code) {
         movable+=static_cast<Count>(detail::movable(op.kind));
         calls+=static_cast<Count>(detail::call(op.kind));
+        record.read_only&=detail::arithmetic(op.kind) || op.kind==Kind::divide ||
+                          op.kind==Kind::load || op.kind==Kind::call;
     }
     if (movable>1U) {
         layout.positions.resize(n);
@@ -231,6 +241,10 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
     for (const Binding b : layout.links) {
         const Tick child=plan.result.records[b.callee.index].selected.elapsed;
         layout.tape.code[b.call.index].charge-=child;
+        const Count position=b.call.index;
+        const Count origin=record.order.empty()?position:record.order.at(position).index;
+        if (original.code.at(origin).kind==Kind::call && !plan.result.records[b.callee.index].read_only)
+            layout.tape.code[position].kind=Kind::call;
     }
     const Contract contract=plan.source.contract(id);
     const Function actual=plan.result.program.add(contract,std::move(layout.tape),layout.links);
@@ -240,6 +254,7 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
         throw std::logic_error("changed function contract");
     record.waits_after+=waits(saved.local);
     plan.result.records.push_back(std::move(record));
+    detail::validate(plan.source,plan.result,id,plan.inverse);
 }
 }
 
@@ -248,7 +263,8 @@ Solution solve(const Program& source,const std::span<const Hint> hints,const Sto
         throw std::invalid_argument("invalid storage policy");
     const Architecture arch=source.architecture();
     Solution answer(arch);
-    const Plan plan{source,answer,arch,budget(arch),storage};
+    std::vector<detail::Placement> inverse{};
+    const Plan plan{source,answer,arch,budget(arch),storage,inverse};
     const Count n=source.size();
     answer.records.reserve(n);
     std::size_t cursor=0;

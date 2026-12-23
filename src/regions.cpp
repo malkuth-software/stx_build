@@ -263,7 +263,7 @@ struct Islands {
                 const Count producer=pieces.owner[id-args-first];
                 edges|=Count{1}<<producer;
             }
-            if (job.kind==Kind::load) {
+            if (job.kind==Kind::load || job.kind==Kind::call) {
                 edges|=last_store;
                 reads|=bit;
             }

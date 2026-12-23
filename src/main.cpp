@@ -14,6 +14,7 @@ using namespace stx_priroda;
 void usage() {
     std::puts("stx-priroda encode <arm64|x86_64> <input.flow|-> <new.dna>\n"
               "stx-priroda inspect <file.dna>\n"
+              "stx-priroda flow <file.dna>\n"
               "stx-priroda revise <base.dna> <root> <function> <revision.dna> <candidate>\n"
               "stx-priroda ticker <file.dna> <function|all>\n"
               "stx-priroda query <file.dna> <root> [<operation> <function> <arguments>...]\n"
@@ -59,6 +60,63 @@ void report(const Document& doc, const Function function) {
                 cost.peak.integer,cost.peak.vector,cost.peak.unresolved,limit.integer_values,limit.vector_values,
                 cost.exposed_wait,cost.exposed_operands,cost.exposed_capacity,cost.exposed_control,
                 cost.exposed_transport,cost.exposed_drain,cost.terminal_wait,cost.encoded_bytes,cost.site_visits);
+}
+
+[[nodiscard]] char bank_code(const Bank bank) {
+    switch (bank) {
+    case Bank::none: return '-';
+    case Bank::integer: return 'i';
+    case Bank::vector: return 'v';
+    case Bank::unknown: return 'u';
+    default: throw std::invalid_argument("bank outside the flow format");
+    }
+}
+
+// Recover exactly the stored physical operand numbers. An image does
+// not store the pre-rewrite site identities. A proof also needs the
+// solver's new-position to old-site map. Ignore output on any error.
+void emit_body(const Document& doc,const Function id) {
+    const Program& book=doc.program;
+    const Tape& tape=book.trace(id);
+    const Contract contract=book.contract(id);
+    const std::string& name=doc.labels.at(id.index);
+    if (name.empty() || name.find_first_not_of(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$-")!=std::string::npos)
+        throw std::invalid_argument("unrepresentable label");
+    const char* effect=contract.effects==Effects::ordered?"ordered":"independent";
+    std::printf("body %s %" PRIu64 " %s %c ",name.c_str(),contract.identity,effect,bank_code(contract.result));
+    if (tape.parameters.empty()) std::putchar('-');
+    else if (tape.parameters.size()==1U && tape.parameters.front()==Bank::none)
+        throw std::invalid_argument("ambiguous parameter bank");
+    for (const Bank bank : tape.parameters) std::putchar(bank_code(bank));
+    std::putchar('\n');
+    const std::span<const Binding> calls=book.bindings(id);
+    Count cursor=0;
+    Count next=0;
+    for (Count i=0;i<tape.code.size();++i) {
+        const Operation& op=tape.code[i];
+        Tick charge=op.charge;
+        const bool bound=next<calls.size() && calls[next].call.index==i;
+        if (bound) {
+            const Tick child=book.cost(calls[next].callee).local.finish;
+            if (child>charge) throw std::logic_error("negative call overhead");
+            charge-=child;
+        }
+        std::printf("%s %c %" PRIu64,label(op.kind),bank_code(op.bank),charge);
+        if (bound) {
+            std::printf(" @%u",calls[next].callee.index);
+            ++next;
+        }
+        for (;cursor<op.inputs_end;++cursor) {
+            const Value value=tape.operands[cursor];
+            if (value.id==constant.id) std::fputs(" _",stdout);
+            else std::printf(" %u",value.id);
+        }
+        std::putchar('\n');
+    }
+    std::fputs("end",stdout);
+    if (!tape.exports.empty()) std::printf(" %u",tape.exports.front().id);
+    std::putchar('\n');
 }
 
 void ticker(const Document& doc, const Function function, const bool many) {
@@ -197,6 +255,11 @@ int run(const int argc, char** argv) {
         return 0;
     }
     Document doc=read_image(argv[2]);
+    if (mode=="flow" && argc==3) {
+        std::puts("stx.flow.1");
+        for (Count i=0;i<doc.program.size();++i) emit_body(doc,Function{i});
+        return 0;
+    }
     if (mode=="inspect" && argc==3) {
         for (Count i=0;i<doc.program.size();++i) report(doc,Function{i});
         return 0;

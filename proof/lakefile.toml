@@ -1,0 +1,9 @@
+name = "Priroda"
+version = "0.1.0"
+defaultTargets = ["Priroda"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "Priroda"

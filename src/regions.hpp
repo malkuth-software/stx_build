@@ -12,6 +12,15 @@ struct Layout {
     std::vector<Count> estimates{};
 };
 
+// Reuse a single local inverse map across the bottom-up traversal.
+// The maximal index is bounded by maximum_sites. No program owns this scratch.
+struct Placement {
+    Site site{constant.id};
+    Function callee{constant.id};
+};
+void validate(const Program& original,const Solution& selected,Function id,
+              std::vector<Placement>& inverse);
+
 // All indices and masks are relative to this input layout. The caller
 // owns both the immutable model and a distinct scratch destination.
 void propose(const Layout& input,const Encoder& baseline,Architecture architecture,

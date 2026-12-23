@@ -105,6 +105,13 @@ Validation Scene::index(const Tape& input,const Interface* boundary) noexcept {
             heavy_|=bit;
             break;
         case Kind::call:
+            // A movable callee may still read the shared world. Retain
+            // both directions of its ordering with potentially aliasing writes.
+            if constexpr (scope) {
+                job.parents=last_store;
+                reads_since_store|=bit;
+            }
+            [[fallthrough]];
         case Kind::ordered_call:
         case Kind::external_call:
             if constexpr (!scope) return Failure::unsupported;
@@ -244,6 +251,7 @@ Result Scene::issue(const Budget limits,const Entry& entry) const noexcept {
     result.peak=Pressure{space.integers,space.vectors,0U};
     Mask pending=(Mask{1}<<length_)-1U;
     Mask frontier=initial_;
+    Mask invalid=0U;
     Count now=0;
     Count issued=0;
     Count memory=0;
@@ -316,6 +324,10 @@ Result Scene::issue(const Budget limits,const Entry& entry) const noexcept {
         const Count t=static_cast<Count>(best>>32U);
         const Mask bit=Mask{1}<<id;
         const Work& job=work_[id];
+        // Independent of candidate ranking. An output bit must be live,
+        // enabled and free of pending predecessors when committed.
+        invalid|=bit & ~(pending & frontier);
+        invalid|=job.parents & pending;
         const Count done=t+job.charge;
         const Mask same=mask_if(t==now);
         issued=(issued&same)+1U;
@@ -358,6 +370,7 @@ Result Scene::issue(const Budget limits,const Entry& entry) const noexcept {
         result.peak.integer=std::max(result.peak.integer,space.integers);
         result.peak.vector=std::max(result.peak.vector,space.vectors);
     }
+    if (pending || invalid) return Failure::dependency;
     return result;
 }
 
@@ -369,6 +382,7 @@ const char* reason(const Failure failure) noexcept {
     case Failure::operand: return "invalid data dependency";
     case Failure::machine: return "invalid machine budget";
     case Failure::storage: return "dispatch could not satisfy storage limits";
+    case Failure::dependency: return "unverified dependency order";
     default: return "unsupported operation or bank";
     }
 }

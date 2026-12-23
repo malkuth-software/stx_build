@@ -12,7 +12,7 @@ inline constexpr Count input_capacity = 16U;
 inline constexpr Count maximum_delay = 1U << 20U;
 
 enum class Failure : std::uint8_t {
-    unprepared, extent, duration, operand, unsupported, machine, storage
+    unprepared, extent, duration, operand, unsupported, machine, storage, dependency
 };
 
 // longest is the original time-only priority. conserve prioritizes reuse
