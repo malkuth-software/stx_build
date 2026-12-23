@@ -8,6 +8,8 @@ A caller describes its own graph: one row per instruction with its service and r
 
 A row may be a gate, which nothing starts before, or a drain, which also waits for everything ahead of it. The caller's edges decide what may cross them. No exit may get later. An earlier exit counts as an improvement even if the finish is the same.
 
+A caller may also link two sites that belong next to each other, first and then second, such as two accesses that LLVM clusters to become one paired access. After the search, every linked pair is brought together in the order returned wherever the edges allow it: the second moves up to the first, or the first down to the second, only past sites it neither reads nor is read by. This happens whether or not the search changed anything else, so a window may come back changed only to close its pairs. What a pair costs once adjacent is the caller's to price; `Ready::join` issues a site inside the instruction before it, taking no slot of its own. The audit counts the links given, those left apart and the windows changed only to close pairs.
+
 The [tape version](../include/stx_priroda/stalls.hpp) describes each window between fences to the same planner.
 
 ## Bounds

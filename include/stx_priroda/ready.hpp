@@ -56,6 +56,10 @@ public:
     void restart() noexcept;
     [[nodiscard]] Priority price(Candidate candidate) const noexcept;
     [[nodiscard]] Dates issue(Site site) noexcept;
+    // Issues a site inside the instruction issued last, as when two
+    // accesses become one paired access. It takes no slot of its own: it
+    // starts with that instruction, or later if it is not ready yet.
+    [[nodiscard]] Dates join(Site site) noexcept;
     void release(Site consumer,Dates completion) noexcept;
     [[nodiscard]] Dates launched() const noexcept { return Dates{minimum_.now,padded_.now}; }
     [[nodiscard]] Dates finish() const noexcept { return finish_; }
@@ -147,6 +151,20 @@ inline Dates Ready::issue(const Site site) noexcept {
     const Tick late=start(padded_,cost.lane,row.available.padded);
     advance(minimum_,cost.lane,early);
     advance(padded_,cost.lane,late);
+    const Dates done{early+cost.minimum,late+cost.minimum+cost.padding};
+    finish_.minimum=std::max(finish_.minimum,done.minimum);
+    finish_.padded=std::max(finish_.padded,done.padded);
+    horizon_=std::max(horizon_,early+row.tail.minimum);
+    return done;
+}
+
+inline Dates Ready::join(const Site site) noexcept {
+    const ReadyRow& row=rows_[site.index];
+    const Service& cost=row.service;
+    const Tick early=std::max(minimum_.now,row.available.minimum);
+    const Tick late=std::max(padded_.now,row.available.padded);
+    minimum_.now=early;
+    padded_.now=late;
     const Dates done{early+cost.minimum,late+cost.minimum+cost.padding};
     finish_.minimum=std::max(finish_.minimum,done.minimum);
     finish_.padded=std::max(finish_.padded,done.padded);

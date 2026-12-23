@@ -57,6 +57,17 @@ struct LiveOut {
     bool holds{true};
 };
 
+// Two sites that belong next to each other, first and then second, such as
+// two accesses that LLVM clusters to become one paired access. A site is
+// the first of at most one link and the second of at most one. The order
+// returned keeps every linked pair adjacent and in this order wherever the
+// edges allow it, whether or not anything else moved. What a pair costs
+// once adjacent is the caller's to price.
+struct Link {
+    Site first{};
+    Site second{};
+};
+
 // One window as its caller describes it. Rows are in incoming order. All
 // spans are read during the call only.
 struct Graph {
@@ -65,6 +76,7 @@ struct Graph {
     std::span<const Edge> edges{};
     std::span<const LiveIn> live_in{};
     std::span<const LiveOut> live_out{};
+    std::span<const Link> links{};
     // Values that live across the window and are not named above.
     Pressure through{};
     Count exits{};
@@ -117,11 +129,18 @@ struct Audit {
     // Windows over budget, and those of them that now fit.
     Count over{};
     Count relieved{};
+    // Links given, those left apart in the order returned, and windows
+    // whose order changed only to bring linked sites together.
+    Count links{};
+    Count apart{};
+    Count joined_only{};
 };
 
 struct Decision {
     // New position to incoming row. Empty means unchanged. The storage is
-    // the planner's and is valid until its next order call.
+    // the planner's and is valid until its next order call. Before and
+    // after are the prices of the search, before linked sites were brought
+    // together.
     std::span<const Site> order{};
     Claim before;
     Claim after;
@@ -150,6 +169,8 @@ public:
 private:
     struct State;
     std::unique_ptr<State> state_;
+    // The order before links are brought together.
+    [[nodiscard]] Decision search(const Graph& graph,Grain grain) &;
 };
 
 } // namespace stx_priroda::stalls

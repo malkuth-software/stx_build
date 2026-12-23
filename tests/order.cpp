@@ -437,8 +437,80 @@ void malformed() {
 }
 } // namespace
 
+[[nodiscard]] std::vector<Count> placed(const Count n,const Decision& decision) {
+    std::vector<Count> place(n);
+    for (Count k=0U;k<n;++k) place[decision.order.empty()?k:decision.order[k].index]=k;
+    return place;
+}
+
+// Linked sites come together wherever the edges allow, in the given order,
+// and the order stays legal.
+void linked() {
+    using stalls::Link;
+    std::vector<Row> rows(5U,Row{});
+    std::vector<Edge> edges{Edge{1U,Site{3U},true}};
+    std::vector<LiveOut> out{LiveOut{4U,stalls::no_exit,0U,true}};
+    std::vector<Link> links{Link{Site{0U},Site{3U}}};
+    Graph graph{};
+    graph.architecture=Architecture::arm64_line;
+    graph.rows=rows;
+    graph.edges=edges;
+    graph.live_out=out;
+    graph.links=links;
+    Planner planner{};
+    std::vector<Count> place=placed(5U,planner.order(graph));
+    require(place[3U]==place[0U]+1U && place[1U]<place[3U],"link not brought together");
+    edges.push_back(Edge{0U,Site{1U},false});
+    graph.edges=edges;
+    place=placed(5U,planner.order(graph));
+    require(place[0U]<place[1U] && place[1U]<place[3U],"link brought together across an edge");
+    require(planner.audit().apart==1U,"blocked link not counted");
+    links.assign(1U,Link{Site{2U},Site{2U}});
+    graph.links=links;
+    bool refused=false;
+    try {
+        static_cast<void>(planner.order(graph));
+    } catch (const std::invalid_argument&) {
+        refused=true;
+    }
+    require(refused,"malformed link accepted");
+
+    Stream stream{29U};
+    Count together=0U;
+    Count given=0U;
+    for (Count k=0U;k<3000U;++k) {
+        Held held=path(4U+stream.choose(40U),k%3U!=0U,stream);
+        const Count n=static_cast<Count>(held.rows.size());
+        std::vector<unsigned char> used(n,0U);
+        links.clear();
+        for (Count j=0U;j<3U;++j) {
+            const Count a=stream.choose(n);
+            const Count b=stream.choose(n);
+            if (a==b || (used[a]&1U) || (used[b]&2U)) continue;
+            used[a]|=1U;
+            used[b]|=2U;
+            links.push_back(Link{Site{a},Site{b}});
+        }
+        Graph described=held.graph();
+        described.links=links;
+        Planner fresh{};
+        const Decision decision=fresh.order(described,k%2U?Grain::site:Grain::block);
+        place=placed(n,decision);
+        for (const Edge& edge : held.edges) {
+            if (edge.value<n) require(place[edge.value]<place[edge.reader.index],"a link broke an edge");
+        }
+        Count here=0U;
+        for (const Link& link : links) here+=static_cast<Count>(place[link.second.index]==place[link.first.index]+1U);
+        require(fresh.audit().apart+here==links.size(),"apart miscounted");
+        together+=here;
+        given+=static_cast<Count>(links.size());
+    }
+    std::printf("%u of %u random links together, every edge kept\n",together,given);
+}
+
 int main() {
     try {
+        linked();
         malformed();
         arbitrary();
         glance();

@@ -1103,12 +1103,114 @@ private:
 };
 } // namespace
 
+// Brings linked sites together in an order that is already legal, after
+// the search. Each move keeps it legal: a site moves up only past sites it
+// does not read, and down only past sites that do not read it. A path to
+// it through other sites would need one of them to read it directly, so
+// the direct edges are enough. Linear in edges, and in sites for each move.
+class Joiner final {
+public:
+    // order holds the sites by position. True if it changed.
+    [[nodiscard]] bool join(const Graph& graph,std::vector<Count>& order) {
+        const Count n=static_cast<Count>(graph.rows.size());
+        describe(graph,n);
+        place_.assign(n,none);
+        for (Count k=0U;k<n;++k) place_[order[k]]=k;
+        bool changed=false;
+        for (const Link& link : graph.links) changed=bring(link,order) || changed;
+        return changed;
+    }
+    [[nodiscard]] Count apart(const Graph& graph) const noexcept {
+        Count result=0U;
+        for (const Link& link : graph.links) result+=static_cast<Count>(place_[link.second.index]!=place_[link.first.index]+1U);
+        return result;
+    }
+
+private:
+    std::vector<Count> start_{};
+    std::vector<Count> reads_{};
+    std::vector<Count> place_{};
+    std::vector<unsigned char> first_{};
+    std::vector<unsigned char> second_{};
+
+    void describe(const Graph& graph,const Count n) {
+        first_.assign(n,0U);
+        second_.assign(n,0U);
+        for (const Link& link : graph.links) {
+            const Count a=link.first.index;
+            const Count b=link.second.index;
+            if (a>=n || b>=n || a==b || first_[a] || second_[b]) throw std::invalid_argument("link");
+            first_[a]=1U;
+            second_[b]=1U;
+        }
+        start_.assign(n+1U,0U);
+        for (const Edge& edge : graph.edges) {
+            if (edge.value<n) ++start_[edge.reader.index+1U];
+        }
+        for (Count k=0U;k<n;++k) start_[k+1U]+=start_[k];
+        reads_.resize(start_[n]);
+        std::vector<Count>& fill=place_;
+        fill.assign(start_.begin(),start_.end()-1);
+        for (const Edge& edge : graph.edges) {
+            if (edge.value<n) reads_[fill[edge.reader.index]++]=edge.value;
+        }
+    }
+    // Whether site reads a site placed at first up to, not including, last.
+    [[nodiscard]] bool reads_within(const Count site,const Count first,const Count last) const noexcept {
+        for (Count j=start_[site];j<start_[site+1U];++j) {
+            const Count at=place_[reads_[j]];
+            if (at>=first && at<last) return true;
+        }
+        return false;
+    }
+    // Whether a site placed at first up to, not including, last reads site.
+    [[nodiscard]] bool read_within(const std::vector<Count>& order,const Count site,const Count first,
+                                   const Count last) const noexcept {
+        for (Count k=first;k<last;++k) {
+            const Count reader=order[k];
+            for (Count j=start_[reader];j<start_[reader+1U];++j) {
+                if (reads_[j]==site) return true;
+            }
+        }
+        return false;
+    }
+    void move(std::vector<Count>& order,const Count from,const Count to) {
+        const std::vector<Count>::iterator base=order.begin();
+        if (from<to) std::rotate(base+from,base+from+1,base+to+1);
+        else std::rotate(base+to,base+from,base+from+1);
+        for (Count k=std::min(from,to);k<=std::max(from,to);++k) place_[order[k]]=k;
+    }
+    // Moves the second up to the first, or the first down to the second,
+    // whichever the edges allow, in that order of preference.
+    [[nodiscard]] bool bring(const Link& link,std::vector<Count>& order) {
+        const Count a=link.first.index;
+        const Count b=link.second.index;
+        const Count pa=place_[a];
+        const Count pb=place_[b];
+        if (pb==pa+1U) return false;
+        if (pa<pb) {
+            // b up over pa+1..pb-1, or a down over the same sites.
+            if (!reads_within(b,pa+1U,pb)) move(order,pb,pa+1U);
+            else if (!read_within(order,a,pa+1U,pb)) move(order,pa,pb-1U);
+            else return false;
+            return true;
+        }
+        // b down over pb+1..pa, or a up over pb..pa-1.
+        if (!read_within(order,b,pb+1U,pa+1U)) move(order,pb,pa);
+        else if (!reads_within(a,pb,pa)) move(order,pa,pb);
+        else return false;
+        return true;
+    }
+};
+
 struct Planner::State {
     // The search refers to the window, so neither may move.
     Glance glance{};
     Window window{};
     Search search{window};
+    Joiner joiner{};
     std::vector<Site> order{};
+    std::vector<Count> joined{};
     Audit audit{};
 };
 
@@ -1120,6 +1222,24 @@ Planner& Planner::operator=(Planner&& other) noexcept=default;
 const Audit& Planner::audit() const & noexcept { return (*state_).audit; }
 
 Decision Planner::order(const Graph& graph,const Grain grain) & {
+    Decision result=search(graph,grain);
+    if (graph.links.empty()) return result;
+    State& state=*state_;
+    const Count n=static_cast<Count>(graph.rows.size());
+    state.joined.resize(n);
+    for (Count k=0U;k<n;++k) state.joined[k]=result.order.empty()?k:result.order[k].index;
+    const bool changed=state.joiner.join(graph,state.joined);
+    state.audit.links+=static_cast<Count>(graph.links.size());
+    state.audit.apart+=state.joiner.apart(graph);
+    if (!changed) return result;
+    state.audit.joined_only+=static_cast<Count>(result.order.empty());
+    state.order.resize(n);
+    for (Count k=0U;k<n;++k) state.order[k]=Site{state.joined[k]};
+    result.order=state.order;
+    return result;
+}
+
+Decision Planner::search(const Graph& graph,const Grain grain) & {
     State& state=*state_;
     Audit& audit=state.audit;
     ++audit.windows;
