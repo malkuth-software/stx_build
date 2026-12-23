@@ -3,7 +3,7 @@
 namespace llvm {
 class SchedBoundary;
 class MachineFunction;
-class MachineBasicBlock;
+class MachineInstr;
 class ScheduleDAGMILive;
 class SUnit;
 }
@@ -21,10 +21,14 @@ private:
     bool active_{};
 };
 
-// Work was raised into this block against a price, so LLVM's own sinking
-// pass, which prices nothing, must leave the block as it is. Defined with
-// the level above: detached.cpp, or the bootstrap's IR stage.
-[[nodiscard]] bool settled(const llvm::MachineBasicBlock& block) noexcept;
+// A study raised this very instruction, so LLVM's sinking pass must not take
+// it back down. Everything else in its block sinks as LLVM likes. The mark
+// is PC-section metadata, the one kind LLVM carries from any IR operation to
+// its instruction. release removes it once that pass is done, so nothing of
+// it reaches the output.
+constexpr char raised_mark[]="stx.raised";
+[[nodiscard]] bool raised(const llvm::MachineInstr& instruction) noexcept;
+void release(llvm::MachineFunction& function);
 [[nodiscard]] bool suppliesPressure(const llvm::MachineFunction& function) noexcept;
 [[nodiscard]] bool owns(const llvm::ScheduleDAGMILive& dag) noexcept;
 // Takes the next instruction of the region's route from LLVM's top queue.

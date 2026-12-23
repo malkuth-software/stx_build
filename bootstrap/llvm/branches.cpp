@@ -1,4 +1,5 @@
 #include "branches.hpp"
+#include <ready_bridge.hpp>
 #include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/CFG.h>
 #include <llvm/IR/IntrinsicInst.h>
@@ -184,7 +185,7 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
                                                     after[k].finish.padded<before[k].finish.padded);
             totals.exits_shorter+=static_cast<Cost>(after[k].work<before[k].work);
         }
-        if (won) commit(function.getContext().getMDKindID("stx.settled"),totals);
+        if (won) commit(totals);
     }
     ops_.clear();
     stretches_.clear();
@@ -294,7 +295,7 @@ void Branches::weigh(Dates& total,Cost& work,const std::span<const Exit> exits) 
     }
 }
 
-void Branches::commit(const unsigned settled,Paths& totals) {
+void Branches::commit(Paths& totals) {
     ++totals.changed;
     const Cost risen=totals.risen;
     const std::span<const Index> route=planner_.route();
@@ -327,10 +328,13 @@ void Branches::commit(const unsigned settled,Paths& totals) {
         op.dropUBImplyingAttrsAndMetadata();
         op.updateLocationAfterHoist();
         ++totals.risen;
-        Instruction& end=*(*op.getParent()).getTerminator();
-        if (!end.getMetadata(settled)) {
-            end.setMetadata(settled,llvm::MDNode::get(end.getContext(),{}));
-            ++totals.settled;
+        // Metadata of this kind that the program brought itself was dropped
+        // just now with the rest, so nothing of the program's is replaced.
+        if (!stx_gate::study().sink_raised) {
+            llvm::LLVMContext& context=op.getContext();
+            llvm::MDString* name=llvm::MDString::get(context,stx_llvm::raised_mark);
+            op.setMetadata(llvm::LLVMContext::MD_pcsections,llvm::MDNode::get(context,name));
+            ++totals.marked;
         }
         totals.risen_loads+=static_cast<Cost>(ops_[site].kind==Kind::load);
         // A single-entry PHI of a block now below is no name to use here.

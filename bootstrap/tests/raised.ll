@@ -1,4 +1,4 @@
-; Built with the private compiler, the second load and the square belong
+; Built with the private compiler and STX_STUDY=raise, the second load and the square belong
 ; above the branch, and must still be there after LLVM's sinking pass.
 target triple = "aarch64-unknown-linux-gnu"
 define i64 @raised(ptr nonnull align 8 dereferenceable(64) %p, i64 %x, i64 %y) nounwind {

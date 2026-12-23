@@ -51,8 +51,8 @@ struct Paths {
     Cost changed{};
     Cost risen{};
     Cost risen_loads{};
-    // Blocks that received raised work and are marked for the back end.
-    Cost settled{};
+    // Raised work that LLVM's sinking pass is told to leave in place.
+    Cost marked{};
     // Work now done only on the path that reads it.
     Cost sunk{};
     // Work in a later block that may not rise, by reason.
@@ -105,6 +105,6 @@ private:
     [[nodiscard]] Index exit_of(const llvm::BasicBlock& reader,Index home,const llvm::DominatorTree& dominators) const;
     [[nodiscard]] bool stays(Index site);
     void weigh(stx_gate::Dates& total,Cost& work,std::span<const stx_gate::Exit> exits) const;
-    void commit(unsigned settled,Paths& totals);
+    void commit(Paths& totals);
 };
 } // namespace stx_boot

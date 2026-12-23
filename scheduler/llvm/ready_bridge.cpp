@@ -610,6 +610,21 @@ Region::~Region() {
     state.owner=nullptr;
 }
 
+bool raised(const MachineInstr& instruction) noexcept {
+    const llvm::MDNode* mark=instruction.getPCSections();
+    if (!mark || (*mark).getNumOperands()!=1U) return false;
+    const llvm::MDString* name=llvm::dyn_cast_or_null<llvm::MDString>((*mark).getOperand(0U).get());
+    return name && (*name).getString()==raised_mark;
+}
+
+void release(llvm::MachineFunction& function) {
+    for (llvm::MachineBasicBlock& block : function) {
+        for (MachineInstr& instruction : block.instrs()) {
+            if (raised(instruction)) instruction.setPCSections(function,nullptr);
+        }
+    }
+}
+
 bool suppliesPressure(const llvm::MachineFunction& function) noexcept {
     const llvm::Triple& target=function.getTarget().getTargetTriple();
     const bool supported=target.isAArch64() || target.getArch()==llvm::Triple::x86_64;

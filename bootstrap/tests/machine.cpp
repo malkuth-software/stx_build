@@ -63,6 +63,8 @@ public:
         region.finish();
         placeDebugValues();
     }
+    // LLVM 23 does this at the end of its sinking pass.
+    void finalizeSchedule() override { stx_llvm::release(MF); }
 };
 
 llvm::ScheduleDAGInstrs* create(llvm::MachineSchedContext* context) {

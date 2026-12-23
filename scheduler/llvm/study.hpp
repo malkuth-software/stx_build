@@ -12,6 +12,10 @@ struct Study {
     // "raise": work may rise above a branch wherever LLVM calls it safe,
     // although the other ways out then do more.
     bool raise{};
+    // "sink-raised": raised work is not protected from LLVM's own sinking
+    // pass, so the two can be measured apart. Only means something beside
+    // "raise".
+    bool sink_raised{};
 };
 [[nodiscard]] const Study& study();
 

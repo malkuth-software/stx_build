@@ -1,7 +1,6 @@
 #include "shaper.hpp"
 #include "index.hpp"
 #include <boundary.hpp>
-#include <ready_bridge.hpp>
 #include "bounds.hpp"
 #include "branches.hpp"
 #include "sinking.hpp"
@@ -144,7 +143,7 @@ void print(llvm::raw_ostream& out,const Paths& data) {
        <<",\"work_x256\":{\"before\":"<<data.work_before<<",\"after\":"<<data.work_after
        <<"},\"saves_x256\":{\"before\":"<<data.evictions_before<<",\"after\":"<<data.evictions_after<<"}"
        <<",\"changed\":"<<data.changed<<",\"risen\":"<<data.risen<<",\"risen_loads\":"<<data.risen_loads
-       <<",\"settled\":"<<data.settled<<",\"sunk\":"<<data.sunk<<",\"held_loads\":"<<data.held_loads<<",\"held_stores\":"<<data.held_stores
+       <<",\"marked\":"<<data.marked<<",\"sunk\":"<<data.sunk<<",\"held_loads\":"<<data.held_loads<<",\"held_stores\":"<<data.held_stores
        <<",\"constrained\":"<<data.constrained
        <<",\"ends\":{\"call\":"<<ends.call<<",\"ordered\":"<<ends.ordered<<",\"effect\":"<<ends.effect
        <<",\"marker\":"<<ends.marker<<",\"opaque\":"<<ends.opaque<<",\"join\":"<<ends.join
@@ -749,13 +748,6 @@ Downstream downstream(const llvm::Function& function,const llvm::MachineBasicBlo
     }
     if (!parts[0U] || !parts[2U]) return Downstream{};
     return Downstream{Demand{*parts[0U],parts[1U]},Demand{*parts[2U],parts[3U]},true};
-}
-
-bool settled(const llvm::MachineBasicBlock& block) noexcept {
-    const llvm::BasicBlock* ir=block.getBasicBlock();
-    if (!stx_boot::current || !ir || !(*ir).getTerminator()) return false;
-    const bool marked=(*(*ir).getTerminator()).hasMetadata("stx.settled");
-    return marked;
 }
 
 void report(const Outcome& outcome) noexcept {

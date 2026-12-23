@@ -30,10 +30,14 @@ def ir_overlay(text):
 
 
 def keep_raised(text):
-    # LLVM's sinking pass would undo every raise that a price allowed.
+    # Only instructions a study raised are left alone. Without that study
+    # none are marked and the pass runs as LLVM wrote it.
     text=replace(text,'using namespace llvm;','#include "ready_bridge.hpp"\nusing namespace llvm;')
-    head='bool MachineSinking::ProcessBlock(MachineBasicBlock &MBB) {\n'
-    return replace(text,head,head+'  if (stx_llvm::settled(MBB))\n    return false;\n')
+    debug=('    if (MI.isDebugOrPseudoInstr() || MI.isFakeUse()) {\n'
+           '      if (MI.isDebugValue())\n        ProcessDbgInst(MI);')
+    text=replace(text,debug,'    if (stx_llvm::raised(MI))\n      continue;\n\n'+debug)
+    end='  releaseMemory();\n  return EverMadeChange;\n}'
+    return replace(text,end,'  stx_llvm::release(MF);\n'+end)
 
 
 def build(a):
