@@ -1,0 +1,132 @@
+# Register assignment and machine-stage study, 2026-12-23. M4, compiler at 4f7e139 (+ the study tools of the commit adding this file), engine f6ce4f5. Twelve Clang 23.1.7 files.
+
+## Run time: bootstrap/study/registers_judge.py measure 6 (raw: registers-judge-2026-12-23.json)
+# Clangs built by the private compiler in each version; compile-* is the private compiler itself doing that version's work on the same jobs. Means over files of per-file medians of paired differences against stock; pooled standard error of the paired differences in parentheses.
+objects identical across the built Clangs: True
+twin             instructions +0.01% (0.02)  cycles +0.29% (0.10)
+clang-c          instructions -0.21% (0.03)  cycles -0.04% (0.12)
+clang-d          instructions -0.23% (0.03)  cycles +0.45% (0.11)
+clang-d-own      instructions +1.06% (0.03)  cycles +0.59% (0.11)
+clang-own        instructions +1.32% (0.03)  cycles +0.52% (0.12)
+compile-c        instructions +3.25% (0.15)  cycles +3.09% (0.18)
+compile-d        instructions +3.29% (0.16)  cycles +3.13% (0.19)
+compile-d-own    instructions +3.01% (0.16)  cycles +2.66% (0.17)
+compile-own      instructions -0.25% (0.06)  cycles -0.45% (0.09)
+static instructions, all twelve objects
+                                off+greedy           off+own          c+greedy             c+own          d+greedy             d+own
+total                       332257  +0.00%    329297  -0.89%    332335  +0.02%    329408  -0.86%    332358  +0.03%    329459  -0.84%
+mov reg                      30851      +0     27675   -3176     30893     +42     27734   -3117     30898     +47     27731   -3120
+subs                           998      +0       998      +0       998      +0       998      +0       998      +0       998      +0
+cmp                          20189      +0     20162     -27     20178     -11     20164     -25     20180      -9     20166     -23
+ldp                           2816      +0      2800     -16      2816      +0      2799     -17      2816      +0      2800     -16
+stp                           4791      +0      4808     +17      4793      +2      4811     +20      4796      +5      4816     +25
+ldp [sp]                     14403      +0     14353     -50     14434     +31     14389     -14     14433     +30     14391     -12
+stp [sp]                      9459      +0      9492     +33      9458      -1      9493     +34      9460      +1      9490     +31
+ldr [sp]                      6397      +0      7208    +811      6376     -21      7212    +815      6400      +3      7217    +820
+str [sp]                      5759      +0      6323    +564      5761      +2      6327    +568      5760      +1      6335    +576
+nop                           1231      +0      1316     +85      1254     +23      1230      -1      1250     +19      1262     +31
+  largest other changes
+add                          27396      +0     27031    -365     27383     -13     27018    -378     27373     -23     27019    -377
+mov                          21574      +0     21239    -335     21586     +12     21263    -311     21581      +7     21262    -312
+b                            11680      +0     11593     -87     11670     -10     11587     -93     11668     -12     11585     -95
+ret                           4464      +0      4380     -84      4472      +8      4392     -72      4472      +8      4393     -71
+adrp                          3568      +0      3503     -65      3567      -1      3503     -65      3569      +1      3505     -63
+bl                           19105      +0     19045     -60     19105      +0     19048     -57     19103      -2     19048     -57
+tbnz                          3105      +0      3061     -44      3108      +3      3059     -46      3108      +3      3059     -46
+ldr                          35851      +0     35806     -45     35870     +19     35835     -16     35878     +27     35838     -13
+stur                          2426      +0      2468     +42      2425      -1      2466     +40      2422      -4      2464     +38
+strh                          1445      +0      1406     -39      1448      +3      1409     -36      1448      +3      1409     -36
+
+allocator counts by who allocated the function (greedy counts its remarks the same way)
+  off+greedy       greedy    functions   3049  copies 37429  spills 877  reloads 1614  folded_spills 0  folded_reloads 1  weighted (visits per entry) copies 244258.1  spills 2684.7  reloads 9261.0
+  off+own          own       functions   3049  copies 34710  spills 1496  reloads 2446  folded_spills 0  folded_reloads 3  weighted (visits per entry) copies 241053.4  spills 7411.0  reloads 22053.4
+  c+greedy         greedy    functions   3049  copies 37496  spills 876  reloads 1589  folded_spills 0  folded_reloads 1  weighted (visits per entry) copies 244287.9  spills 2686.1  reloads 9255.2
+  c+own            own       functions   3049  copies 34781  spills 1497  reloads 2448  folded_spills 0  folded_reloads 3  weighted (visits per entry) copies 241081.8  spills 7411.9  reloads 22054.5
+  d+greedy         greedy    functions   3049  copies 37494  spills 879  reloads 1608  folded_spills 0  folded_reloads 1  weighted (visits per entry) copies 244884.2  spills 2361.3  reloads 8663.2
+  d+own            own       functions   3049  copies 34777  spills 1499  reloads 2450  folded_spills 0  folded_reloads 3  weighted (visits per entry) copies 241073.3  spills 7412.2  reloads 22060.8
+
+machine stage: winning plans priced for moves, refused, moves counted (plan, LLVM-like reference)
+  c+greedy         regions 5575 refused 78 planned 93 reference 11
+  c+own            regions 5575 refused 78 planned 93 reference 11
+  d+greedy         regions 8304 refused 70 planned 128 reference 49
+  d+own            regions 8304 refused 70 planned 128 reference 49
+
+slide: budget and attempts, and how the attempts spread against the pressure score of the places
+  c+greedy         regions 55202 won 5575 budget 814560 attempts 487756 accepted 8734 (hot 330001 cold 157755) price 404365 -> 391177
+      flat 0-1  places    92620  attempts    14952  per place 0.16
+      warm 2-3  places    51330  attempts   166453  per place 3.24
+      hot 4-7   places    42842  attempts   215341  per place 5.03
+      peak 8+   places    16848  attempts    91010  per place 5.40
+  c+own            regions 55202 won 5575 budget 814560 attempts 487756 accepted 8734 (hot 330001 cold 157755) price 404365 -> 391177
+      flat 0-1  places    92620  attempts    14952  per place 0.16
+      warm 2-3  places    51330  attempts   166453  per place 3.24
+      hot 4-7   places    42842  attempts   215341  per place 5.03
+      peak 8+   places    16848  attempts    91010  per place 5.40
+  d+greedy         cars 4956 members 10754 copies priced as vanishing 33
+      copy    offered 54 bound 42 taken 10 size 0 order 0 cycle 2
+      pair    offered 9567 bound 4727 taken 4463 size 181 order 0 cycle 196
+      subs    offered 18 bound 18 taken 0 size 0 order 0 cycle 0
+      fusion  offered 1016 bound 1011 taken 0 size 0 order 0 cycle 5
+  d+greedy         regions 55202 won 8304 budget 811024 attempts 485576 accepted 9069 (hot 328550 cold 157026) price 404304 -> 390735
+      flat 0-1  places    92633  attempts    14711  per place 0.16
+      warm 2-3  places    51463  attempts   165972  per place 3.23
+      hot 4-7   places    42781  attempts   214781  per place 5.02
+      peak 8+   places    16763  attempts    90112  per place 5.38
+  d+own            cars 4956 members 10754 copies priced as vanishing 33
+      copy    offered 54 bound 42 taken 10 size 0 order 0 cycle 2
+      pair    offered 9567 bound 4727 taken 4463 size 181 order 0 cycle 196
+      subs    offered 18 bound 18 taken 0 size 0 order 0 cycle 0
+      fusion  offered 1016 bound 1011 taken 0 size 0 order 0 cycle 5
+  d+own            regions 55202 won 8304 budget 811024 attempts 485576 accepted 9069 (hot 328550 cold 157026) price 404304 -> 390735
+      flat 0-1  places    92633  attempts    14711  per place 0.16
+      warm 2-3  places    51463  attempts   165972  per place 3.23
+      hot 4-7   places    42781  attempts   214781  per place 5.02
+      peak 8+   places    16763  attempts    90112  per place 5.38
+
+Priroda allocator: functions taken, left to greedy, abandoned
+  off      functions 3049 handled 3049 left 0 (0.00%: asm 0 class 0 size 0) abandoned 0 (0.00%, kept 0 instructions, 0 merges)
+     taken 131826 preferred 21645 merged 205 refused_value 2501 refused_class 10 refused_lanes 0 evicted 946 moved 4 split 659 spilled 1772 recolored 0
+  c        functions 3049 handled 3049 left 0 (0.00%: asm 0 class 0 size 0) abandoned 0 (0.00%, kept 0 instructions, 0 merges)
+     taken 131835 preferred 21590 merged 205 refused_value 2501 refused_class 10 refused_lanes 0 evicted 955 moved 4 split 662 spilled 1775 recolored 0
+  d        functions 3049 handled 3049 left 0 (0.00%: asm 0 class 0 size 0) abandoned 0 (0.00%, kept 0 instructions, 0 merges)
+     taken 131835 preferred 21589 merged 206 refused_value 2500 refused_class 10 refused_lanes 0 evicted 957 moved 6 split 662 spilled 1776 recolored 0
+
+callee-saved registers: functions Priroda allocated that write one greedy did not, same order
+  c        of 3049 functions: 94 write 137 callee-saved registers greedy left alone; 8 leave one greedy wrote
+  d        of 3049 functions: 94 write 137 callee-saved registers greedy left alone; 9 leave one greedy wrote
+  off      of 3049 functions: 95 write 138 callee-saved registers greedy left alone; 9 leave one greedy wrote
+_ZN5clang7CodeGen15CodeGenFunction8EmitCallENS_8QualTypeERKNS0_8CGCalleeEPKNS_8CallExprENS0_15ReturnValueSlotEPN4llvm5ValueEPPNSA_8CallBaseEPPKNS0_14CGFunctionInfoE: copies after the rewrite off 137, d 140
+
+bb.52: copies off 0, d 1
+  %779:gpr32 = COPY $wzr                                                   | %779:gpr32 = COPY $wzr
+  B %bb.75                                                                 | B %bb.75
+
+bb.54: copies off 0, d 1
+  %779:gpr32 = COPY $wzr                                                   | %779:gpr32 = COPY $wzr
+  %409:gpr32 = LDRWui %0:gpr64common, 7 :: (load (s32) from %ir.422)       | %409:gpr32 = LDRWui %0:gpr64common, 7 :: (load (s32) from %ir.422)
+  %410:gpr32sp = ANDWri %409:gpr32, 6                                      | %410:gpr32sp = ANDWri %409:gpr32, 6
+  %411:gpr32common = nsw SUBWri %410:gpr32sp, 35, 0                        | %411:gpr32common = nsw SUBWri %410:gpr32sp, 35, 0
+  dead $wzr = SUBSWri %411:gpr32common, 6, 0, implicit-def $nzcv           | dead $wzr = SUBSWri %411:gpr32common, 6, 0, implicit-def $nzcv
+  %413:gpr32 = CSINCWr %161:gpr32, $wzr, 2, implicit $nzcv                 | %413:gpr32 = CSINCWr %161:gpr32, $wzr, 2, implicit $nzcv
+  TBNZW %413:gpr32, 0, %bb.75                                              | TBNZW %413:gpr32, 0, %bb.75
+  B %bb.55                                                                 | B %bb.55
+
+bb.117: copies off 15, d 16
+  %661:gpr64common = LDRXui %137:gpr64common, 18 :: (load (s64) from %ir   | %661:gpr64common = LDRXui %137:gpr64common, 18 :: (load (s64) from %ir
+  %662:gpr64 = LDRXui %661:gpr64common, 29 :: (load (s64) from %ir.795)    | %663:gpr64common = LDRXui %661:gpr64common, 25 :: (load (s64) from %ir
+  %663:gpr64common = LDRXui %661:gpr64common, 25 :: (load (s64) from %ir   | %662:gpr64 = LDRXui %661:gpr64common, 29 :: (load (s64) from %ir.795)
+  %664:gpr32 = LDRWui %663:gpr64common, 70 :: (load (s32) from %ir.799,    | %664:gpr32 = LDRWui %663:gpr64common, 70 :: (load (s32) from %ir.799, 
+  ADJCALLSTACKDOWN 0, 0, implicit-def dead $sp, implicit $sp               | ADJCALLSTACKDOWN 0, 0, implicit-def dead $sp, implicit $sp
+  $x0 = COPY %662:gpr64                                                    | $x0 = COPY %662:gpr64
+  $w1 = COPY %664:gpr32                                                    | $w1 = COPY %664:gpr32
+  BL @_ZN4llvm11PointerType3getERNS_11LLVMContextEj, <regmask $fp $lr $w   | BL @_ZN4llvm11PointerType3getERNS_11LLVMContextEj, <regmask $fp $lr $w
+  ADJCALLSTACKUP 0, 0, implicit-def dead $sp, implicit $sp                 | ADJCALLSTACKUP 0, 0, implicit-def dead $sp, implicit $sp
+  %665:gpr64 = COPY $x0                                                    | %665:gpr64 = COPY $x0
+  STRXui %665:gpr64, %stack.4, 0 :: (store (s64) into %ir.16)              | %666:gpr64 = LDRXui %137:gpr64common, 18 :: (load (s64) from %ir.793)
+  %666:gpr64 = LDRXui %137:gpr64common, 18 :: (load (s64) from %ir.793)    | STRXui %665:gpr64, %stack.4, 0 :: (store (s64) into %ir.16)
+  ADJCALLSTACKDOWN 0, 0, implicit-def dead $sp, implicit $sp               | ADJCALLSTACKDOWN 0, 0, implicit-def dead $sp, implicit $sp
+_ZL18matchSelectPatternN4llvm7CmpInst9PredicateENS_13FastMathFlagsEPNS_5ValueES4_S4_S4_RS4_S5_j: copies after the rewrite off 236, c 238
+
+bb.120: copies off 1, c 0
+_ZL18matchSelectPatternN4llvm7CmpInst9PredicateENS_13FastMathFlagsEPNS_5ValueES4_S4_S4_RS4_S5_j: copies after the rewrite off 236, d 236
+9d74020b87e9a48d01dd4946c9eb8f782da9a2bb4339c46cc1aa16caad12c3a8
