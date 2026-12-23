@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 #include <utility>
@@ -43,6 +44,14 @@ struct Trace {
     return result;
 }
 
+void count(Pressure& live,const Bank bank,const std::int32_t amount) noexcept {
+    // Adding the two's complement of one takes one away.
+    const Count change=static_cast<Count>(amount);
+    live.integer+=change*static_cast<Count>(bank==Bank::integer);
+    live.vector+=change*static_cast<Count>(bank==Bank::vector);
+    live.unresolved+=change*static_cast<Count>(bank==Bank::unknown);
+}
+
 [[nodiscard]] Claim claim(const Dates finish,const bool bounded,const Pressure peak) {
     if (!bounded) return Claim{Bound::at_least(finish.minimum),peak,finish.padded};
     // Dates count from the start of a window. A late start on the long clock
@@ -54,6 +63,8 @@ struct Trace {
 // Storage that every pass over a window writes afresh.
 struct Scratch {
     std::vector<ReadyRow> rows{};
+    // One clock per window. Its remaining paths serve every pass.
+    std::optional<Ready> clock{};
     std::vector<Dates> dates{};
     // Described once per window, and the copy one pass issues from.
     Residency described{};
@@ -70,15 +81,10 @@ void later(Dates& date,const Dates other) noexcept {
 // the finish and peak at the end are a full replay of the order chosen.
 class Cursor final {
 public:
-    Cursor(const Window& window,Scratch& scratch,Trace& trace,const std::span<const Count> sequence) :
-        window_(window),scratch_(scratch),trace_(trace),
-        ready_(window.architecture(),prepare(window,scratch.rows)) {
+    Cursor(const Window& window,Scratch& scratch,Trace& trace) :
+        window_(window),scratch_(scratch),trace_(trace),ready_(*scratch.clock) {
         const Count n=window.size();
-        for (Count k=n;k>0U;--k) {
-            const Count site=sequence[k-1U];
-            for (const Read& read : window.reads(site))
-                if (read.value<n) ready_.follow(Site{read.value},Site{site});
-        }
+        ready_.restart();
         scratch_.storage=scratch_.described;
         scratch_.dates.assign(window.values(),Dates{});
         for (Count v=n;v<window.values();++v) {
@@ -114,16 +120,10 @@ public:
     [[nodiscard]] const Ready& clock() const noexcept { return ready_; }
     [[nodiscard]] Dates date(const Count value) const noexcept { return scratch_.dates[value]; }
 private:
-    [[nodiscard]] static std::span<ReadyRow> prepare(const Window& window,std::vector<ReadyRow>& rows) {
-        rows.resize(window.size());
-        for (Count i=0U;i<window.size();++i) rows[i].service=window.service(i);
-        const std::span<ReadyRow> all(rows);
-        return all;
-    }
     const Window& window_;
     Scratch& scratch_;
     Trace& trace_;
-    Ready ready_;
+    Ready& ready_;
     Dates barrier_{};
 };
 
@@ -177,18 +177,26 @@ public:
     // sequence itself needs more than the cap. Attach the window first.
     // The most the base sequence of these blocks holds.
     [[nodiscard]] Pressure crest(const Blocks& blocks) {
-        reserve_.reset(window_,blocks);
-        return reserve_.crest();
+        fresh_.reset(window_,blocks);
+        return fresh_.crest();
     }
 
+    // The next arrange calls order these blocks. The first use of their
+    // ledger is prepared once and copied for each.
+    void take(const Blocks& blocks) { fresh_.reset(window_,blocks); }
+    // The furthest any work that opens storage was ahead of need when the
+    // last order looked at it. A lead of at least this much changes nothing.
+    [[nodiscard]] Tick ahead() const noexcept { return ahead_; }
+
     [[nodiscard]] bool arrange(const Blocks& blocks,const Pressure cap,const Tick lead,Trace& trace) {
-        reserve_.reset(window_,blocks);
-        if (!reserve_.fits(cap)) return false;
+        if (!fresh_.fits(cap)) return false;
+        reserve_=fresh_;
         lead_=lead;
+        ahead_=0U;
         const Count m=blocks.size();
         const Count n=window_.size();
         const std::span<const Count> sequence=blocks.sequence();
-        Cursor cursor(window_,scratch_,trace,sequence);
+        Cursor cursor(window_,scratch_,trace);
         for (Shelf& shelf : shelves_) shelf.reset(n);
         waiting_.clear();
         nodes_.assign(m,Node{});
@@ -276,7 +284,7 @@ private:
             if (quick>0) node.ready.minimum=std::max(node.ready.minimum,static_cast<Tick>(quick));
             if (slow>0) node.ready.padded=std::max(node.ready.padded,static_cast<Tick>(slow));
         }
-        queue(Waiting{std::max(node.ready.minimum,release(blocks,cursor,b)),b});
+        queue(Waiting{std::max(node.ready.minimum,release(blocks,cursor,b,node.ready.minimum)),b});
     }
 
     // An open block's next site waits only for its own operands.
@@ -307,11 +315,13 @@ private:
     // Work that opens storage holds it until its reader runs. While there
     // is more slack than lead, starting it later costs no time and leaves
     // the storage to work that is needed sooner.
-    [[nodiscard]] Tick release(const Blocks& blocks,Cursor& cursor,const Count b) const noexcept {
-        if (lead_==unlimited || !unopened(blocks,b) || !reserve_.grows(b)) return 0U;
+    [[nodiscard]] Tick release(const Blocks& blocks,Cursor& cursor,const Count b,const Tick earliest) noexcept {
+        if (!unopened(blocks,b) || !reserve_.grows(b)) return 0U;
         const Tick behind=scratch_.rows[blocks.sequence()[nodes_[b].next]].tail.minimum;
-        const Tick date=past(cursor.clock().floor(),behind+lead_);
-        return date;
+        const Tick slack=past(cursor.clock().floor(),behind);
+        ahead_=std::max(ahead_,past(slack,earliest));
+        if (lead_==unlimited) return 0U;
+        return past(slack,lead_);
     }
 
     [[nodiscard]] Priority weigh(const Blocks& blocks,Cursor& cursor,const Count b) const noexcept {
@@ -388,7 +398,7 @@ private:
             const Count b=take().block;
             // The floor rises when the order falls behind, and slack with
             // it. Look again a fixed number of times, if much has changed.
-            const Tick date=release(blocks,cursor,b);
+            const Tick date=release(blocks,cursor,b,now);
             if (past(date,now)>lead_/2U && nodes_[b].deferred<deferrals) {
                 ++nodes_[b].deferred;
                 queue(Waiting{date,b});
@@ -425,6 +435,8 @@ private:
     const Window& window_;
     Scratch& scratch_;
     Tick lead_{unlimited};
+    Tick ahead_{};
+    Reserve fresh_{};
     Reserve reserve_{};
     std::vector<Version> names_{};
     std::vector<Tick> remaining_{};
@@ -615,8 +627,126 @@ struct Best {
     return sum;
 }
 
+// Most windows arrive at their bound and within the budget. This finds out
+// from the caller's spans alone, in one walk back and one forward, and
+// builds nothing. It answers for the common shape: one clock, no gate or
+// drain, and edges grouped by reader in row order. Anything else, broken
+// input included, is left to the full path.
+class Glance final {
+public:
+    // The price of the incoming order if no other can beat its time.
+    [[nodiscard]] std::optional<Claim> settled(const Graph& graph) {
+        const std::size_t n=graph.rows.size();
+        const std::size_t total=n+graph.live_in.size();
+        if (!n || total>maximum_sites || graph.exits>graph.live_out.size()) return std::nullopt;
+        const Budget limits=budget(graph.architecture);
+        values_.assign(total,Value{});
+        for (const LiveOut& out : graph.live_out) {
+            if (out.value>=total || (out.exit!=no_exit && out.exit>=graph.exits)) return std::nullopt;
+            if (out.holds) values_[out.value].last=forever;
+        }
+        // Backwards: the work behind each site and the last reader to hold
+        // each value.
+        Tick known=0U;
+        Count reads=0U;
+        Count products=0U;
+        Tick longest=0U;
+        std::size_t edge=graph.edges.size();
+        for (std::size_t k=n;k>0U;--k) {
+            const Count site=static_cast<Count>(k-1U);
+            const Row& row=graph.rows[site];
+            if (!row.minimum || row.padding || row.endless || row.flow!=Flow::plain ||
+                row.lane>dispatch::Lane::product || row.bank>Bank::unknown) return std::nullopt;
+            known+=row.minimum;
+            reads+=static_cast<Count>(row.lane==dispatch::Lane::memory);
+            products+=static_cast<Count>(row.lane==dispatch::Lane::product);
+            Value& own=values_[site];
+            own.path+=row.minimum;
+            longest=std::max(longest,own.path);
+            for (;edge>0U && graph.edges[edge-1U].reader.index==site;--edge) {
+                const Edge& from=graph.edges[edge-1U];
+                if (from.value>=total || (from.value<n && from.value>=site)) return std::nullopt;
+                Value& value=values_[from.value];
+                value.path=std::max(value.path,own.path);
+                if (from.holds && value.last==none) value.last=site;
+            }
+        }
+        // An edge is left over if the readers were not in order.
+        if (edge || known>=horizon/2U) return std::nullopt;
+        const Tick slots=std::max(spread(static_cast<Count>(n),limits.issue),
+                                  std::max(spread(reads,limits.memory),Tick{products}));
+        Tick floor=std::max(longest,slots);
+        Pressure live=graph.through;
+        for (std::size_t k=0U;k<graph.live_in.size();++k) {
+            const LiveIn& in=graph.live_in[k];
+            Value& value=values_[n+k];
+            if (in.bank>Bank::unknown || in.arrival.minimum!=in.arrival.padded ||
+                in.arrival.minimum>=horizon/2U) return std::nullopt;
+            value.early=in.arrival.minimum;
+            value.done=in.arrival.minimum;
+            if (value.last!=none) count(live,in.bank,1);
+        }
+        Pressure peak=live;
+        Tick now=0U;
+        Tick finish=0U;
+        Count issued=0U;
+        Count memory=0U;
+        Count heavy=0U;
+        for (std::size_t k=0U;k<n;++k) {
+            const Count site=static_cast<Count>(k);
+            const Row& row=graph.rows[k];
+            Tick early=0U;
+            Tick ready=0U;
+            for (;edge<graph.edges.size() && graph.edges[edge].reader.index==site;++edge) {
+                const Edge& from=graph.edges[edge];
+                Value& value=values_[from.value];
+                early=std::max(early,value.early);
+                ready=std::max(ready,value.done);
+                if (value.last!=site) continue;
+                // Read once even if the edge repeats.
+                value.last=none;
+                const Bank bank=from.value<n?graph.rows[from.value].bank:graph.live_in[from.value-n].bank;
+                count(live,bank,-1);
+            }
+            Value& own=values_[k];
+            if (own.last!=none) count(live,row.bank,1);
+            peak.integer=std::max(peak.integer,live.integer);
+            peak.vector=std::max(peak.vector,live.vector);
+            peak.unresolved=std::max(peak.unresolved,live.unresolved);
+            const bool access=row.lane==dispatch::Lane::memory;
+            const bool product=row.lane==dispatch::Lane::product;
+            const bool full=(issued==limits.issue) | (access & (memory==limits.memory)) | (product & (heavy!=0U));
+            const Tick at=std::max(now+static_cast<Tick>(full),ready);
+            const Count same=static_cast<Count>(at==now);
+            issued=issued*same+1U;
+            memory=memory*same+static_cast<Count>(access);
+            heavy=heavy*same+static_cast<Count>(product);
+            now=at;
+            floor=std::max(floor,early+own.path);
+            own.early=early+row.minimum;
+            own.done=at+row.minimum;
+            finish=std::max(finish,own.done);
+        }
+        if (finish!=floor || !fits(peak,limits)) return std::nullopt;
+        return claim(Dates{finish,finish},true,peak);
+    }
+private:
+    static constexpr Count forever=none-1U;
+    struct Value {
+        Tick path{};
+        Tick early{};
+        Tick done{};
+        Count last{none};
+    };
+    [[nodiscard]] static Tick spread(const Count work,const Count width) noexcept {
+        const Tick ticks=(Tick{work}+width-1U)/width;
+        return ticks;
+    }
+    std::vector<Value> values_{};
+};
+
 // The incoming order priced on its own, and the least any order can cost.
-// This needs the reads only. Most windows go no further.
+// This needs the reads only.
 class Entry final {
 public:
     explicit Entry(const Window& window) : window_(window) {}
@@ -626,7 +756,7 @@ public:
         std::vector<ReadyRow>& rows=scratch.rows;
         rows.resize(n);
         for (Count i=0U;i<n;++i) rows[i].service=window_.service(i);
-        Ready clock(window_.architecture(),rows);
+        Ready& clock=scratch.clock.emplace(window_.architecture(),rows);
         path_.assign(n,Dates{});
         for (Count k=n;k>0U;--k) {
             const Count site=k-1U;
@@ -711,12 +841,6 @@ private:
         const Dates result{drains.minimum+rest.minimum,drains.padded+rest.padded};
         return result;
     }
-    static void count(Pressure& live,const Bank bank,const std::int32_t amount) noexcept {
-        const Count change=static_cast<Count>(amount);
-        live.integer+=change*static_cast<Count>(bank==Bank::integer);
-        live.vector+=change*static_cast<Count>(bank==Bank::vector);
-        live.unresolved+=change*static_cast<Count>(bank==Bank::unknown);
-    }
     static void raise(Pressure& peak,const Pressure live) noexcept {
         peak.integer=std::max(peak.integer,live.integer);
         peak.vector=std::max(peak.vector,live.vector);
@@ -757,8 +881,10 @@ public:
         given_.single(window_,incoming_.order);
         round(given_,Source::site,audit);
         if (done()) return;
-        deep_.single(window_,deep_order_.sequence());
-        round(deep_,Source::site,audit);
+        const std::span<const Count> deep=deep_order_.sequence();
+        deep_.single(window_,deep);
+        // The same base would give the same orders again.
+        if (!std::equal(deep.begin(),deep.end(),incoming_.order.begin())) round(deep_,Source::site,audit);
         if (!fits(current().peak,limits_)) {
             // Neither base fits. Hold no more than the one that holds less,
             // and if that finds nothing, no more than the incoming order.
@@ -891,13 +1017,20 @@ private:
     }
     [[nodiscard]] bool done() const noexcept { return settled(current()); }
     void round(const Blocks& blocks,const Source source,Audit& audit) {
+        if (done()) return;
+        solver_.take(blocks);
+        // If nothing was further ahead of need than the next lead, that lead
+        // and the longer one after it would repeat the first order exactly.
+        Tick ahead=unlimited;
         for (const Tick lead : leads_) {
             if (done()) return;
+            if (lead!=unlimited && lead>=ahead) return;
             // A base over the cap promises nothing about its descendants.
             if (!solver_.arrange(blocks,cap_,lead,candidate_)) return;
             ++audit.passes;
             audit.overruns+=static_cast<Count>(!within(candidate_.peak,cap_));
             consider(source);
+            if (lead==unlimited) ahead=solver_.ahead();
         }
     }
     [[nodiscard]] bool better(const Exits& exits) const {
@@ -949,6 +1082,7 @@ private:
 
 struct Planner::State {
     // The search refers to the window, so neither may move.
+    Glance glance{};
     Window window{};
     Search search{window};
     std::vector<Site> order{};
@@ -966,6 +1100,13 @@ Decision Planner::order(const Graph& graph,const Grain grain) & {
     State& state=*state_;
     Audit& audit=state.audit;
     ++audit.windows;
+    const std::optional<Claim> settled=state.glance.settled(graph);
+    if (settled) {
+        audit.sites+=static_cast<Count>(graph.rows.size());
+        ++audit.passes;
+        ++audit.settled;
+        return Decision{{},*settled,*settled};
+    }
     try {
         state.window.describe(graph);
     } catch (const std::length_error&) {
