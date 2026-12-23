@@ -175,7 +175,7 @@ void time(const Architecture architecture,const Count sites,const Count seed,con
         for (std::size_t kind=0U;kind<2U;++kind) {
             const double start=now();
             for (const Held& held : graphs[kind])
-                static_cast<void>(planner.order(held.graph));
+                static_cast<void>(planner.order(held.graph,Grain::site));
             bare[kind]=std::min(bare[kind],now()-start);
         }
     }

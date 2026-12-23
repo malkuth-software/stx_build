@@ -4,6 +4,7 @@
 #include "shelf.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -198,6 +199,7 @@ public:
         const std::span<const Count> sequence=blocks.sequence();
         Cursor cursor(window_,scratch_,trace);
         for (Shelf& shelf : shelves_) shelf.reset(n);
+        stocked_=0U;
         waiting_.clear();
         nodes_.assign(m,Node{});
         for (Count b=0U;b<m;++b) nodes_[b].next=blocks.sites(b).first;
@@ -214,6 +216,7 @@ public:
             const Range span=blocks.sites(chosen);
             const Count site=sequence[node.next];
             shelves_[node.shelf].erase(ranks_[site]);
+            if (shelves_[node.shelf].empty()) stocked_&=~(Count{1}<<node.shelf);
             if (node.next==span.first) reserve_.open(chosen);
             cursor.issue(site);
             reserve_.advance(chosen,node.next);
@@ -274,8 +277,14 @@ private:
     // earliest opening from which it never waits on an input.
     void arrive(const Blocks& blocks,Cursor& cursor,const Count b) {
         Node& node=nodes_[b];
-        const Delay own=blocks.delay(b,Blocks::launch,Blocks::last);
         const std::span<const Read> inputs=blocks.inputs(b);
+        if (blocks.singles()) {
+            // One site waits for its latest input and for nothing inside.
+            for (const Read& read : inputs) later(node.ready,cursor.date(read.value));
+            queue(Waiting{std::max(node.ready.minimum,release(blocks,cursor,b,node.ready.minimum)),b});
+            return;
+        }
+        const Delay own=blocks.delay(b,Blocks::launch,Blocks::last);
         for (Count k=0U;k<inputs.size();++k) {
             const Dates when=cursor.date(inputs[k].value);
             const Delay reach=blocks.delay(b,Blocks::input(k),Blocks::last);
@@ -354,6 +363,7 @@ private:
         if (unopened(blocks,b)) need=reserve_.grows(b)?2U:1U;
         nodes_[b].shelf=3U*lane+need;
         shelves_[nodes_[b].shelf].insert(ranks_[site]);
+        stocked_|=Count{1}<<nodes_[b].shelf;
     }
 
     [[nodiscard]] bool roomy(const Blocks& blocks,const Pressure cap,const Count b) const noexcept {
@@ -409,8 +419,8 @@ private:
         // in order of remaining work. Its first member with room is its
         // best, unless delays may differ. Then weigh several.
         const Count width=window_.certain() && window_.plain()?1U:attention;
-        for (Count shelf=0U;shelf<shelf_count;++shelf) {
-            if (shelves_[shelf].empty()) continue;
+        for (Count left=stocked_;left;left&=left-1U) {
+            const Count shelf=static_cast<Count>(std::countr_zero(left));
             looks_[shelf]=Look{};
             for (Count k=0U;k<width;++k) pull(blocks,cursor,cap,shelf);
         }
@@ -447,6 +457,8 @@ private:
     std::vector<Choice> choices_{};
     std::array<Shelf,shelf_count> shelves_{};
     std::array<Look,shelf_count> looks_{};
+    // One bit for each shelf that holds anything.
+    Count stocked_{};
 };
 
 // Finish one result before starting the next: a sequence that holds few
@@ -496,9 +508,11 @@ private:
         return sources_end_[site-1U];
     }
 
-    // A store waits for every earlier load. Finish what each load feeds
-    // before the store, as far as that work does not itself need the store,
-    // so only values that must cross it stay open.
+    // An ordered effect can wait for much earlier work, as a store does for
+    // every load. Finish what each such site feeds before the effect, so only
+    // values that must cross it stay open. A site's level counts the ordering
+    // edges behind it. Whatever needs the effect has a higher level than the
+    // work the effect waits for, so staying on one level never comes back.
     void sections() {
         const Count n=window_.size();
         level_.assign(n,0U);
@@ -506,7 +520,7 @@ private:
         for (Count i=0U;i<n;++i) {
             for (const Read& read : window_.reads(i)) {
                 if (read.value>=n) continue;
-                const Count passed=static_cast<Count>(window_.bank(read.value)==Bank::none);
+                const Count passed=static_cast<Count>(!read.holds);
                 level_[i]=std::max(level_[i],level_[read.value]+passed);
             }
         }
@@ -1114,7 +1128,9 @@ Decision Planner::order(const Graph& graph,const Grain grain) & {
         throw;
     }
     audit.sites+=state.window.size();
-    state.search.run(grain,graph.relief,audit);
+    Grain chosen=grain;
+    if (grain==Grain::automatic) chosen=state.window.size()<strand_sites?Grain::site:Grain::block;
+    state.search.run(chosen,graph.relief,audit);
     const Trace& incoming=state.search.incoming();
     const Trace& kept=state.search.current();
     const bool bounded=state.window.bounded();

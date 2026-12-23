@@ -18,8 +18,9 @@ def read(path):
             islands=(int(words[1]),int(words[4]),int(words[6]))
         elif words[0] in METHODS:
             row={}
-            for name in ('finish','best','faster','long','mixed','ns/site'):
+            for name in ('finish','fits','best','faster','long','mixed','ns/site'):
                 if name in words: row[name]=int(words[words.index(name)+1])
+            row['real']=words[words.index('real')+1].lstrip('x')
             at=words.index('vs-repeated')
             row['duel']=words[at+1]+' '+words[at+2]
             rows[words[0]]=row
@@ -36,7 +37,7 @@ def known(cases,title,least,most):
     print('| Machine | Sites | Fill | Disorder | Scramble | Windows | Islands | Site | Site, repeated | Stall blocks | Blocks against repeated | At the bound, site and blocks | ns per site, site and blocks |')
     print('|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
     for head,rows,_ in cases:
-        if head['endless']!='0' or not least<=int(head['sites'])<=most: continue
+        if head['endless']!='0' or 'shuffle' in head['order'] or not least<=int(head['sites'])<=most: continue
         floor=int(head['floor'])
         ratios=' | '.join(f"{rows[m]['finish']/floor:.3f}" for m in METHODS[:6])
         site,block=rows['site'],rows['stall-blocks']
@@ -48,6 +49,14 @@ def main(folder):
     cases=sorted((read(path) for path in Path(folder).glob('*.txt')),key=key)
     known(cases,'Windows of 10 to 100 sites, 1,000 scenes each',0,100)
     known(cases,'Larger windows, 100 scenes each (300 of 300 sites, 30 of 3,000)',101,1<<30)
+    print('\nScenes that arrive far over the budget (full shuffles, 100 each). Fitting orders, and their finish:\n')
+    print('| Machine | Fill | Islands fit | Site fits | Repeated fits | Blocks fit | Site | Site, repeated | Stall blocks |')
+    print('|---|---:|---:|---:|---:|---:|---:|---:|---:|')
+    for head,rows,_ in cases:
+        if head['endless']!='0' or 'shuffle' not in head['order']: continue
+        counts=' | '.join(str(rows[m]['fits']) for m in ('islands29','site','site-repeated','stall-blocks'))
+        real=' | '.join(f"{float(rows[m]['real']):.3f}" for m in ('site','site-repeated','stall-blocks'))
+        print(f"| {head['arch']} | {head['density']}% | {counts} | {real} |")
     totals=[sum(islands[k] for _,_,islands in cases) for k in range(3)]
     print('\nIslands: {:,} windows proposed, {:,} reordered, {:,} kept.\n'.format(*totals))
     print('| Machine | Disorder | Unknown loads | Delays | Scramble | Islands | Site | Stall blocks | Blocks, not told |')

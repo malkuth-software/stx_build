@@ -1,6 +1,14 @@
 # Ordering stall by stall
 
-The [stall level](../include/stx_priroda/stalls.hpp) orders a whole window, of any length up to the encoder's limit, on the existing [Ready and Residency](ready.md) interfaces. A window ends at a drain, a branch or a marker.
+The [planner](../include/stx_priroda/order.hpp) orders a whole window, of any length up to the encoder's limit, on the existing [Ready and Residency](ready.md) interfaces.
+
+## Calling it
+
+A caller describes its own graph: one row per instruction with its service and result bank, edges that hold a register or only order, live-in values with their arrival, and live-out values grouped by exit with the work that follows on that path. `Planner::order` returns the new order, or an empty one for unchanged, with the price before and after. The caller owns the planner and uses it for one window after another. It allocates only to exceed the largest window so far.
+
+A row may be a gate, which nothing starts before, or a drain, which also waits for everything ahead of it. The caller's edges decide what may cross them. No exit may get later. An earlier exit counts as an improvement even if the finish is the same.
+
+The [tape version](../include/stx_priroda/stalls.hpp) describes each window between fences to the same planner.
 
 ## Bounds
 
@@ -14,7 +22,7 @@ A [Bound](../include/stx_priroda/bound.hpp) stores a lower cost and, if it is kn
 | Control that takes either | `either_path` | smaller | larger |
 | A bounded number of visits | `repeat` | times the least | times the greatest |
 
-One unknown upper cost makes the result's upper cost unknown. Overflow throws. `improves` is rules 1 and 2 of the project design, read strictly: a peak may exceed neither the budget nor its earlier value.
+One unknown upper cost makes the result's upper cost unknown. Overflow throws. `improves` is rules 1 and 2 of the project design. Registers inside the budget are free, per bank. An order that fits replaces one that does not, whatever their times. If neither fits, no bank's excess may rise. If both upper costs are unknown, the finish under a stated long delay may not rise. With equal times a lower peak counts only if the other bank did not pay for it, so no two orders can each improve on the other.
 
 ## Blocks
 
@@ -32,9 +40,30 @@ Work that opens storage waits until its slack is down to a lead time. The leads 
 
 ## Search
 
-One walk prices the incoming order. Six passes order single sites. Up to four levels then cut the best order so far into strands and order those. When strands stop helping, one level cuts at each remaining wait. The limit is 19 passes. A window stops early once it reaches the clock's own lower bound within budget. Each pass is linear in sites and edges, apart from a logarithm in one queue and in the storage ledger.
+A window that arrives within budget and at its lower bound on both clocks is left alone at once. The bound covers issue slots, each lane, dependent paths, late live-ins and the time of drains. For the common shape this is answered from the caller's spans in one walk back and one forward.
 
-If a branch or marker ends the window, nothing beyond it may see a later date. This covers each value read there, memory, and the next free slot of each kind.
+Otherwise up to six passes order single sites. If neither base sequence fits the budget, up to six more hold the excess to the lesser base or to the incoming order. A pass is skipped when it must repeat an earlier one.
+
+From 150 sites on, up to four levels then cut the best order so far into strands and order those. When strands stop helping, one level cuts at each remaining wait. The limit is 25 passes. Each is linear in sites and edges, apart from a logarithm in one queue and in the storage ledger.
+
+If something other than a drain follows the window, nothing beyond it may see a later date. This covers each value read there, memory, and the next free slot of each kind.
+
+### Why 150
+
+The strand level was compared with the same allowance of further passes by single sites, on seeds from 9,000,001 used for nothing else. The size chosen is the smallest measured one at which strands won on each machine alone, by a sign test at one in a hundred.
+
+| Sites | Scenes per machine | Arm64 won, lost | x86-64 won, lost | Finish against single sites |
+|---:|---:|---:|---:|---:|
+| 30 | 1,200 | 0, 0 | 0, 0 | none |
+| 60 | 1,200 | 0, 0 | 1, 1 | under 0.01% |
+| 100 | 1,200 | 9, 1 | 7, 0 | 0.01% to 0.13% |
+| 150 | 800 | 24, 4 | 21, 2 | 0.10% to 0.35% |
+| 200 | 600 | 25, 10 | 9, 3 | 0.16% to 0.26% |
+| 300 | 400 | 31, 17 | 10, 1 | 0.24% to 0.84% |
+| 500 | 240 | 55, 34 | 10, 1 | 0.28% to 3.87% |
+| 1,000 | 120 | 52, 28 | 6, 5 | 0.15% to 7.66% |
+
+At 100 sites Arm64 narrowly misses the test. Strands win more often than they lose at every larger size, but x86-64 alone does not pass the test again at 200 or 1,000 sites, where there are fewer scenes. The case for strands is strong on Arm64 and weak on x86-64. Strands roughly double the time of the windows they are used on.
 
 ## Unknown delays
 
@@ -48,128 +77,150 @@ The long clock gives an unknown delay the most known work the integer registers 
 2. A group is an ordinary operation without a register bank. The order is chosen without storage, and the replay then refuses it.
 3. The result is taken or refused for the whole body at once.
 
-Over the runs below islands reordered 141,223 of 142,504 windows, and 919 of those orders were kept. A first version of blocks repeated part of the mistake. It launched each run as one indivisible node and never won a development scene, because an indivisible run leaves its own slots empty and cannot cross a point where the registers are full.
+Over the runs below islands reordered 140,753 of 142,062 windows, and 1,021 of those orders were kept. A first version of blocks repeated part of the mistake. It launched each run as one indivisible node and never won a development scene, because an indivisible run leaves its own slots empty and cannot cross a point where the registers are full.
 
 ## In the hierarchy
 
-`hierarchy::solve` takes a depth. The default is unchanged. `Depth::strands`, or `stx-hierarchy --strands`, adds this level after islands and before call moves. Each record then carries a Bound for its callers.
+`hierarchy::solve` takes a depth. The default is unchanged. `Depth::strands`, or `stx-hierarchy --strands`, adds this level after islands and before call moves. A body may then finish later than before if only that makes it fit the budget. Each record then carries a Bound for its callers.
 
 ## Study
 
 Each [scene](../bench/stalls/scenes.cpp) is built around one dependent chain. Independent strands fill its waits and end in it, some values are shared, and the planted order stays within budget. The chain's length is a lower bound, and the encoder confirms that the planted order reaches it. `drift N` swaps legal neighbours at random, N sweeps over the scene, and never exceeds the register budget. `shuffle` is a random legal order, usually far over budget. The planted order is not shown to any method.
 
-Numbers are total finish divided by the certified bound. *Site, repeated* gives the instruction level the same allowance of further levels that blocks get. Development used seeds below 2,000. These start at 7,000,001. Times are from a shared host with a load of 15 to 19 on eight threads.
+Numbers are total finish divided by the certified bound. *Site, repeated* gives the instruction level the same allowance of further levels that blocks get. Blocks are forced at every size here. Seeds start at 8,000,001 and were first used after rule 2 was settled. Times are wall time per site of the tape version with its full replays, on a shared host with a load of 15 to 17 on eight threads.
 
 Windows of 10 to 100 sites, 1,000 scenes each
 
 | Machine | Sites | Fill | Disorder | Scramble | Windows | Islands | Site | Site, repeated | Stall blocks | Blocks against repeated | At the bound, site and blocks | ns per site, site and blocks |
 |---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| arm64 | 10 | 60% | drift 64 | 1.110 | 1.055 | 1.053 | 1.016 | 1.016 | 1.016 | +0 -0 | 866, 866 | 6478, 3493 |
-| arm64 | 10 | 60% | drift 8 | 1.097 | 1.041 | 1.037 | 1.013 | 1.013 | 1.013 | +0 -0 | 887, 887 | 2590, 2521 |
-| arm64 | 10 | 95% | drift 64 | 1.116 | 1.051 | 1.048 | 1.017 | 1.017 | 1.017 | +0 -0 | 853, 853 | 4236, 3717 |
-| arm64 | 10 | 95% | drift 8 | 1.105 | 1.042 | 1.040 | 1.017 | 1.017 | 1.017 | +0 -0 | 864, 864 | 4841, 2470 |
-| arm64 | 30 | 60% | drift 64 | 1.230 | 1.161 | 1.153 | 1.003 | 1.003 | 1.003 | +0 -0 | 902, 902 | 3732, 3313 |
-| arm64 | 30 | 60% | drift 8 | 1.124 | 1.087 | 1.084 | 1.002 | 1.002 | 1.002 | +0 -0 | 911, 911 | 3859, 2995 |
-| arm64 | 30 | 95% | drift 64 | 1.199 | 1.129 | 1.123 | 1.003 | 1.003 | 1.003 | +0 -0 | 887, 887 | 4326, 4643 |
-| arm64 | 30 | 95% | drift 8 | 1.093 | 1.050 | 1.048 | 1.002 | 1.002 | 1.002 | +0 -0 | 897, 897 | 3134, 2525 |
-| arm64 | 100 | 60% | drift 64 | 1.368 | 1.175 | 1.174 | 1.002 | 1.002 | 1.002 | +13 -2 | 792, 809 | 4803, 5803 |
-| arm64 | 100 | 60% | drift 8 | 1.171 | 1.111 | 1.110 | 1.002 | 1.002 | 1.001 | +8 -0 | 815, 828 | 4553, 5403 |
-| arm64 | 100 | 95% | drift 64 | 1.435 | 1.209 | 1.206 | 1.004 | 1.004 | 1.003 | +11 -2 | 675, 692 | 5515, 6942 |
-| arm64 | 100 | 95% | drift 8 | 1.173 | 1.133 | 1.131 | 1.004 | 1.004 | 1.004 | +5 -3 | 674, 682 | 4747, 6343 |
-| x86_64 | 10 | 60% | drift 64 | 1.090 | 1.057 | 1.055 | 1.015 | 1.015 | 1.015 | +0 -0 | 911, 911 | 4687, 4120 |
-| x86_64 | 10 | 60% | drift 8 | 1.076 | 1.046 | 1.045 | 1.013 | 1.013 | 1.013 | +0 -0 | 924, 924 | 3946, 4578 |
-| x86_64 | 10 | 95% | drift 64 | 1.082 | 1.051 | 1.049 | 1.016 | 1.016 | 1.016 | +0 -0 | 909, 909 | 4391, 3395 |
-| x86_64 | 10 | 95% | drift 8 | 1.069 | 1.041 | 1.039 | 1.010 | 1.010 | 1.010 | +0 -0 | 938, 938 | 2746, 4309 |
-| x86_64 | 30 | 60% | drift 64 | 1.220 | 1.119 | 1.115 | 1.002 | 1.002 | 1.002 | +0 -1 | 969, 969 | 4363, 3561 |
-| x86_64 | 30 | 60% | drift 8 | 1.083 | 1.014 | 1.014 | 1.000 | 1.000 | 1.000 | +0 -0 | 996, 996 | 5260, 3735 |
-| x86_64 | 30 | 95% | drift 64 | 1.180 | 1.098 | 1.095 | 1.001 | 1.001 | 1.001 | +0 -0 | 981, 981 | 5482, 5549 |
-| x86_64 | 30 | 95% | drift 8 | 1.072 | 1.014 | 1.013 | 1.000 | 1.000 | 1.000 | +0 -0 | 997, 997 | 3077, 3822 |
-| x86_64 | 100 | 60% | drift 64 | 1.715 | 1.268 | 1.268 | 1.009 | 1.008 | 1.008 | +6 -0 | 756, 772 | 4907, 6432 |
-| x86_64 | 100 | 60% | drift 8 | 1.257 | 1.145 | 1.145 | 1.005 | 1.005 | 1.005 | +3 -0 | 820, 831 | 4845, 5696 |
-| x86_64 | 100 | 95% | drift 64 | 1.753 | 1.293 | 1.293 | 1.016 | 1.016 | 1.015 | +8 -2 | 554, 569 | 7261, 10297 |
-| x86_64 | 100 | 95% | drift 8 | 1.277 | 1.167 | 1.167 | 1.011 | 1.011 | 1.011 | +7 -0 | 609, 614 | 7988, 10289 |
+| arm64 | 10 | 60% | drift 64 | 1.120 | 1.061 | 1.058 | 1.002 | 1.002 | 1.002 | +0 -0 | 940, 940 | 3127, 1800 |
+| arm64 | 10 | 60% | drift 8 | 1.101 | 1.049 | 1.046 | 1.002 | 1.002 | 1.002 | +0 -0 | 943, 943 | 2554, 2445 |
+| arm64 | 10 | 95% | drift 64 | 1.122 | 1.055 | 1.052 | 1.003 | 1.003 | 1.003 | +0 -0 | 932, 932 | 5690, 4368 |
+| arm64 | 10 | 95% | drift 8 | 1.111 | 1.048 | 1.045 | 1.003 | 1.003 | 1.003 | +0 -0 | 929, 929 | 2021, 1918 |
+| arm64 | 30 | 60% | drift 64 | 1.224 | 1.148 | 1.144 | 1.002 | 1.002 | 1.002 | +0 -0 | 918, 918 | 3492, 2422 |
+| arm64 | 30 | 60% | drift 8 | 1.120 | 1.082 | 1.080 | 1.002 | 1.002 | 1.002 | +0 -0 | 919, 919 | 3554, 3159 |
+| arm64 | 30 | 95% | drift 64 | 1.194 | 1.127 | 1.123 | 1.002 | 1.002 | 1.002 | +0 -0 | 889, 889 | 4005, 3294 |
+| arm64 | 30 | 95% | drift 8 | 1.090 | 1.043 | 1.041 | 1.002 | 1.002 | 1.002 | +0 -0 | 888, 888 | 4138, 3944 |
+| arm64 | 100 | 60% | drift 64 | 1.370 | 1.169 | 1.168 | 1.002 | 1.002 | 1.002 | +6 -0 | 785, 798 | 3674, 4416 |
+| arm64 | 100 | 60% | drift 8 | 1.173 | 1.111 | 1.110 | 1.002 | 1.002 | 1.002 | +8 -0 | 780, 791 | 5896, 8135 |
+| arm64 | 100 | 95% | drift 64 | 1.441 | 1.220 | 1.216 | 1.004 | 1.004 | 1.003 | +14 -1 | 667, 684 | 3790, 5055 |
+| arm64 | 100 | 95% | drift 8 | 1.177 | 1.137 | 1.135 | 1.004 | 1.003 | 1.003 | +9 -2 | 679, 690 | 6412, 8835 |
+| x86_64 | 10 | 60% | drift 64 | 1.084 | 1.057 | 1.055 | 1.000 | 1.000 | 1.000 | +0 -0 | 1000, 1000 | 2864, 1993 |
+| x86_64 | 10 | 60% | drift 8 | 1.068 | 1.040 | 1.039 | 1.000 | 1.000 | 1.000 | +0 -0 | 1000, 1000 | 2669, 1963 |
+| x86_64 | 10 | 95% | drift 64 | 1.083 | 1.050 | 1.047 | 1.000 | 1.000 | 1.000 | +0 -0 | 1000, 1000 | 3408, 2443 |
+| x86_64 | 10 | 95% | drift 8 | 1.068 | 1.037 | 1.034 | 1.000 | 1.000 | 1.000 | +0 -0 | 1000, 1000 | 2070, 2112 |
+| x86_64 | 30 | 60% | drift 64 | 1.213 | 1.115 | 1.112 | 1.000 | 1.000 | 1.000 | +0 -0 | 996, 996 | 1858, 1322 |
+| x86_64 | 30 | 60% | drift 8 | 1.085 | 1.017 | 1.016 | 1.000 | 1.000 | 1.000 | +0 -0 | 997, 997 | 3352, 2173 |
+| x86_64 | 30 | 95% | drift 64 | 1.187 | 1.102 | 1.100 | 1.000 | 1.000 | 1.000 | +0 -0 | 995, 995 | 2407, 2227 |
+| x86_64 | 30 | 95% | drift 8 | 1.076 | 1.014 | 1.013 | 1.000 | 1.000 | 1.000 | +0 -0 | 995, 995 | 2256, 1746 |
+| x86_64 | 100 | 60% | drift 64 | 1.715 | 1.257 | 1.257 | 1.009 | 1.008 | 1.008 | +9 -0 | 768, 781 | 3746, 4947 |
+| x86_64 | 100 | 60% | drift 8 | 1.264 | 1.146 | 1.146 | 1.005 | 1.005 | 1.005 | +3 -0 | 816, 820 | 3878, 5002 |
+| x86_64 | 100 | 95% | drift 64 | 1.740 | 1.289 | 1.289 | 1.017 | 1.016 | 1.015 | +10 -4 | 584, 600 | 4875, 6665 |
+| x86_64 | 100 | 95% | drift 8 | 1.275 | 1.166 | 1.166 | 1.012 | 1.011 | 1.011 | +10 -1 | 616, 631 | 4159, 6280 |
 
 Larger windows, 100 scenes each (300 of 300 sites, 30 of 3,000)
 
 | Machine | Sites | Fill | Disorder | Scramble | Windows | Islands | Site | Site, repeated | Stall blocks | Blocks against repeated | At the bound, site and blocks | ns per site, site and blocks |
 |---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| arm64 | 300 | 80% | drift 64 | 1.650 | 1.307 | 1.307 | 1.031 | 1.023 | 1.021 | +31 -14 | 5, 9 | 8501, 16116 |
-| arm64 | 1000 | 60% | drift 512 | 1.750 | 1.344 | 1.344 | 1.087 | 1.056 | 1.047 | +46 -17 | 0, 0 | 10021, 23259 |
-| arm64 | 1000 | 60% | drift 64 | 1.598 | 1.267 | 1.267 | 1.079 | 1.051 | 1.046 | +41 -17 | 0, 0 | 9406, 20520 |
-| arm64 | 1000 | 60% | drift 8 | 1.251 | 1.186 | 1.186 | 1.063 | 1.048 | 1.043 | +40 -17 | 0, 0 | 9058, 19611 |
-| arm64 | 1000 | 60% | shuffle 0 | 1.908 | 1.908 | 1.908 | 1.405 | 1.399 | 1.376 | +41 -6 | 0, 0 | 4651, 13195 |
-| arm64 | 1000 | 80% | drift 512 | 2.054 | 1.511 | 1.511 | 1.249 | 1.172 | 1.129 | +62 -22 | 0, 0 | 8562, 21956 |
-| arm64 | 1000 | 80% | drift 64 | 1.793 | 1.380 | 1.380 | 1.220 | 1.155 | 1.126 | +54 -20 | 0, 0 | 9672, 25350 |
-| arm64 | 1000 | 80% | drift 8 | 1.304 | 1.255 | 1.255 | 1.171 | 1.145 | 1.139 | +30 -22 | 0, 0 | 8260, 17836 |
-| arm64 | 1000 | 80% | shuffle 0 | 2.155 | 2.155 | 2.155 | 1.746 | 1.736 | 1.709 | +32 -6 | 0, 0 | 3477, 9357 |
-| arm64 | 1000 | 95% | drift 512 | 2.247 | 1.642 | 1.642 | 1.317 | 1.220 | 1.173 | +63 -18 | 0, 0 | 7342, 20007 |
-| arm64 | 1000 | 95% | drift 64 | 1.919 | 1.467 | 1.467 | 1.288 | 1.230 | 1.178 | +59 -18 | 0, 0 | 7847, 21244 |
-| arm64 | 1000 | 95% | drift 8 | 1.343 | 1.316 | 1.316 | 1.216 | 1.192 | 1.180 | +38 -14 | 0, 0 | 8527, 17851 |
-| arm64 | 1000 | 95% | shuffle 0 | 2.309 | 2.309 | 2.309 | 2.003 | 1.997 | 1.973 | +24 -5 | 0, 0 | 3391, 7563 |
-| arm64 | 3000 | 80% | drift 64 | 1.839 | 1.409 | 1.409 | 1.355 | 1.244 | 1.157 | +28 -1 | 0, 0 | 6788, 21777 |
-| x86_64 | 300 | 80% | drift 64 | 2.206 | 1.477 | 1.477 | 1.065 | 1.059 | 1.056 | +20 -2 | 7, 7 | 10261, 20658 |
-| x86_64 | 1000 | 60% | drift 512 | 2.758 | 1.783 | 1.783 | 1.082 | 1.078 | 1.076 | +9 -5 | 0, 0 | 6187, 15788 |
-| x86_64 | 1000 | 60% | drift 64 | 2.347 | 1.527 | 1.527 | 1.030 | 1.028 | 1.027 | +7 -2 | 1, 1 | 6411, 15629 |
-| x86_64 | 1000 | 60% | drift 8 | 1.483 | 1.277 | 1.277 | 1.016 | 1.016 | 1.015 | +4 -0 | 2, 2 | 5795, 13660 |
-| x86_64 | 1000 | 60% | shuffle 0 | 2.439 | 2.439 | 2.439 | 2.404 | 2.404 | 2.393 | +6 -0 | 0, 0 | 1955, 2854 |
-| x86_64 | 1000 | 80% | drift 512 | 2.961 | 1.844 | 1.844 | 1.123 | 1.118 | 1.116 | +11 -4 | 0, 0 | 6164, 16673 |
-| x86_64 | 1000 | 80% | drift 64 | 2.489 | 1.550 | 1.550 | 1.051 | 1.049 | 1.047 | +8 -2 | 0, 0 | 6777, 16864 |
-| x86_64 | 1000 | 80% | drift 8 | 1.537 | 1.274 | 1.274 | 1.030 | 1.028 | 1.028 | +5 -2 | 1, 1 | 6835, 16186 |
-| x86_64 | 1000 | 80% | shuffle 0 | 2.615 | 2.615 | 2.615 | 2.554 | 2.552 | 2.540 | +9 -0 | 0, 0 | 2464, 3769 |
-| x86_64 | 1000 | 95% | drift 512 | 3.048 | 1.874 | 1.874 | 1.137 | 1.132 | 1.128 | +15 -7 | 0, 0 | 7224, 18677 |
-| x86_64 | 1000 | 95% | drift 64 | 2.525 | 1.553 | 1.553 | 1.063 | 1.059 | 1.057 | +7 -1 | 0, 0 | 5789, 14533 |
-| x86_64 | 1000 | 95% | drift 8 | 1.560 | 1.274 | 1.274 | 1.038 | 1.035 | 1.032 | +8 -1 | 0, 0 | 5177, 12492 |
-| x86_64 | 1000 | 95% | shuffle 0 | 2.701 | 2.701 | 2.701 | 2.644 | 2.642 | 2.624 | +10 -1 | 0, 0 | 3452, 5477 |
-| x86_64 | 3000 | 80% | drift 64 | 2.581 | 1.554 | 1.554 | 1.052 | 1.048 | 1.047 | +5 -3 | 0, 0 | 6989, 19684 |
+| arm64 | 300 | 80% | drift 64 | 1.646 | 1.306 | 1.306 | 1.035 | 1.026 | 1.025 | +24 -19 | 7, 12 | 6215, 12216 |
+| arm64 | 1000 | 60% | drift 512 | 1.771 | 1.353 | 1.353 | 1.106 | 1.081 | 1.057 | +45 -17 | 0, 0 | 9398, 22841 |
+| arm64 | 1000 | 60% | drift 64 | 1.609 | 1.271 | 1.271 | 1.094 | 1.065 | 1.043 | +49 -19 | 0, 0 | 8432, 20457 |
+| arm64 | 1000 | 60% | drift 8 | 1.256 | 1.188 | 1.188 | 1.082 | 1.063 | 1.054 | +39 -13 | 0, 0 | 12026, 25615 |
+| arm64 | 1000 | 80% | drift 512 | 2.050 | 1.509 | 1.509 | 1.251 | 1.175 | 1.132 | +59 -17 | 0, 0 | 9175, 24395 |
+| arm64 | 1000 | 80% | drift 64 | 1.796 | 1.389 | 1.389 | 1.236 | 1.177 | 1.150 | +50 -23 | 0, 0 | 9063, 22505 |
+| arm64 | 1000 | 80% | drift 8 | 1.297 | 1.249 | 1.249 | 1.161 | 1.135 | 1.125 | +42 -13 | 0, 0 | 9777, 21868 |
+| arm64 | 1000 | 95% | drift 512 | 2.249 | 1.624 | 1.624 | 1.303 | 1.224 | 1.180 | +65 -19 | 0, 0 | 10031, 28513 |
+| arm64 | 1000 | 95% | drift 64 | 1.903 | 1.463 | 1.463 | 1.299 | 1.225 | 1.169 | +68 -19 | 0, 0 | 7840, 22434 |
+| arm64 | 1000 | 95% | drift 8 | 1.334 | 1.316 | 1.316 | 1.215 | 1.190 | 1.179 | +28 -15 | 0, 0 | 9579, 21727 |
+| arm64 | 3000 | 80% | drift 64 | 1.849 | 1.410 | 1.410 | 1.379 | 1.247 | 1.171 | +28 -1 | 0, 0 | 6990, 22225 |
+| x86_64 | 300 | 80% | drift 64 | 2.204 | 1.479 | 1.479 | 1.058 | 1.052 | 1.051 | +13 -2 | 13, 14 | 6930, 14298 |
+| x86_64 | 1000 | 60% | drift 512 | 2.741 | 1.767 | 1.767 | 1.091 | 1.082 | 1.081 | +15 -8 | 0, 0 | 6714, 17508 |
+| x86_64 | 1000 | 60% | drift 64 | 2.319 | 1.529 | 1.529 | 1.037 | 1.032 | 1.030 | +15 -3 | 0, 0 | 5470, 14544 |
+| x86_64 | 1000 | 60% | drift 8 | 1.476 | 1.274 | 1.274 | 1.021 | 1.020 | 1.018 | +8 -1 | 0, 0 | 6306, 14968 |
+| x86_64 | 1000 | 80% | drift 512 | 2.974 | 1.829 | 1.829 | 1.118 | 1.113 | 1.113 | +7 -3 | 0, 0 | 5660, 15443 |
+| x86_64 | 1000 | 80% | drift 64 | 2.485 | 1.543 | 1.543 | 1.049 | 1.047 | 1.045 | +10 -4 | 0, 0 | 5796, 15464 |
+| x86_64 | 1000 | 80% | drift 8 | 1.534 | 1.268 | 1.268 | 1.026 | 1.026 | 1.025 | +5 -2 | 0, 0 | 5151, 12871 |
+| x86_64 | 1000 | 95% | drift 512 | 3.030 | 1.856 | 1.856 | 1.129 | 1.122 | 1.119 | +8 -0 | 0, 0 | 5134, 13498 |
+| x86_64 | 1000 | 95% | drift 64 | 2.533 | 1.556 | 1.556 | 1.061 | 1.058 | 1.056 | +10 -2 | 0, 0 | 4942, 13404 |
+| x86_64 | 1000 | 95% | drift 8 | 1.551 | 1.259 | 1.259 | 1.035 | 1.033 | 1.031 | +4 -3 | 0, 0 | 5748, 14380 |
+| x86_64 | 3000 | 80% | drift 64 | 2.598 | 1.577 | 1.577 | 1.049 | 1.047 | 1.045 | +4 -0 | 0, 0 | 5542, 16785 |
 
-Islands: 142,504 windows proposed, 141,223 reordered, 919 kept.
+Scenes that arrive far over the budget (full shuffles, 100 each). Fitting orders, and their finish:
+
+| Machine | Fill | Islands fit | Site fits | Repeated fits | Blocks fit | Site | Site, repeated | Stall blocks |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| arm64 | 60% | 0 | 64 | 64 | 64 | 1.158 | 1.147 | 1.103 |
+| arm64 | 80% | 0 | 52 | 52 | 52 | 1.323 | 1.306 | 1.248 |
+| arm64 | 95% | 0 | 47 | 47 | 47 | 1.632 | 1.611 | 1.464 |
+| x86_64 | 60% | 0 | 16 | 16 | 16 | 2.338 | 2.321 | 2.145 |
+| x86_64 | 80% | 0 | 11 | 11 | 11 | 2.770 | 2.757 | 2.470 |
+| x86_64 | 95% | 0 | 13 | 13 | 13 | 2.498 | 2.483 | 2.244 |
+
+Islands: 142,062 windows proposed, 140,753 reordered, 1,021 kept.
 
 | Machine | Disorder | Unknown loads | Delays | Scramble | Islands | Site | Stall blocks | Blocks, not told |
 |---|---|---:|---|---:|---:|---:|---:|---:|
-| arm64 | drift 512 | 10% | short | 135377 | 99570 | 85205 | 78740 | 74382 |
-| arm64 | drift 512 | 10% | half long | 244444 | 211337 | 194757 | 186045 | 187672 |
-| arm64 | drift 512 | 10% | long | 338019 | 297424 | 275755 | 260835 | 276028 |
-| arm64 | drift 512 | 30% | short | 135377 | 99570 | 84381 | 78444 | 74382 |
-| arm64 | drift 512 | 30% | half long | 416529 | 369488 | 348938 | 336211 | 345593 |
-| arm64 | drift 512 | 30% | long | 606377 | 526308 | 488352 | 457895 | 488058 |
-| arm64 | drift 64 | 10% | short | 118175 | 90971 | 82792 | 78247 | 74189 |
-| arm64 | drift 64 | 10% | half long | 225403 | 200938 | 192303 | 185698 | 187480 |
-| arm64 | drift 64 | 10% | long | 312037 | 286316 | 273270 | 257723 | 276228 |
-| arm64 | drift 64 | 30% | short | 118175 | 90971 | 83699 | 80524 | 74189 |
-| arm64 | drift 64 | 30% | half long | 382477 | 349836 | 343258 | 333320 | 344251 |
-| arm64 | drift 64 | 30% | long | 546274 | 492191 | 472186 | 451001 | 483473 |
-| arm64 | shuffle 0 | 10% | short | 142016 | 142016 | 123859 | 123060 | 112644 |
-| arm64 | shuffle 0 | 10% | half long | 221202 | 221202 | 211160 | 209420 | 211324 |
-| arm64 | shuffle 0 | 10% | long | 288540 | 288540 | 280267 | 277923 | 291209 |
-| arm64 | shuffle 0 | 30% | short | 142016 | 142016 | 126898 | 126547 | 112644 |
-| arm64 | shuffle 0 | 30% | half long | 353325 | 353325 | 350627 | 347784 | 364992 |
-| arm64 | shuffle 0 | 30% | long | 509546 | 509546 | 498318 | 494739 | 521010 |
-| x86_64 | drift 512 | 10% | short | 140181 | 87332 | 53334 | 53047 | 52857 |
-| x86_64 | drift 512 | 10% | half long | 267808 | 212483 | 176233 | 175331 | 176673 |
-| x86_64 | drift 512 | 10% | long | 380369 | 311963 | 259142 | 257433 | 263850 |
-| x86_64 | drift 512 | 30% | short | 140181 | 87332 | 53401 | 53121 | 52857 |
-| x86_64 | drift 512 | 30% | half long | 472541 | 388277 | 324702 | 324003 | 326639 |
-| x86_64 | drift 512 | 30% | long | 700471 | 549939 | 436789 | 433191 | 442647 |
-| x86_64 | drift 64 | 10% | short | 117836 | 73371 | 49992 | 49795 | 49591 |
-| x86_64 | drift 64 | 10% | half long | 241569 | 197869 | 172409 | 172325 | 173455 |
-| x86_64 | drift 64 | 10% | long | 346459 | 290490 | 257735 | 256621 | 260425 |
-| x86_64 | drift 64 | 30% | short | 117836 | 73371 | 50009 | 49802 | 49591 |
-| x86_64 | drift 64 | 30% | half long | 426495 | 358498 | 313974 | 313519 | 316935 |
-| x86_64 | drift 64 | 30% | long | 623466 | 495101 | 417984 | 415916 | 425028 |
-| x86_64 | shuffle 0 | 10% | short | 123828 | 123828 | 122720 | 122484 | 120244 |
-| x86_64 | shuffle 0 | 10% | half long | 216944 | 216944 | 216555 | 216411 | 217638 |
-| x86_64 | shuffle 0 | 10% | long | 294047 | 294047 | 293703 | 293557 | 298049 |
-| x86_64 | shuffle 0 | 30% | short | 123828 | 123828 | 122851 | 122817 | 120244 |
-| x86_64 | shuffle 0 | 30% | half long | 359173 | 359173 | 359805 | 359965 | 364631 |
-| x86_64 | shuffle 0 | 30% | long | 523434 | 523434 | 523129 | 522867 | 531506 |
+| arm64 | drift 512 | 10% | short | 135060 | 99419 | 84487 | 77630 | 74555 |
+| arm64 | drift 512 | 10% | half long | 251171 | 218200 | 201638 | 191288 | 196583 |
+| arm64 | drift 512 | 10% | long | 341715 | 301597 | 279064 | 258099 | 280313 |
+| arm64 | drift 512 | 30% | short | 135060 | 99419 | 84957 | 78070 | 74555 |
+| arm64 | drift 512 | 30% | half long | 418641 | 371077 | 356726 | 337458 | 348638 |
+| arm64 | drift 512 | 30% | long | 608370 | 527106 | 491326 | 458557 | 487609 |
+| arm64 | drift 64 | 10% | short | 118319 | 91505 | 83908 | 79118 | 75747 |
+| arm64 | drift 64 | 10% | half long | 233208 | 208599 | 198331 | 191346 | 199971 |
+| arm64 | drift 64 | 10% | long | 317499 | 290745 | 272966 | 261016 | 281579 |
+| arm64 | drift 64 | 30% | short | 118319 | 91505 | 85229 | 81484 | 75747 |
+| arm64 | drift 64 | 30% | half long | 385860 | 356378 | 345579 | 337475 | 350321 |
+| arm64 | drift 64 | 30% | long | 551207 | 500955 | 477144 | 456113 | 489836 |
+| arm64 | shuffle 0 | 10% | short | 141430 | 141430 | 82925 | 80049 | 83818 |
+| arm64 | shuffle 0 | 10% | half long | 224863 | 224863 | 199581 | 190249 | 208925 |
+| arm64 | shuffle 0 | 10% | long | 293433 | 293433 | 276362 | 259880 | 296398 |
+| arm64 | shuffle 0 | 30% | short | 141430 | 141430 | 80636 | 78442 | 83818 |
+| arm64 | shuffle 0 | 30% | half long | 355409 | 355409 | 349573 | 333527 | 368687 |
+| arm64 | shuffle 0 | 30% | long | 512387 | 512387 | 487276 | 448397 | 523357 |
+| x86_64 | drift 512 | 10% | short | 140937 | 86677 | 53088 | 52866 | 52723 |
+| x86_64 | drift 512 | 10% | half long | 271200 | 216387 | 177796 | 177420 | 179734 |
+| x86_64 | drift 512 | 10% | long | 375197 | 308293 | 257415 | 255545 | 261570 |
+| x86_64 | drift 512 | 30% | short | 140937 | 86677 | 53131 | 52957 | 52723 |
+| x86_64 | drift 512 | 30% | half long | 472754 | 390968 | 326469 | 324549 | 328663 |
+| x86_64 | drift 512 | 30% | long | 698063 | 551932 | 433929 | 431300 | 439679 |
+| x86_64 | drift 64 | 10% | short | 117769 | 73145 | 49891 | 49768 | 49506 |
+| x86_64 | drift 64 | 10% | half long | 245932 | 198451 | 174152 | 174056 | 174186 |
+| x86_64 | drift 64 | 10% | long | 341438 | 284208 | 251216 | 250047 | 254991 |
+| x86_64 | drift 64 | 30% | short | 117769 | 73145 | 49814 | 49737 | 49506 |
+| x86_64 | drift 64 | 30% | half long | 432379 | 358763 | 317628 | 317158 | 321302 |
+| x86_64 | drift 64 | 30% | long | 624326 | 498897 | 421515 | 419812 | 427016 |
+| x86_64 | shuffle 0 | 10% | short | 124051 | 124051 | 64783 | 61884 | 76888 |
+| x86_64 | shuffle 0 | 10% | half long | 217646 | 217646 | 186906 | 177520 | 201781 |
+| x86_64 | shuffle 0 | 10% | long | 287072 | 287072 | 266627 | 247577 | 289657 |
+| x86_64 | shuffle 0 | 30% | short | 124051 | 124051 | 63806 | 61540 | 76888 |
+| x86_64 | shuffle 0 | 30% | half long | 359610 | 359610 | 339297 | 320575 | 372729 |
+| x86_64 | shuffle 0 | 30% | long | 524266 | 524266 | 462992 | 431524 | 521265 |
 
-*Not told* means the order was made without knowing which loads are unbounded. A long delay adds 100 ticks.
+*Not told* means the order was made without knowing which loads are unbounded. A long delay adds 100 ticks. The [earlier run](../evidence/stalls/held-out) used seeds from 7,000,001 and the older reading of rule 2, under which a peak could not rise at all.
+
+## Time
+
+Processor time per site for the planner alone, on a caller's graph. Seven windows in eight arrive at their bound and the eighth has drifted. The *before* column is the tape version as it stood before this work, on the same windows and in the same minute. It includes the encoding and replay that a caller's graph does not need. Load was 15 to 16 on eight threads.
+
+| Machine | Sites | Before, mix | Mix | At the bound | Drifted |
+|---|---:|---:|---:|---:|---:|
+| arm64 | 3 | 901 ns | 48 ns | 35 ns | 141 ns |
+| arm64 | 10 | 786 ns | 112 ns | 30 ns | 687 ns |
+| arm64 | 30 | 721 ns | 154 ns | 39 ns | 965 ns |
+| arm64 | 100 | 834 ns | 328 ns | 37 ns | 2,362 ns |
+| x86_64 | 3 | 848 ns | 40 ns | 34 ns | 89 ns |
+| x86_64 | 10 | 705 ns | 61 ns | 27 ns | 295 ns |
+| x86_64 | 30 | 685 ns | 120 ns | 33 ns | 728 ns |
+| x86_64 | 100 | 783 ns | 277 ns | 36 ns | 1,967 ns |
 
 ## Misses
 
-- From 10 to 100 sites, blocks and the instruction level are nearly equal. The gain there comes from ordering the whole window within storage, by single sites.
-- Above that, blocks lose to the repeated instruction level in some scenes, as the table counts. They never lose to the plain instruction level, whose results they start from, unless delays are unknown.
-- Full shuffles stay far from the bound, on x86-64 above all. Often neither base sequence fits the budget and nothing is proposed. In other scenes an order that fits is found and refused, because the incoming order is faster on paper with ten times the registers.
+- Below 100 sites blocks change nothing. The gain there is from ordering the whole window within storage, by single sites.
+- Above that, blocks lose to the repeated instruction level in some scenes, as the tables count.
+- Full shuffles stay far from the bound, on x86-64 above all, where only 11 to 16 scenes in 100 can be brought within budget.
+- A window at its bound is not searched for fewer registers or an earlier inner exit.
+- Strands are not used in a window with a gate or a drain inside.
 - Being told about unknown loads costs time when they turn out short.
 
 ## Reproduce
@@ -179,6 +230,9 @@ build/stalls-check summaries
 build/stalls-check levels
 build/stalls-check arm64
 build/stalls-check x86_64
+build/order-check
+build/priroda-windows digest 20000001 7000
+build/priroda-windows time arm64 10 20000001 2000 15
 bench/stalls/sweep.sh build/priroda-stalls OUT 3
 python3 -B bench/stalls/table.py OUT
 ```

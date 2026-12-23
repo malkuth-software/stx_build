@@ -86,10 +86,16 @@ inline constexpr Count maximum_levels=4U;
 inline constexpr Count maximum_passes=1U+3U*(4U+maximum_levels);
 inline constexpr Count attention=4U;
 
+// From here on Grain::automatic goes on by strands. It is the smallest size
+// measured at which strands beat the same number of further passes by
+// single sites on each machine alone, by a sign test at one in a hundred.
+// See docs/stalls.md for the counts.
+inline constexpr Count strand_sites=150U;
+
 // Site orders single instructions. Block goes on by strands. Repeated
 // gives the instruction level the same number of further passes over its
 // own result, which separates the value of blocks from that of trying again.
-enum class Grain : std::uint8_t { site, repeated, block };
+enum class Grain : std::uint8_t { automatic, site, repeated, block };
 
 struct Audit {
     Count windows{};
@@ -135,7 +141,7 @@ public:
     // std::length_error if its known work does not fit the clock. The
     // planner stays usable. Strands need plain rows, so a window with a
     // gate or a drain inside is ordered by single sites at any grain.
-    [[nodiscard]] Decision order(const Graph& graph,Grain grain=Grain::site) &;
+    [[nodiscard]] Decision order(const Graph& graph,Grain grain=Grain::automatic) &;
     // Totals over every window so far.
     [[nodiscard]] const Audit& audit() const & noexcept;
     const Audit& audit() const && =delete;

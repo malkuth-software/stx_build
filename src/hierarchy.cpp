@@ -170,7 +170,7 @@ void attempt(const Plan& plan,const Phase phase,Layout& current,Pricing& models,
 void strands(const Plan& plan,Layout& current,Pricing& models,Price& price,Level& counters) {
     const Encoder& initial=models.revised?*models.revised:models.original;
     const stalls::Audit before=plan.planner.audit();
-    const std::vector<Site> order=stalls::plan(current.tape,initial,plan.arch,{},stalls::Grain::block,plan.planner);
+    const std::vector<Site> order=stalls::plan(current.tape,initial,plan.arch,{},stalls::Grain::automatic,plan.planner);
     const stalls::Audit& after=plan.planner.audit();
     counters.proposed=after.windows-before.windows;
     counters.blocked=after.refused-before.refused;

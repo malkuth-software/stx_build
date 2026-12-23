@@ -59,7 +59,7 @@ struct Proposal {
 
 // Plans, replays the whole tape on both clocks and keeps the new order
 // only if it improves the price of the incoming one.
-[[nodiscard]] Proposal propose(const Tape& tape,Architecture architecture,Grain grain=Grain::block,
+[[nodiscard]] Proposal propose(const Tape& tape,Architecture architecture,Grain grain=Grain::automatic,
                                std::span<const Bound> services={});
 
 // Whether a branch or marker, or a value read beyond one, comes later than
