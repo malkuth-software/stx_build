@@ -156,7 +156,7 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
         stretches_.push_back(Stretch{&end,first,n,visited});
         owner_.resize(n);
         home_.resize(n);
-        planner_.begin(target,n);
+        planner_.begin(target,n,static_cast<Index>(operands_)+n);
         for (Index block=0U;block<stretches_.size();++block) {
             for (Index k=stretches_[block].first;k<stretches_[block].last;++k) {
                 owner_[k]=k;
@@ -166,7 +166,7 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
             }
         }
         llvm::Function& function=*end.getFunction();
-        binder_.bind(ops_,owner_,n,static_cast<Index>(operands_),proofs.aliases(function),totals.memory,planner_);
+        binder_.bind(ops_,owner_,proofs.aliases(function),totals.memory,planner_);
         control(proofs,totals);
         const stx_gate::Decision decision=planner_.settle();
         const bool won=decision.verdict==stx_gate::Verdict::improved;

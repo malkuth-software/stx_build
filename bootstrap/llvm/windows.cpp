@@ -104,8 +104,7 @@ void Windows::sink(llvm::Function& function,const llvm::DataLayout& layout,llvm:
         // The path that skips the work sees the first block alone. Each
         // path that reaches it pays for both blocks, one after the other.
         decision.movement=stx_gate::compare(decision.before,decision.proposed,limits,true);
-        // One path may not pay for another, not even with registers.
-        decision.movement.restored=false;
+        decision.verdict=stx_gate::judge(decision.before,decision.proposed,limits,true,false);
         const stx_gate::Price intact=decision.before;
         for (Index side=0U;side<next.size();++side) {
             if (!touched[side]) continue;
@@ -114,18 +113,12 @@ void Windows::sink(llvm::Function& function,const llvm::DataLayout& layout,llvm:
             join(path,old);
             stx_gate::Price changed=shorter;
             join(changed,longer[side]);
-            const stx_gate::Movement here=stx_gate::compare(path,changed,limits,true);
-            decision.movement.lower_rose|=here.lower_rose;
-            decision.movement.upper_rose|=here.upper_rose;
-            decision.movement.live_rose|=here.live_rose;
-            decision.movement.lower_fell|=here.lower_fell;
-            decision.movement.upper_fell|=here.upper_fell;
-            decision.movement.live_fell|=here.live_fell;
+            stx_gate::merge(decision.movement,stx_gate::compare(path,changed,limits,true));
+            decision.verdict=stx_gate::both(decision.verdict,stx_gate::judge(path,changed,limits,true,false));
             // The record shows every block involved, each of them once.
             join(decision.before,old);
             join(decision.proposed,longer[side]);
         }
-        decision.verdict=stx_gate::judge(decision.movement);
         totals.gate.note(decision);
         if (decision.verdict!=stx_gate::Verdict::improved) continue;
         delay(block);
@@ -134,7 +127,7 @@ void Windows::sink(llvm::Function& function,const llvm::DataLayout& layout,llvm:
     }
 }
 
-void Windows::partition(const std::span<Op> block,const Phase phase) {
+void Windows::partition(const std::span<Op> block,const Index operands,const Phase phase) {
     jobs_.clear();
     owner_.resize(block.size());
     Index calls=0U;
@@ -147,7 +140,7 @@ void Windows::partition(const std::span<Op> block,const Phase phase) {
         owner_[k]=static_cast<Index>(jobs_.size()-1U);
         calls+=static_cast<Index>(block[k].kind==Kind::call);
     }
-    planner_.begin(target,static_cast<Index>(jobs_.size()));
+    planner_.begin(target,static_cast<Index>(jobs_.size()),operands+static_cast<Index>(block.size()));
     for (Index j=0U;j<jobs_.size();++j) {
         const Group& group=jobs_[j];
         Service combined=block[group.first].service;
@@ -188,9 +181,9 @@ stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout&
         operands=0U;
         if (!length || !admissible(length,names)) continue;
         const std::span<Op> window=items.subspan(first,length);
-        partition(window,Phase::stalls);
-        binder_.bind(window,owner_,static_cast<Index>(jobs_.size()),static_cast<Index>(names),aliases,unused,planner_);
-        join(total,planner_.incoming());
+        partition(window,static_cast<Index>(names),Phase::stalls);
+        binder_.bind(window,owner_,aliases,unused,planner_);
+        join(total,planner_.present());
     }
     return total;
 }
@@ -256,9 +249,8 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
             result.capped=true;
             continue;
         }
-        partition(window,phase);
-        binder_.bind(window,owner_,static_cast<Index>(jobs_.size()),static_cast<Index>(operands),aliases,
-                     totals.memory,planner_);
+        partition(window,static_cast<Index>(operands),phase);
+        binder_.bind(window,owner_,aliases,totals.memory,planner_);
         const stx_gate::Decision decision=planner_.settle();
         const bool won=decision.verdict==stx_gate::Verdict::improved;
         const stx_gate::Price& kept=won?decision.proposed:decision.before;

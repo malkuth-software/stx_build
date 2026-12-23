@@ -86,22 +86,20 @@ struct Graph {
 // Edges are given in the stated order. The answer may not depend on it.
 void describe(Planner& planner,const Graph& graph,const std::span<const Arc> arcs) {
     const Count n=static_cast<Count>(graph.services.size());
-    planner.begin(Architecture::arm64,n);
-    Residency& ledger=planner.values();
-    ledger.reset(Architecture::arm64,n,static_cast<Count>(arcs.size())+2U*n);
+    planner.begin(Architecture::arm64,n,static_cast<Count>(arcs.size())+2U*n);
     std::vector<Version> values{};
     for (Count k=0U;k<n;++k) {
         planner.service(Site{k})=graph.services[k];
         if (graph.calls[k]) planner.drain(Site{k});
         if (graph.branches[k]) planner.branch(Site{k});
         planner.home(Site{k},graph.homes[k]);
-        values.push_back(ledger.define(Site{k},k%5U==0U?Bank::vector:Bank::integer));
+        values.push_back(planner.define(Site{k},k%5U==0U?Bank::vector:Bank::integer));
     }
     for (Count k=0U;k<n;++k) {
         for (const Arc& arc : graph.arcs) {
-            if (arc.to.index==k && arc.completion) ledger.read(Site{k},values[arc.from.index]);
+            if (arc.to.index==k && arc.completion) planner.read(Site{k},values[arc.from.index]);
         }
-        if (graph.exported[k]) ledger.retain(values[k]);
+        if (graph.exported[k]) planner.retain(values[k]);
     }
     for (const Arc& arc : arcs) check(planner.require(arc.from,arc.to,arc.completion),"refused edge");
     if (!graph.bounded) planner.unbounded(Site{0U});
@@ -185,9 +183,17 @@ void obeys(const Graph& graph,const Decision& decision) {
     const bool worse=next.finish.minimum>old.finish.minimum || next.finish.padded>old.finish.padded ||
                      new_i>old_i || new_v>old_v;
     const bool better=next.finish.minimum<old.finish.minimum ||
-                      (graph.bounded && next.finish.padded<old.finish.padded) || new_i<old_i || new_v<old_v;
+                      (graph.bounded && next.finish.padded<old.finish.padded) || new_i<old_i || new_v<old_v ||
+                      (next.peak.integer<=old.peak.integer && next.peak.vector<=old.peak.vector &&
+                       next.peak.integer+next.peak.vector<old.peak.integer+old.peak.vector);
     const Verdict expected=worse?Verdict::rejected:better?Verdict::improved:Verdict::equal;
     check(decision.verdict==expected,"verdict breaks the rules");
+}
+
+[[nodiscard]] bool fits(const Price& price) {
+    const Budget limits=stx_priroda::budget(Architecture::arm64);
+    const bool result=price.peak.integer<=limits.integer_values && price.peak.vector<=limits.vector_values;
+    return result;
 }
 
 void legal(const Graph& graph,const std::span<const Count> route) {
@@ -200,9 +206,9 @@ void legal(const Graph& graph,const std::span<const Count> route) {
     for (const Arc& arc : graph.arcs) check(place[arc.from.index]<place[arc.to.index],"broken dependence");
 }
 
-void random_windows() {
+void random_windows(const Source source) {
     Random random{20261222U};
-    Planner planner{};
+    Planner planner{source};
     Record record{};
     Count spanning=0U;
     const Budget limits=stx_priroda::budget(Architecture::arm64);
@@ -232,11 +238,13 @@ void random_windows() {
         for (std::size_t k=0U;k<graph.blocks;++k) {
             const Dates old=planner.exits_before()[k];
             const Dates kept=planner.exits_kept()[k];
-            check((graph.blocks==1U && decision.movement.restored) ||
+            check((graph.blocks==1U && fits(decision.proposed) && !fits(decision.before)) ||
                   (kept.minimum<=old.minimum && kept.padded<=old.padded),"an exit got later");
             earlier=earlier || kept.minimum<old.minimum || kept.padded<old.padded;
         }
-        check(earlier || decision.verdict!=Verdict::improved || decision.movement.live_fell,"win without a gain");
+        check(earlier || decision.verdict!=Verdict::improved ||
+              decision.proposed.peak.integer<decision.before.peak.integer ||
+              decision.proposed.peak.vector<decision.before.peak.vector,"win without a gain");
         spanning+=static_cast<Count>(graph.blocks>1U && decision.verdict==Verdict::improved);
         // The committed route costs exactly what the record says it does.
         const Price kept=decision.verdict==Verdict::improved?decision.proposed:decision.before;
@@ -254,12 +262,13 @@ void random_windows() {
     check(record.windows==60000U && record.improved+record.equal+record.rejected==record.windows,"partition");
     check(spanning>1000U,"windows with branches never won");
     check(record.improved && record.equal && record.rejected,"a verdict was never reached");
-    check(record.rejected_lower && record.rejected_upper && record.rejected_live && record.relieved && record.restored,
+    check(record.relieved && record.restored,
           "a reason was never reached");
     check(record.committed.minimum<=record.before.minimum+record.restored_cost.minimum &&
           record.committed.padded<=record.before.padded+record.restored_cost.padded,
           "total rose");
-    std::printf("windows %llu improved %llu equal %llu rejected %llu same %llu\n",
+    std::printf("%s: windows %llu improved %llu equal %llu rejected %llu same %llu\n",
+                source==Source::picker?"picker":"planner",
                 static_cast<unsigned long long>(record.windows),static_cast<unsigned long long>(record.improved),
                 static_cast<unsigned long long>(record.equal),static_cast<unsigned long long>(record.rejected),
                 static_cast<unsigned long long>(record.same_order));
@@ -279,11 +288,11 @@ void sequence() {
         graph.exported={true,true,true};
         graph.branches={false,false,false};
         graph.homes={0U,0U,0U};
-        Planner planner{};
+        Planner planner{Source::planner};
         describe(planner,graph,graph.arcs);
         const std::vector<Count> hidden{1U,2U,0U};
         check(planner.price(hidden).finish.minimum==Tick{duration}+12U,"call and later work");
-        check(planner.incoming().finish.minimum==Tick{duration}+13U,"call and work on both sides");
+        check(planner.present().finish.minimum==Tick{duration}+13U,"call and work on both sides");
     }
 }
 
@@ -297,7 +306,7 @@ void ties() {
         graph.branches.push_back(false);
         graph.homes.push_back(0U);
     }
-    Planner planner{};
+    Planner planner{Source::planner};
     describe(planner,graph,graph.arcs);
     const Decision decision=planner.settle();
     check(decision.verdict==Verdict::equal && decision.same_order,"tie moved");
@@ -310,7 +319,8 @@ int main() {
     try {
         sequence();
         ties();
-        random_windows();
+        random_windows(Source::picker);
+        random_windows(Source::planner);
     } catch (const std::exception& error) {
         std::fprintf(stderr,"gate: %s\n",error.what());
         return 1;

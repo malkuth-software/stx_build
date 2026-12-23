@@ -69,9 +69,9 @@ private:
     std::vector<llvm::Instruction*> pure_{};
     std::vector<Delayed> delayed_{};
     Binder binder_{};
-    stx_gate::Planner planner_{};
+    stx_gate::Planner planner_{stx_gate::Source::planner};
 
-    void partition(std::span<Op> block,Phase phase);
+    void partition(std::span<Op> block,Index operands,Phase phase);
     void commit(std::span<Op> block,llvm::Instruction& end,Metrics& totals);
     [[nodiscard]] stx_gate::Price measure(llvm::BasicBlock& block,const llvm::DataLayout& layout,
                                            llvm::AAResults& aliases);

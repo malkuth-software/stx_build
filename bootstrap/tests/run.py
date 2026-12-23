@@ -43,7 +43,7 @@ class Bench:
         self.cxx=a.cxx
         self.flags=['-std=c++20','-O1' if a.sanitize else '-O2','-Wall','-Wextra','-Wshadow','-Wconversion','-pedantic','-Werror',
                     '-fno-rtti','-D_GNU_SOURCE','-D__STDC_CONSTANT_MACROS','-D__STDC_FORMAT_MACROS',
-                    '-D__STDC_LIMIT_MACROS','-I',ROOT/'llvm','-I',ADAPTER,'-I',self.core/'include',
+                    '-D__STDC_LIMIT_MACROS','-I',ROOT/'llvm','-I',ADAPTER,'-I',self.core/'include','-I',self.core/'src',
                     *self.llvm]
         self.sanitize=[]
         if a.sanitize:
@@ -388,7 +388,7 @@ def machine(bench,tool,names):
 
 def main(a):
     bench=Bench(a)
-    core=[bench.core/'src'/f for f in ('encoder.cpp','ready.cpp','residency.cpp')]
+    core=[bench.core/'src'/f for f in ('encoder.cpp','ready.cpp','residency.cpp','bound.cpp','window.cpp','blocks.cpp','reserve.cpp','order.cpp')]
     bridge=ADAPTER/'ready_bridge.cpp'
     boot=[ROOT/'llvm'/f for f in ('network.cpp','bounds.cpp','proofs.cpp','binder.cpp','windows.cpp','branches.cpp','shaper.cpp')]
     tests=ROOT/'tests'

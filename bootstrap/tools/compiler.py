@@ -106,7 +106,7 @@ def build(a):
     link[link.index('-o')+1]=str(work/'clang-23')
     # Include the existing live dispatcher and the same two stock budgets.
     at=min(link.index(str(value)) for value in libs.values())
-    link[at:at]=[*linked,a.libraries/'libstx_priroda_dispatch.a',a.libraries/'libstx_priroda.a']
+    link[at:at]=[*linked,a.libraries/'libstx_priroda_stalls.a',a.libraries/'libstx_priroda_dispatch.a',a.libraries/'libstx_priroda.a']
     invoke(link,stock,work/'link.log')
     subprocess.run([work/'clang-23','--version'],check=True)
 

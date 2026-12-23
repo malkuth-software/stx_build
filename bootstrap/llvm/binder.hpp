@@ -53,9 +53,10 @@ void classify(const llvm::Instruction& op,Memory& totals);
 // answers every question about memory before the caller moves anything.
 class Binder final {
 public:
-    // owner maps each operation to its planner site.
-    void bind(std::span<const Op> window,std::span<const Index> owner,Index sites,Index operands,
-              llvm::AAResults& aliases,Memory& totals,stx_gate::Planner& planner);
+    // owner maps each operation to its planner site. The planner has begun
+    // a window with room for every operand and one result per operation.
+    void bind(std::span<const Op> window,std::span<const Index> owner,llvm::AAResults& aliases,
+              Memory& totals,stx_gate::Planner& planner);
 private:
     // Pairs grow with the square of the accesses between two barriers.
     // Past this many, the next access becomes a barrier itself.
@@ -77,8 +78,7 @@ private:
 
     void edge(stx_gate::Planner& planner,Index from,Index to) const;
     [[nodiscard]] bool escapes(const llvm::Value& value);
-    void values(std::span<const Op> window,std::span<const Index> owner,Index sites,Index operands,
-                stx_gate::Planner& planner);
+    void values(std::span<const Op> window,std::span<const Index> owner,stx_gate::Planner& planner);
     void wall(stx_gate::Planner& planner,Index job,Cost& kept);
     void memory(std::span<const Op> window,std::span<const Index> owner,llvm::AAResults& aliases,
                 Memory& totals,stx_gate::Planner& planner);

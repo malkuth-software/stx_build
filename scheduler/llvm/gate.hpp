@@ -1,4 +1,5 @@
 #pragma once
+#include <stx_priroda/order.hpp>
 #include <stx_priroda/residency.hpp>
 #include <span>
 #include <vector>
@@ -8,6 +9,7 @@
 // commit only what it approves.
 namespace stx_gate {
 using stx_priroda::Architecture;
+using stx_priroda::Bank;
 using stx_priroda::Budget;
 using stx_priroda::Count;
 using stx_priroda::Pressure;
@@ -17,6 +19,7 @@ using stx_priroda::dispatch::Dates;
 using stx_priroda::dispatch::ReadyRow;
 using stx_priroda::dispatch::Residency;
 using stx_priroda::dispatch::Service;
+using stx_priroda::dispatch::Version;
 constexpr Count absent=0xffffffffU;
 
 // finish.minimum is the lower cost of a window and finish.padded is its
@@ -26,9 +29,8 @@ struct Price {
     Pressure peak{};
 };
 
-// Relative to the order being replaced. Live values are judged in each
-// register bank by their excess over the budget. Within the budget a peak
-// costs nothing, so there it may rise freely and a fall gains nothing.
+// What moved relative to the order being replaced, for the report. Live
+// values rise and fall by their excess over the budget in either bank.
 struct Movement {
     bool lower_rose{};
     bool upper_rose{};
@@ -36,11 +38,6 @@ struct Movement {
     bool lower_fell{};
     bool upper_fell{};
     bool live_fell{};
-    // The old order needed registers that do not exist, and this one does
-    // not. That wins whatever the times say, because the old time was not
-    // a real one. Never set for a window with several exits, where one
-    // path would pay for another.
-    bool restored{};
 };
 
 enum class Verdict : std::uint8_t { improved, equal, rejected };
@@ -50,7 +47,14 @@ enum class Verdict : std::uint8_t { improved, equal, rejected };
 // rise, but its fall is no evidence of an improvement.
 [[nodiscard]] Movement compare(const Price& before,const Price& after,
                                const Budget& limits,bool bounded) noexcept;
-[[nodiscard]] Verdict judge(const Movement& movement) noexcept;
+// Rules 1 and 2, as the engine's improves() and worsens() read them. Relief
+// lets an order that fits the budget replace one that does not even if a
+// time rises. It is refused where a window has several exits, because
+// there one path would pay for another.
+[[nodiscard]] Verdict judge(const Price& before,const Price& after,const Budget& limits,
+                            bool bounded,bool relief);
+// Several exits together: none may be worse, and one has to be better.
+[[nodiscard]] Verdict both(Verdict a,Verdict b) noexcept;
 // Every cost that moved on either side moved in the whole.
 void merge(Movement& whole,const Movement& part) noexcept;
 
@@ -96,15 +100,29 @@ struct Record {
     void note_single(Dates cost) noexcept;
 };
 
+// Who proposes the order.
+enum class Source : std::uint8_t {
+    picker,  // One pass over the live ready queue.
+    planner  // The engine's search over the whole window.
+};
+
 // Workspace for one window at a time, reused across windows. Describe in
-// this order: begin, the service of every row, every edge, then values()
-// (reset, reads and definitions, exports). settle() closes the description.
+// this order: begin, the service of every row, then values and edges.
+// settle() closes the description.
 // The route it leaves is the proposal only if the proposal improved.
 class Planner final {
 public:
-    void begin(Architecture target,Count sites);
+    explicit Planner(Source source) : source_(source) {}
+    // operands bounds the number of reads and values together.
+    void begin(Architecture target,Count sites,Count operands);
     [[nodiscard]] Service& service(Site site) noexcept { return rows_[site.index].service; }
-    [[nodiscard]] Residency& values() & noexcept { return described_; }
+
+    // Values, in incoming order, each instruction's reads before its
+    // definitions. A retained value is wanted after the window.
+    [[nodiscard]] Version incoming(Bank bank);
+    [[nodiscard]] Version define(Site site,Bank bank);
+    void read(Site site,Version value);
+    void retain(Version value);
 
     // A dependence. Completion edges also carry the producer's delay.
     // Returns false, and records nothing, if the incoming order breaks it.
@@ -126,7 +144,7 @@ public:
 
     [[nodiscard]] Decision settle();
     // Only the incoming order, for a cost that is not being rearranged.
-    [[nodiscard]] Price incoming();
+    [[nodiscard]] Price present();
     // Any complete legal order of the window last described.
     [[nodiscard]] Price price(std::span<const Count> order);
     // Costs at each exit: of the incoming order, and of the order kept.
@@ -156,6 +174,14 @@ private:
         bool branches{};
         bool endless{};
     };
+    // Who made each version, as the engine numbers values. One result per
+    // site has a register there. The others only order their readers.
+    struct Name {
+        Count value{};
+        Bank bank{};
+        bool holds{};
+        bool kept{};
+    };
     struct Edge {
         Count target{};
         Count next{};
@@ -170,6 +196,13 @@ private:
         Tick at{};
         Count used{};
     };
+    const Source source_;
+    std::vector<Name> names_{};
+    std::vector<Count> results_{};
+    std::vector<stx_priroda::stalls::Edge> reads_{};
+    std::vector<stx_priroda::stalls::Row> plan_rows_{};
+    std::vector<stx_priroda::stalls::LiveIn> live_in_{};
+    std::vector<stx_priroda::stalls::LiveOut> live_out_{};
     std::vector<ReadyRow> rows_{};
     std::vector<Node> nodes_{};
     std::vector<Edge> edges_{};
@@ -197,14 +230,21 @@ private:
     [[nodiscard]] Price total();
     [[nodiscard]] Movement against(const Price& before,std::span<const Dates> exits,
                                    const Price& after) const;
+    [[nodiscard]] Verdict weigh(const Price& before,std::span<const Dates> exits,
+                                const Price& after) const;
     void stand_in();
 
+    void sort_reads();
+    void use(Version value);
+    // Asks the engine. Leaves the incoming order if it finds nothing.
+    void plan();
     // The one place that asks for an order. Leaves a complete legal order
     // of the described window in route_ and adds its real choices. It reads
     // rows_, nodes_, edges_ and described_ and decides nothing about
     // whether the order is kept, so another engine can take its place.
-    // A window with several blocks asks twice. The first time, work from a
-    // later block takes only slots that nothing earlier can use.
+    // The picker is asked twice about a window with several blocks. The
+    // first time, work from a later block takes only slots that nothing
+    // earlier can use.
     void ask(bool own_block_first,Count& choices);
     [[nodiscard]] Offer offer(const stx_priroda::dispatch::Ready& clock,Site site,Count previous) const noexcept;
     [[nodiscard]] static bool preferred(const Offer& a,const Offer& b,bool own_block_first) noexcept;

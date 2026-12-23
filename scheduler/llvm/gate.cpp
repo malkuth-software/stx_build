@@ -5,12 +5,37 @@
 
 namespace stx_gate {
 namespace {
+using stx_priroda::Bound;
+using stx_priroda::Claim;
 using stx_priroda::dispatch::Candidate;
 using stx_priroda::dispatch::Ready;
 
 void accumulate(Dates& total,const Dates cost) noexcept {
     total.minimum+=cost.minimum;
     total.padded+=cost.padded;
+}
+
+// The price of an order in the engine's terms. The padded finish already
+// carries the stated delay where there is no upper cost.
+[[nodiscard]] Claim claim(const Price& price,const bool bounded) {
+    const Tick lower=price.finish.minimum;
+    const Bound time=bounded?Bound::within(lower,price.finish.padded-lower):Bound::at_least(lower);
+    return Claim{time,price.peak,price.finish.padded};
+}
+
+struct ByReader {
+    [[nodiscard]] bool operator()(const stx_priroda::stalls::Edge& a,
+                                  const stx_priroda::stalls::Edge& b) const noexcept {
+        if (a.reader.index!=b.reader.index) return a.reader.index<b.reader.index;
+        if (a.value!=b.value) return a.value<b.value;
+        return a.holds && !b.holds;
+    }
+};
+
+// One engine for the thread. What it returns depends on the window alone.
+[[nodiscard]] stx_priroda::stalls::Planner& engine() {
+    thread_local stx_priroda::stalls::Planner planner{};
+    return planner;
 }
 
 [[nodiscard]] Count excess(const Count live,const Count limit) noexcept {
@@ -35,15 +60,21 @@ Movement compare(const Price& before,const Price& after,const Budget& limits,
     result.live_rose=integers>old_integers || vectors>old_vectors ||
                      after.peak.unresolved>before.peak.unresolved;
     result.live_fell=integers<old_integers || vectors<old_vectors;
-    result.restored=(old_integers || old_vectors) && !integers && !vectors;
     return result;
 }
 
-Verdict judge(const Movement& movement) noexcept {
-    if (movement.live_rose) return Verdict::rejected;
-    if (movement.restored) return Verdict::improved;
-    if (movement.lower_rose || movement.upper_rose) return Verdict::rejected;
-    if (movement.lower_fell || movement.upper_fell || movement.live_fell) return Verdict::improved;
+Verdict judge(const Price& before,const Price& after,const Budget& limits,const bool bounded,
+              const bool relief) {
+    const Claim old=claim(before,bounded);
+    const Claim now=claim(after,bounded);
+    const bool later=after.finish.minimum>before.finish.minimum || after.finish.padded>before.finish.padded;
+    if ((later && !relief) || stx_priroda::worsens(old,now,limits)) return Verdict::rejected;
+    return stx_priroda::improves(old,now,limits)?Verdict::improved:Verdict::equal;
+}
+
+Verdict both(const Verdict a,const Verdict b) noexcept {
+    if (a==Verdict::rejected || b==Verdict::rejected) return Verdict::rejected;
+    if (a==Verdict::improved || b==Verdict::improved) return Verdict::improved;
     return Verdict::equal;
 }
 
@@ -90,12 +121,17 @@ void Record::note_single(const Dates cost) noexcept {
     accumulate(single,cost);
 }
 
-void Planner::begin(const Architecture target,const Count sites) {
+void Planner::begin(const Architecture target,const Count sites,const Count operands) {
     if (!sites || sites>stx_priroda::maximum_sites) throw std::invalid_argument("window size");
     target_=target;
     rows_.assign(sites,ReadyRow{});
     nodes_.assign(sites,Node{});
     edges_.clear();
+    names_.clear();
+    results_.assign(sites,absent);
+    reads_.clear();
+    live_in_.clear();
+    described_.reset(target,sites,operands);
     holds_=false;
     homes_=1U;
     bounded_=true;
@@ -110,7 +146,47 @@ bool Planner::require(const Site from,const Site to,const bool completion) {
     edges_.push_back(Edge{to.index,producer.head,completion});
     producer.head=id;
     ++nodes_[to.index].dependencies;
+    // To the engine every edge also carries the producer's delay. It has
+    // no edge that only orders. That can cost a better proposal, never a
+    // legal one, and the price of what it proposes is taken here.
+    if (source_==Source::planner) reads_.push_back(stx_priroda::stalls::Edge{from.index,to,false});
     return true;
+}
+
+Version Planner::incoming(const Bank bank) {
+    const Version version=described_.incoming(bank);
+    const Count value=static_cast<Count>(nodes_.size()+live_in_.size());
+    names_.push_back(Name{value,bank,true,false});
+    live_in_.push_back(stx_priroda::stalls::LiveIn{bank,Dates{}});
+    return version;
+}
+
+Version Planner::define(const Site site,const Bank bank) {
+    const Version version=described_.define(site,bank);
+    names_.push_back(Name{site.index,bank,false,false});
+    return version;
+}
+
+void Planner::use(const Version value) {
+    Name& name=names_[value.index];
+    if (name.value>=nodes_.size() || name.holds || results_[name.value]!=absent) return;
+    // The first result anyone reads is the one the engine keeps in a
+    // register. A site with more shows the engine too few live values.
+    results_[name.value]=value.index;
+    name.holds=true;
+}
+
+void Planner::read(const Site site,const Version value) {
+    described_.read(site,value);
+    use(value);
+    const Name& name=names_[value.index];
+    if (source_==Source::planner) reads_.push_back(stx_priroda::stalls::Edge{name.value,site,name.holds});
+}
+
+void Planner::retain(const Version value) {
+    described_.retain(value);
+    use(value);
+    names_[value.index].kept=true;
 }
 
 void Planner::drain(const Site site) noexcept {
@@ -128,7 +204,7 @@ void Planner::unbounded(const Site site) noexcept {
     bounded_=false;
 }
 
-// The stated long delay: each register can cover one known service while an
+// The stated long delay: each integer register can cover one known service while an
 // unbounded delay lasts, so this is about the longest one an order could
 // still hide. A longer one adds its excess to every order alike.
 void Planner::stand_in() {
@@ -140,8 +216,7 @@ void Planner::stand_in() {
     }
     const Budget limits=stx_priroda::budget(target_);
     const Tick most=std::numeric_limits<Count>::max();
-    const Count delay=static_cast<Count>(
-        std::min(most,longest*(limits.integer_values+limits.vector_values)));
+    const Count delay=static_cast<Count>(std::min(most,longest*limits.integer_values));
     for (std::size_t k=0U;k<rows_.size();++k) {
         Service& known=rows_[k].service;
         if (nodes_[k].endless) known.padding=std::max(known.padding,delay);
@@ -208,7 +283,7 @@ Price Planner::total() {
     return Price{exits_.back(),ledger_.peak()};
 }
 
-Price Planner::incoming() {
+Price Planner::present() {
     restart();
     Ready clock(target_,rows_);
     follow(clock);
@@ -307,22 +382,82 @@ void Planner::ask(const bool own_block_first,Count& choices) {
     if (route_.size()!=nodes_.size()) throw std::logic_error("incomplete proposal");
 }
 
-// Compares the order priced last with another. No exit may pay for one
-// that improved.
+void Planner::sort_reads() {
+    // The engine takes edges in any order, but its answer may depend on the
+    // order. Give every window one. Grouped by reader, a window that is at
+    // its bound is also recognized at once.
+    if (!std::is_sorted(reads_.begin(),reads_.end(),ByReader{}))
+        std::sort(reads_.begin(),reads_.end(),ByReader{});
+}
+
+void Planner::plan() {
+    using stx_priroda::stalls::Flow;
+    using stx_priroda::stalls::Graph;
+    using stx_priroda::stalls::LiveOut;
+    using stx_priroda::stalls::Row;
+    const Count n=static_cast<Count>(nodes_.size());
+    plan_rows_.clear();
+    live_out_.clear();
+    route_.resize(n);
+    for (Count k=0U;k<n;++k) route_[k]=k;
+    Tick known=0U;
+    Tick stated=0U;
+    Count exits=0U;
+    for (Count k=0U;k<n;++k) {
+        const Node& node=nodes_[k];
+        const Service& service=rows_[k].service;
+        const Bank bank=results_[k]==absent?Bank::none:names_[results_[k]].bank;
+        const Flow flow=node.drains?Flow::drain:node.branches?Flow::gate:Flow::plain;
+        plan_rows_.push_back(Row{service.lane,flow,bank,node.endless,service.minimum,service.padding});
+        known+=Tick{service.minimum}+service.padding;
+        if (node.endless) stated=service.padding;
+        // A branch is an exit whose cost is the time it resolves.
+        if (node.branches) live_out_.push_back(LiveOut{k,exits++,0U,false});
+    }
+    // Longer than the engine's clock. No order is asked for.
+    if (known>=stx_priroda::stalls::horizon/2U) return;
+    for (const Name& name : names_) {
+        if (name.kept && name.holds) live_out_.push_back(LiveOut{name.value,stx_priroda::stalls::no_exit,0U,true});
+    }
+    sort_reads();
+    Graph graph{};
+    graph.architecture=target_;
+    graph.rows=plan_rows_;
+    graph.edges=reads_;
+    graph.live_in=live_in_;
+    graph.live_out=live_out_;
+    graph.exits=exits;
+    graph.long_delay=stated;
+    graph.relief=homes_==1U;
+    const stx_priroda::stalls::Decision decision=engine().order(graph);
+    for (Count k=0U;k<decision.order.size();++k) route_[k]=decision.order[k].index;
+}
+
+// What moved between the order priced last and another, over every exit.
 Movement Planner::against(const Price& before,const std::span<const Dates> exits,const Price& after) const {
     const Budget limits=stx_priroda::budget(target_);
     Movement whole=compare(before,after,limits,bounded_);
     for (std::size_t k=0U;k+1U<exits.size();++k) {
         merge(whole,compare(Price{exits[k],before.peak},Price{exits_[k],after.peak},limits,bounded_));
     }
-    whole.restored=whole.restored && exits.size()==1U;
+    return whole;
+}
+
+// The same two orders by the rules. No exit may pay for one that improved.
+Verdict Planner::weigh(const Price& before,const std::span<const Dates> exits,const Price& after) const {
+    const Budget limits=stx_priroda::budget(target_);
+    const bool relief=homes_==1U;
+    Verdict whole=judge(before,after,limits,bounded_,relief);
+    for (std::size_t k=0U;k+1U<exits.size();++k) {
+        whole=both(whole,judge(Price{exits[k],before.peak},Price{exits_[k],after.peak},limits,bounded_,relief));
+    }
     return whole;
 }
 
 Decision Planner::settle() {
     Decision result{};
     result.bounded=bounded_;
-    result.before=incoming();
+    result.before=present();
     before_=exits_;
     Price best=result.before;
     best_exits_=before_;
@@ -330,21 +465,23 @@ Decision Planner::settle() {
     // one cost for another. The order is priced afresh, whoever made it.
     bool tried=false;
     for (const bool own_block_first : {true,false}) {
-        if (own_block_first && homes_==1U) continue;
-        ask(own_block_first,result.choices);
+        if (source_==Source::planner?tried:(own_block_first && homes_==1U)) continue;
+        if (source_==Source::planner) plan();
+        else ask(own_block_first,result.choices);
         const Price offered=price(route_);
-        const Movement movement=against(best,best_exits_,offered);
-        if (judge(movement)==Verdict::improved) {
-            best=offered;
-            best_=route_;
-            best_exits_=exits_;
-            result.verdict=Verdict::improved;
+        const Verdict verdict=weigh(best,best_exits_,offered);
+        if (!tried) {
+            result.proposed=offered;
+            result.movement=against(best,best_exits_,offered);
+            for (Count k=0U;k<route_.size();++k) result.same_order=result.same_order && route_[k]==k;
+            result.verdict=verdict;
         }
-        if (tried) continue;
         tried=true;
-        result.proposed=offered;
-        result.movement=movement;
-        for (Count k=0U;k<route_.size();++k) result.same_order=result.same_order && route_[k]==k;
+        if (verdict!=Verdict::improved) continue;
+        best=offered;
+        best_=route_;
+        best_exits_=exits_;
+        result.verdict=Verdict::improved;
     }
     if (result.verdict==Verdict::improved) {
         result.proposed=best;
@@ -354,7 +491,6 @@ Decision Planner::settle() {
         route_=best_;
         return result;
     }
-    result.verdict=judge(result.movement);
     for (Count k=0U;k<route_.size();++k) route_[k]=k;
     return result;
 }

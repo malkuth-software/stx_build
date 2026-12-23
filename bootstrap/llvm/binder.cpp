@@ -124,18 +124,16 @@ bool Binder::escapes(const Value& value) {
     return false;
 }
 
-void Binder::values(const std::span<const Op> window,const std::span<const Index> owner,const Index sites,
-                    const Index operands,stx_gate::Planner& planner) {
-    Residency& ledger=planner.values();
+void Binder::values(const std::span<const Op> window,const std::span<const Index> owner,
+                    stx_gate::Planner& planner) {
     definitions_.clear();
     positions_.clear();
-    ledger.reset(target,sites,operands+static_cast<Index>(window.size()));
     for (Index i=0;i<window.size();++i) {
         const Instruction& op=*window[i].instruction;
         positions_.try_emplace(&op,i);
         if ((*op.getType()).isVoidTy()) continue;
         const Index job=owner[i];
-        const Version value=ledger.define(Site{job},bank(op));
+        const Version value=planner.define(Site{job},bank(op));
         definitions_.try_emplace(&op,Identity{job,value});
     }
     for (Index i=0;i<window.size();++i) {
@@ -146,16 +144,16 @@ void Binder::values(const std::span<const Op> window,const std::span<const Index
             if (!llvm::isa<Instruction,llvm::Argument>(value)) continue;
             llvm::DenseMap<const Value*,Identity>::iterator it=definitions_.find(value);
             if (it==definitions_.end()) {
-                const Version id=ledger.incoming(bank(*value));
-                if (escapes(*value)) ledger.retain(id);
+                const Version id=planner.incoming(bank(*value));
+                if (escapes(*value)) planner.retain(id);
                 it=definitions_.try_emplace(value,Identity{absent,id}).first;
             }
             const Identity ref=(*it).second;
             if (ref.group==job) continue;
             edge(planner,ref.group,job);
-            ledger.read(Site{job},ref.value);
+            planner.read(Site{job},ref.value);
         }
-        if (!(*op.getType()).isVoidTy() && escapes(op)) ledger.retain(definitions_.lookup(&op).value);
+        if (!(*op.getType()).isVoidTy() && escapes(op)) planner.retain(definitions_.lookup(&op).value);
     }
 }
 
@@ -209,9 +207,9 @@ void Binder::memory(const std::span<const Op> window,const std::span<const Index
     }
 }
 
-void Binder::bind(const std::span<const Op> window,const std::span<const Index> owner,const Index sites,
-                  const Index operands,llvm::AAResults& aliases,Memory& totals,stx_gate::Planner& planner) {
-    values(window,owner,sites,operands,planner);
+void Binder::bind(const std::span<const Op> window,const std::span<const Index> owner,
+                  llvm::AAResults& aliases,Memory& totals,stx_gate::Planner& planner) {
+    values(window,owner,planner);
     memory(window,owner,aliases,totals,planner);
 }
 } // namespace stx_boot

@@ -2,7 +2,7 @@
 
 Use an existing trusted LLVM 23.1.7 release source tree with LLVM, Clang, LLD and CMake sources. Use a matching stock static Ninja build with all original object files, archives, compiler, PCHs and the compile database. No source download is needed by this experiment. The private compiler builder reuses compiler and linker commands. Never point it at an untrusted build database.
 
-Set `SRC` to the source root containing `llvm/`. Set `STOCK` to the original stock build root containing `bin/clang-23`, `lib/clang/23` and the static archives. Set `CORE` to [stx_priroda b25e054](https://github.com/malkuth-software/stx_priroda/tree/b25e0547d30de4a01845237cc17f18ad8b1fb40b). Use absolute paths. Use CMake, Ninja, Python 3.11 or later and matching LLVM 23 tools first on PATH. Keep the scratch and temporary directories on a volume with room for three clean LLVM/Clang trees. The Neo is for editing and coordination only.
+Set `SRC` to the source root containing `llvm/`. Set `STOCK` to the original stock build root containing `bin/clang-23`, `lib/clang/23` and the static archives. Set `CORE` to stx_priroda c00b064 on its `stalls` branch. Rebuild everything if the engine changes, since its clock is inline. Use absolute paths. Use CMake, Ninja, Python 3.11 or later and matching LLVM 23 tools first on PATH. Keep the scratch and temporary directories on a volume with room for three clean LLVM/Clang trees. The Neo is for editing and coordination only.
 
 The stock build used the release flags in [rounds.py](tools/rounds.py). It was built from the unedited source tree in a separate directory. The dependency flags request the Clang and LLD projects, AArch64 and X86 targets, static analyzer, release mode and disabled assertions, with XML, zlib, zstd, benchmarks, examples, bindings and ccache excluded. See the script for the exact command. No existing compiler is overwritten.
 
@@ -17,7 +17,7 @@ mkdir private
 mkdir private/tmp
 export TMPDIR="$PWD/private/tmp"
 cmake -S "$CORE" -B private/engine -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
-cmake --build private/engine -j 1 --target stx_priroda_dispatch
+cmake --build private/engine -j 1 --target stx_priroda_stalls
 lib="$(llvm-config --libdir)"
 clang++ -std=c++20 -O3 -DNDEBUG -Wall -Wextra -Wshadow -Wconversion -pedantic -fno-rtti \
   -isystem "$(llvm-config --includedir)" llvm/network.cpp llvm/collect.cpp \

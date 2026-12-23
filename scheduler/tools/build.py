@@ -135,7 +135,7 @@ def build(a):
     link[link.index(lib)]=str(archive)
     link[link.index('-o')+1]=str(out/'clang-23')
     link[link.index(str(archive)):link.index(str(archive))]=[*adapters,
-          libs/'libstx_priroda_dispatch.a',libs/'libstx_priroda.a']
+          libs/'libstx_priroda_stalls.a',libs/'libstx_priroda_dispatch.a',libs/'libstx_priroda.a']
     if a.sanitizer_resources:
         if not a.sanitize_adapter: raise ValueError('resource override requires sanitizer build')
         sanitizer+=['-resource-dir',a.sanitizer_resources.resolve(strict=True)]

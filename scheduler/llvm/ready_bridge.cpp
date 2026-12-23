@@ -128,14 +128,12 @@ struct RegisterStream {
 
     // One pass over actual machine operands, after instruction selection.
     // Slot capacity is reused across regions. Reset only the touched names.
-    void prepare(const Dag& dag,Residency& ledger,const Architecture arch,const Count operands) {
+    void prepare(const Dag& dag,stx_gate::Planner& planner,const Count operands) {
         const Count names=dag.MRI.getNumVirtRegs();
         if (names>slots.size()) slots.resize(names);
         touched.reserve(operands);
         touched.clear();
         versions=0U;
-        const Count n=static_cast<Count>(dag.SUnits.size());
-        ledger.reset(arch,n,operands);
         const File banks=classes(dag);
         for (const SUnit& unit : dag.SUnits) {
             const Site site{unit.NodeNum};
@@ -150,11 +148,11 @@ struct RegisterStream {
                 if (!slot.reg) {
                     slot.reg=reg;
                     slot.bank=identify(dag,banks,reg);
-                    slot.value=ledger.incoming(slot.bank);
+                    slot.value=planner.incoming(slot.bank);
                     touched.push_back(id);
                     ++versions;
                 }
-                ledger.read(site,slot.value);
+                planner.read(site,slot.value);
             }
             for (const llvm::MachineOperand& op : mi.operands()) {
                 if (!op.isReg() || !op.isDef() || !op.getReg().isVirtual()) continue;
@@ -166,7 +164,7 @@ struct RegisterStream {
                     slot.bank=identify(dag,banks,reg);
                     touched.push_back(id);
                 }
-                slot.value=ledger.define(site,slot.bank);
+                slot.value=planner.define(site,slot.bank);
                 slot.producer=site.index;
                 ++versions;
             }
@@ -182,7 +180,7 @@ struct RegisterStream {
             Local& slot=slots[id];
             const bool known=intervals && (*intervals).hasInterval(slot.reg);
             if (!known || (*intervals).getInterval(slot.reg).liveAt(exit)) {
-                ledger.retain(slot.value);
+                planner.retain(slot.value);
                 const bool leaves=!known ||
                     (*intervals).isLiveOutOfMBB((*intervals).getInterval(slot.reg),&home);
                 if (slot.producer!=stx_gate::absent) charge(id,Site{slot.producer},leaves);
@@ -205,7 +203,7 @@ struct State {
     const bool log{mode==Mode::observe || mode==Mode::audit};
     const bool guide{mode==Mode::live || mode==Mode::audit};
     Dag* owner{};
-    stx_gate::Planner planner{};
+    stx_gate::Planner planner{stx_gate::Source::picker};
     stx_gate::Decision decision{};
     std::vector<Position> positions{};
     // The order to follow, each site's place in it, and the picks made.
@@ -350,12 +348,14 @@ void describe_call(const Dag& dag) {
 [[nodiscard]] Input describe(const Dag& dag,const Architecture arch) {
     const Count n=static_cast<Count>(dag.SUnits.size());
     if (dag.MRI.getNumVirtRegs()>maximum_sites) return Input::size;
-    state.planner.begin(arch,n);
     Tick operands=0U;
     for (const SUnit& su : dag.SUnits) {
         if (!member(dag,&su) || !su.getInstr()) return Input::order;
         operands+=(*su.getInstr()).getNumOperands();
-        if (operands>maximum_operands/2U) return Input::size;
+    }
+    if (operands>maximum_operands/2U) return Input::size;
+    state.planner.begin(arch,n,static_cast<Count>(2U*operands));
+    for (const SUnit& su : dag.SUnits) {
         const Site site{su.NodeNum};
         Service& cost=state.planner.service(site);
         const Input status=service(dag,*su.getInstr(),cost);
@@ -377,7 +377,7 @@ void describe_call(const Dag& dag) {
     }
     describe_exit(dag);
     describe_call(dag);
-    state.registers.prepare(dag,state.planner.values(),arch,static_cast<Count>(2U*operands));
+    state.registers.prepare(dag,state.planner,static_cast<Count>(operands));
     return Input::priced;
 }
 
@@ -503,8 +503,8 @@ void Region::finish() {
             outcome.final=state.planner.price(state.picked);
             const bool arm=owner_.MF.getTarget().getTargetTriple().isAArch64();
             const Budget limits=budget(arm?Architecture::arm64:Architecture::x86_64);
-            const stx_gate::Movement moved=stx_gate::compare(state.decision.before,outcome.final,limits,true);
-            outcome.broke_rule=stx_gate::judge(moved)==stx_gate::Verdict::rejected;
+            outcome.broke_rule=stx_gate::judge(state.decision.before,outcome.final,limits,true,true)==
+                               stx_gate::Verdict::rejected;
         }
         report(outcome);
     }

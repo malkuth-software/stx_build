@@ -71,7 +71,7 @@ private:
     // Looked up by address and never iterated.
     llvm::DenseMap<const llvm::BasicBlock*,llvm::BasicBlock*> next_{};
     Binder binder_{};
-    stx_gate::Planner planner_{};
+    stx_gate::Planner planner_{stx_gate::Source::planner};
 
     void link(llvm::Function& function,const llvm::BlockFrequencyInfo& frequencies,Paths& totals);
     void walk(const llvm::DataLayout& layout,Proofs& proofs,Paths& totals);
