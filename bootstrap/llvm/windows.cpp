@@ -253,6 +253,7 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
         }
         if (!admissible(length,operands)) {
             ++totals.capped;
+            result.capped=true;
             continue;
         }
         partition(window,phase);
@@ -274,8 +275,6 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
         totals.constrained+=static_cast<Cost>(pressure);
         result.fast+=kept.finish.minimum;
         result.padded+=kept.finish.padded;
-        result.pressure=std::max(result.pressure,static_cast<Index>(pressure));
-        for (const Op& op : window) result.downstream=std::max(result.downstream,op.service.demand);
         if (won) commit(window,*block[i].instruction,totals);
     }
     return result;

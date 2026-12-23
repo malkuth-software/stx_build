@@ -1,6 +1,7 @@
 #pragma once
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/Analysis/BlockFrequencyInfo.h>
+#include <llvm/Analysis/PostDominators.h>
 #include <llvm/IR/PassManager.h>
 
 namespace stx_boot {
@@ -28,6 +29,7 @@ public:
     // Branch weights where a profile gave them, LLVM's static estimate
     // elsewhere. LLVM computes both in integers.
     [[nodiscard]] const llvm::BlockFrequencyInfo& frequencies(llvm::Function& function);
+    [[nodiscard]] const llvm::PostDominatorTree& followers(llvm::Function& function);
     void retire(llvm::Function& function);
 private:
     llvm::FunctionAnalysisManager manager_{};

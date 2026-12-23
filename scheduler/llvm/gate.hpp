@@ -137,6 +137,10 @@ public:
     // Costs at each exit of the order priced last.
     [[nodiscard]] std::span<const Dates> exits() const & noexcept { return exits_; }
     std::span<const Dates> exits() const && =delete;
+    // From a site's start to the end of everything that waits for it in the
+    // window. The padded end includes the demand beyond the window. Valid
+    // once settled.
+    [[nodiscard]] Dates tail(Site site) const noexcept { return rows_[site.index].tail; }
     // Register-ticks held by the order priced last.
     [[nodiscard]] stx_priroda::dispatch::Holding holding() const noexcept { return ledger_.cost(); }
     [[nodiscard]] std::span<const Count> route() const & noexcept { return route_; }

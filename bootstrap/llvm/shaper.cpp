@@ -2,10 +2,13 @@
 #include "index.hpp"
 #include <boundary.hpp>
 #include <ready_bridge.hpp>
+#include "bounds.hpp"
 #include "branches.hpp"
 #include "windows.hpp"
 #include <llvm/CodeGen/MachineBasicBlock.h>
+#include <llvm/Analysis/PostDominators.h>
 #include <llvm/IR/CFG.h>
+#include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
@@ -16,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -24,7 +28,6 @@ namespace {
 using llvm::BasicBlock;
 using llvm::Function;
 using llvm::Instruction;
-using stx_llvm::Hints;
 
 // Regions that LLVM's queue kept from following their route. Those that
 // would have been refused against their incoming order are named.
@@ -64,6 +67,10 @@ struct Report {
     Cost guided{};
     Cost guided_regions{};
     Cost guided_decisions{};
+    Cost open_signals{};
+    Cost bounded_functions{};
+    Cost bounded_calls{};
+    Cost open_demands{};
     Cost stable{};
     Metrics macro{};
     Metrics stall{};
@@ -161,7 +168,9 @@ void deliver(const Report& report) {
        <<",\"issued\":"<<report.issued<<",\"decisions\":"<<report.decisions
        <<",\"departures\":"<<report.departures<<",\"guided\":"<<report.guided
        <<",\"guided_regions\":"<<report.guided_regions<<",\"guided_decisions\":"<<report.guided_decisions
-       <<",\"stable\":"<<report.stable<<",\"conditions\":"<<report.branches.branches
+       <<",\"open_signals\":"<<report.open_signals
+       <<",\"bounded_functions\":"<<report.bounded_functions<<",\"bounded_calls\":"<<report.bounded_calls
+       <<",\"open_demands\":"<<report.open_demands<<",\"stable\":"<<report.stable<<",\"conditions\":"<<report.branches.branches
        <<",\"sunk\":"<<report.branches.delayed<<",\"sunk_blocks\":"<<report.branches.blocks
        <<",\"sink\":";
     print(out,report.branches.gate);
@@ -187,11 +196,13 @@ struct Definition {
     Weight boundary{};
     Weight revised{};
     Cost expected{};
+    Bound cost{};
     bool changed{};
 };
 struct Result {
     Weight local{};
     Cost expected{};
+    Bound cost{};
     Cost child_chain{};
     Cost local_time{};
     bool changed{};
@@ -203,11 +214,31 @@ struct Result {
 struct Child {
     Weight weight{};
     Cost expected{};
+    // From entry to return, over whichever path control takes.
+    Bound cost{};
 };
 
-[[nodiscard]] Index compressed(const Cost cost) noexcept {
-    const Index steps=static_cast<Index>(std::bit_width(cost));
-    return steps;
+// What still has to happen from the start of an operation, along the
+// values that depend on it.
+struct Tail {
+    Bound cost{};
+    Index segment{};
+};
+
+[[nodiscard]] Index narrowed(const Cost cost) noexcept {
+    const Index value=static_cast<Index>(std::min<Cost>(cost,std::numeric_limits<Index>::max()/4U));
+    return value;
+}
+
+// The number a demand ranks by. An unknown upper cost leaves the lower.
+[[nodiscard]] Index ranked(const Bound& cost) noexcept {
+    const Index value=narrowed(cost.upper.value_or(cost.lower));
+    return value;
+}
+
+[[nodiscard]] llvm::Metadata* number(llvm::LLVMContext& context,const std::optional<Cost> value) {
+    if (!value) return nullptr;
+    return llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(llvm::Type::getInt64Ty(context),*value));
 }
 
 struct Engine {
@@ -215,7 +246,6 @@ struct Engine {
     std::unique_ptr<llvm::MemoryBuffer> image{};
     std::optional<View> index{};
     unsigned metadata{};
-    std::array<llvm::MDNode*,16> marks{};
     llvm::DenseMap<const Function*,Unit> identifiers{};
     llvm::DenseMap<const Function*,Weight> imports{};
     std::vector<Definition> functions{};
@@ -227,6 +257,11 @@ struct Engine {
     llvm::DenseMap<const BasicBlock*,Unit> labels{};
     std::vector<Link> arcs{};
     std::vector<Op> ops{};
+    std::vector<Passage> passages{};
+    std::vector<Bound> services{};
+    std::vector<BasicBlock*> blocks{};
+    // Looked up by address and never iterated.
+    llvm::DenseMap<const Instruction*,Tail> tails{};
     Windows windows{};
     Proofs proofs{};
     Branches paths_beyond{};
@@ -305,8 +340,8 @@ struct Engine {
             const std::optional<Weight> child=external(callee);
             if (!child) return std::nullopt;
             ++report.external_calls;
-            // Object files carry no block frequencies.
-            return Child{*child,(*child).work};
+            // Object files carry no block frequencies and no paths.
+            return Child{*child,(*child).work,at_least(0U)};
         }
         const Unit id=(*found).second;
         if (network.component(id)==parent) return std::nullopt;
@@ -314,22 +349,23 @@ struct Engine {
         const Definition& child=functions[id.id];
         ++report.nested_calls;
         report.shaped_children+=static_cast<Cost>(child.changed);
-        return Child{child.revised,child.expected};
+        return Child{child.revised,child.expected,child.cost};
     }
 
     void paths_in(Function& body) {
         labels.clear();
         arcs.clear();
         paths.clear();
+        blocks.clear();
         Index number=0U;
         for (BasicBlock& block : body) {
             if (number>=vertex_limit) llvm::report_fatal_error("too many blocks");
             labels.try_emplace(&block,Unit{number});
             ++number;
+            blocks.push_back(&block);
             const Cost local=block.size();
             paths.push_back(Weight{local,local,1U,0U,0U});
         }
-        if (number<2U) return;
         for (BasicBlock& block : body) {
             const Unit from=labels.lookup(&block);
             for (const BasicBlock* child : llvm::successors(&block)) {
@@ -344,33 +380,30 @@ struct Engine {
         report.cfg_depth=std::max<Cost>(report.cfg_depth,data.depth);
     }
 
-    void mark(BasicBlock& block,const Hints hints) {
-        const Index key=hints.delay+4U*hints.output;
-        if (!key) return;
-        if (key>=marks.size()) llvm::report_fatal_error("bad downstream hint");
-        if (!marks[key]) {
-            llvm::LLVMContext& context=block.getContext();
-            llvm::IntegerType* type=llvm::Type::getInt32Ty(context);
-            llvm::Constant* literal=llvm::ConstantInt::get(type,key);
-            marks[key]=llvm::MDNode::get(context,llvm::ConstantAsMetadata::get(literal));
-        }
-        (*block.getTerminator()).setMetadata(metadata,marks[key]);
+    // Written on the terminator, which stays with the block's code through
+    // LLVM's later block surgery. A missing number is an unknown one.
+    void mark(BasicBlock& block,const Bound& leaving,const Bound& calls) {
+        llvm::LLVMContext& context=block.getContext();
+        const std::array<llvm::Metadata*,4> parts{number(context,leaving.lower),number(context,leaving.upper),
+                                                  number(context,calls.lower),number(context,calls.upper)};
+        (*block.getTerminator()).setMetadata(metadata,llvm::MDNode::get(context,parts));
     }
 
-    void attach(Instruction& op,Op& item,Result& result,const Index parent,const Visits visits) {
+    [[nodiscard]] std::optional<Child> attach(Instruction& op,Op& item,Result& result,const Index parent,
+                                              const Visits visits) {
         const llvm::CallBase* call=llvm::dyn_cast<llvm::CallBase>(&op);
-        if (!call) return;
+        if (!call) return std::nullopt;
         const Function* target=(*call).getCalledFunction();
-        if (target && (*target).isIntrinsic()) return;
+        if (target && (*target).isIntrinsic()) return std::nullopt;
         const std::optional<Child> child=target?lookup(*target,parent):std::nullopt;
         if (!child) {
             ++report.unknown_calls;
             item.kind=Kind::fixed;
             result.local.flags|=opaque;
-            return;
+            return std::nullopt;
         }
-        // Use the full nested price in the enclosing summary. Only the
-        // priority receives a compressed delay, never a movement license.
+        // Use the full nested price in the enclosing summary. The estimate
+        // of how often it runs is for priority, never a movement license.
         const Weight& weight=(*child).weight;
         inherit(result.local,weight);
         const Cost expected=scale((*child).expected,visits);
@@ -381,13 +414,136 @@ struct Engine {
         add(report.nested_static,weight.work,unused);
         add(report.nested_expected,expected,unused);
         result.child_chain=std::max(result.child_chain,weight.chain);
-        if (item.kind!=Kind::call) return;
+        const Bound& cost=(*child).cost;
+        report.bounded_calls+=static_cast<Cost>(cost.upper.has_value());
+        if (item.kind!=Kind::call) return child;
         ++report.anchors;
-        const Index service=std::max(1U,compressed(weight.chain));
-        const Index demand=compressed((*child).expected);
-        item.service=Service{Lane::ordinary,service,0U,demand};
-        item.bounded=weight.flags==0U;
-        item.hint=std::min(3U,1U+demand/8U);
+        // One tick for the call itself, then the callee.
+        const Index least=narrowed(cost.lower);
+        const Index most=cost.upper?narrowed(*cost.upper):least;
+        item.service=Service{Lane::ordinary,1U+least,std::max(most,least)-least,narrowed((*child).expected)};
+        item.bounded=cost.upper.has_value();
+        return child;
+    }
+
+    // Known cost of an operation that keeps its place. Markers emit no code.
+    [[nodiscard]] static Bound standing(const Instruction& op,const std::optional<Child>& child) {
+        if (child) return across_drain(exactly(1U),(*child).cost);
+        if (llvm::isa<llvm::PHINode>(op)) return exactly(0U);
+        if (const llvm::IntrinsicInst* builtin=llvm::dyn_cast<llvm::IntrinsicInst>(&op)) {
+            if ((*builtin).isAssumeLikeIntrinsic()) return exactly(0U);
+        }
+        const bool open=op.mayReadOrWriteMemory() || llvm::isa<llvm::CallBase>(op);
+        return open?at_least(1U):exactly(1U);
+    }
+
+    // Everything after a use outside this block may or may not run. It adds
+    // to the least only if the block it is in always follows this one. A
+    // use not visited yet lies around a loop and has no known end.
+    [[nodiscard]] Bound beyond(const Instruction& op,const Index segment,const llvm::PostDominatorTree& after,
+                               bool& used) {
+        Bound total{};
+        const BasicBlock& block=*op.getParent();
+        for (const llvm::User* user : op.users()) {
+            const Instruction* reader=llvm::dyn_cast<Instruction>(user);
+            if (!reader) continue;
+            const llvm::DenseMap<const Instruction*,Tail>::const_iterator found=tails.find(reader);
+            const bool here=(*reader).getParent()==&block;
+            if (found==tails.end()) {
+                total=wait_for_both(total,at_least(0U));
+                used=true;
+                continue;
+            }
+            const Tail& tail=(*found).second;
+            if (here && tail.segment==segment) continue;
+            used=true;
+            Bound cost=tail.cost;
+            const bool always=here || (!llvm::isa<llvm::PHINode>(*reader) &&
+                                       after.dominates((*reader).getParent(),&block));
+            if (!always) cost.lower=0U;
+            total=wait_for_both(total,cost);
+        }
+        return total;
+    }
+
+    // Children first: every block that can only come later is finished, so
+    // the demand it makes on this one is a settled number.
+    void order(const Index number,Result& result,const Index component,const llvm::DataLayout& layout,
+               const bool skip,llvm::AAResults& aliases,const llvm::BlockFrequencyInfo& frequencies,
+               const llvm::PostDominatorTree& after) {
+        BasicBlock& block=*blocks[number];
+        const Visits visit=visits(frequencies.getBlockFreq(&block).getFrequency(),
+                                  frequencies.getEntryFreq().getFrequency());
+        if (block.size()>stx_priroda::maximum_sites) llvm::report_fatal_error("IR block capacity");
+        ops.clear();
+        const bool local=!(skip || block.isEHPad());
+        Bound calls{};
+        bool called=false;
+        Bound fixed{};
+        Cost standing_ticks=0U;
+        Cost slots=0U;
+        services.clear();
+        constexpr Cost width_limit=std::numeric_limits<Cost>::max()/16U;
+        const Cost width=stx_priroda::budget(target).issue;
+        for (Instruction& op : block) {
+            Op item=local?describe(op,layout):Op{&op};
+            const std::optional<Child> child=attach(op,item,result,component,visit);
+            const bool stands=item.kind==Kind::fixed || item.kind==Kind::call;
+            const Bound cost=stands?standing(op,child):
+                Bound{item.service.minimum,Cost{item.service.minimum}+item.service.padding};
+            if (stands) {
+                fixed=across_drain(fixed,cost);
+                ++standing_ticks;
+            }
+            Index unused=0U;
+            add(slots,static_cast<Cost>(cost.lower!=0U),unused);
+            if (child) add(slots,std::min((*child).cost.lower,width_limit)*width,unused);
+            if (llvm::isa<llvm::CallBase>(op) && stands && !llvm::isa<llvm::IntrinsicInst>(op)) {
+                calls=called?wait_for_both(calls,cost):cost;
+                called=true;
+            }
+            services.push_back(cost);
+            ops.push_back(item);
+        }
+        // Backward, so that each reader in the block is priced before the
+        // value it reads. Fixed operations and calls part the segments.
+        Index segment=0U;
+        Bound leaving{};
+        for (std::size_t k=ops.size();k!=0U;--k) {
+            Op& item=ops[k-1U];
+            const bool stands=item.kind==Kind::fixed || item.kind==Kind::call;
+            segment+=static_cast<Index>(stands);
+            bool used=false;
+            const Bound outside=beyond(*item.instruction,segment,after,used);
+            Bound inside{};
+            for (const llvm::User* user : (*item.instruction).users()) {
+                const Instruction* reader=llvm::dyn_cast<Instruction>(user);
+                if (!reader || (*reader).getParent()!=&block) continue;
+                const llvm::DenseMap<const Instruction*,Tail>::const_iterator found=tails.find(reader);
+                if (found!=tails.end() && (*found).second.segment==segment)
+                    inside=wait_for_both(inside,(*found).second.cost);
+            }
+            if (used && !stands) {
+                item.service.demand=std::max(item.service.demand,ranked(outside));
+                ++report.conditional_inputs;
+                report.open_demands+=static_cast<Cost>(!outside.upper);
+            }
+            if (used && (*item.instruction).isUsedOutsideOfBlock(&block)) leaving=wait_for_both(leaving,outside);
+            const Bound whole=across_drain(services[k-1U],wait_for_both(outside,inside));
+            tails.try_emplace(item.instruction,Tail{whole,segment});
+            segment+=static_cast<Index>(stands);
+        }
+        static_cast<void>(windows.run(ops,Phase::anchors,aliases,visit,report.macro));
+        const Exposure inner=windows.run(ops,Phase::stalls,aliases,visit,report.stall);
+        const Cost elapsed=inner.fast+standing_ticks;
+        add(result.local.work,elapsed,result.local.flags);
+        add(result.local_time,elapsed,result.local.flags);
+        Index unused=0U;
+        add(result.expected,scale(elapsed,visit),unused);
+        const Bound whole=across_drain(fixed,Bound{0U,inner.padded});
+        passages[number]=Passage{slots,inner.capped?std::nullopt:whole.upper,
+                                 llvm::isa<llvm::ReturnInst>(*block.getTerminator())};
+        if (local) mark(block,leaving,calls);
     }
 
     [[nodiscard]] Result process(const Unit node,const Index component,const llvm::DataLayout& layout) {
@@ -400,57 +556,22 @@ struct Engine {
         llvm::AAResults& aliases=proofs.aliases(body);
         if (!skip) windows.sink(body,layout,aliases,report.branches);
         const llvm::BlockFrequencyInfo& frequencies=proofs.frequencies(body);
+        const llvm::PostDominatorTree& after=proofs.followers(body);
         paths_in(body);
-        const Index incoming=initial[node.id].incoming;
-        report.reverse_context+=static_cast<Cost>(incoming!=0U);
-        Index number=0U;
-        for (BasicBlock& block : body) {
-            const Weight& path=paths[number++];
-            const Visits visit=visits(frequencies.getBlockFreq(&block).getFrequency(),
-                                      frequencies.getEntryFreq().getFrequency());
-            if (block.size()>stx_priroda::maximum_sites) llvm::report_fatal_error("IR block capacity");
-            ops.clear();
-            Index boundary=0U;
-            Cost fixed=0U;
-            Instruction* terminator=block.getTerminator();
-            const bool local=!(skip || block.isEHPad());
-            for (Instruction& op : block) {
-                Op item=local?describe(op,layout):Op{&op};
-                attach(op,item,result,component,visit);
-                boundary=std::max(boundary,item.hint);
-                if (item.kind==Kind::fixed || item.kind==Kind::call) ++fixed;
-                if (item.kind!=Kind::fixed) {
-                    // The actual terminal use and successors' nested
-                    // geometry supply live-out demand, without guessing a path.
-                    for (const llvm::User* user : op.users()) {
-                        const Instruction* use=llvm::dyn_cast<Instruction>(user);
-                        if (!use) continue;
-                        if (use==terminator || (*use).getParent()!=&block) {
-                            const Index tail=1U+static_cast<Index>(path.depth>1U)+
-                                             static_cast<Index>(incoming!=0U);
-                            item.service.demand=std::max(item.service.demand,tail);
-                            ++report.conditional_inputs;
-                            break;
-                        }
-                    }
-                }
-                ops.push_back(item);
-            }
-            const Exposure outer=windows.run(ops,Phase::anchors,aliases,visit,report.macro);
-            const Exposure inner=windows.run(ops,Phase::stalls,aliases,visit,report.stall);
-            const Cost elapsed=inner.fast+fixed;
-            add(result.local.work,elapsed,result.local.flags);
-            add(result.local_time,elapsed,result.local.flags);
-            Index unused=0U;
-            add(result.expected,scale(elapsed,visit),unused);
-            const bool delay=inner.padded>inner.fast || outer.padded>outer.fast;
-            const Index tail=std::max(boundary,std::min(3U,inner.downstream));
-            if (local) mark(block,Hints{static_cast<Index>(delay),tail});
+        report.reverse_context+=static_cast<Cost>(initial[node.id].incoming!=0U);
+        passages.assign(blocks.size(),Passage{});
+        tails.clear();
+        for (Index k=cfg.size();k!=0U;--k) {
+            const std::span<const Unit> group=cfg.members(k-1U);
+            for (std::size_t j=group.size();j!=0U;--j)
+                order(group[j-1U].id,result,component,layout,skip,aliases,frequencies,after);
         }
+        result.cost=traverse(cfg,passages,stx_priroda::budget(target).issue);
+        report.bounded_functions+=static_cast<Cost>(result.cost.upper.has_value());
         if (!skip) paths_beyond.run(body,layout,proofs,report.paths);
         proofs.retire(body);
-        const Cost after=report.macro.changed+report.stall.changed+report.branches.delayed+report.paths.changed;
-        result.changed=after!=moves;
+        const Cost now=report.macro.changed+report.stall.changed+report.branches.delayed+report.paths.changed;
+        result.changed=now!=moves;
         report.scheduled+=static_cast<Cost>(result.changed);
         return result;
     }
@@ -466,6 +587,7 @@ struct Engine {
             Cost local=0U;
             Cost child=0U;
             Cost expected=0U;
+            Bound whole{};
             const std::span<const Unit> group=network.members(id);
             for (const Unit node : group) {
                 const Result result=process(node,id,layout);
@@ -477,6 +599,7 @@ struct Engine {
                 // of the number of calls it contains.
                 add(local,result.local_time,price.flags);
                 child=std::max(child,result.child_chain);
+                whole=result.cost;
                 price.flags|=result.local.flags;
                 price.depth=std::max(price.depth,result.local.depth);
             }
@@ -487,6 +610,9 @@ struct Engine {
                 price.incoming=initial[node.id].incoming;
                 functions[node.id].revised=price;
                 functions[node.id].expected=expected;
+                // How often a recursive group goes around is not known, and
+                // a call from outside may enter it anywhere.
+                functions[node.id].cost=group.size()>1U?at_least(0U):whole;
             }
         }
         if (llvm::verifyModule(module,&llvm::errs())) llvm::report_fatal_error("invalid shaped IR");
@@ -527,16 +653,25 @@ namespace stx_llvm {
 using stx_boot::Cost;
 using stx_boot::Index;
 
-Hints hints(const llvm::Function& function,const llvm::MachineBasicBlock* block) noexcept {
-    if (!stx_boot::current || !block || !(*stx_boot::current).metadata) return Hints{};
+Demand later_of(const Demand& a,const Demand& b) noexcept {
+    const stx_boot::Bound both=stx_boot::wait_for_both({a.least,a.most},{b.least,b.most});
+    return Demand{both.lower,both.upper};
+}
+
+Downstream downstream(const llvm::Function& function,const llvm::MachineBasicBlock* block) noexcept {
+    if (!stx_boot::current || !block || !(*stx_boot::current).metadata) return Downstream{};
     const llvm::BasicBlock* ir=(*block).getBasicBlock();
-    if (!ir || (*ir).getParent()!=&function || !(*ir).getTerminator()) return Hints{};
+    if (!ir || (*ir).getParent()!=&function || !(*ir).getTerminator()) return Downstream{};
     const llvm::MDNode* data=(*(*ir).getTerminator()).getMetadata((*stx_boot::current).metadata);
-    if (!data || (*data).getNumOperands()!=1U) return Hints{};
-    const llvm::ConstantInt* value=llvm::mdconst::dyn_extract<llvm::ConstantInt>((*data).getOperand(0U));
-    if (!value) return Hints{};
-    const Index mask=static_cast<Index>((*value).getLimitedValue(15U));
-    return Hints{mask%4U,mask/4U};
+    if (!data || (*data).getNumOperands()!=4U) return Downstream{};
+    std::array<std::optional<Cost>,4> parts{};
+    for (Index k=0U;k<parts.size();++k) {
+        const llvm::ConstantInt* value=
+            llvm::mdconst::dyn_extract_or_null<llvm::ConstantInt>((*data).getOperand(k));
+        if (value) parts[k]=(*value).getZExtValue();
+    }
+    if (!parts[0U] || !parts[2U]) return Downstream{};
+    return Downstream{Demand{*parts[0U],parts[1U]},Demand{*parts[2U],parts[3U]},true};
 }
 
 bool settled(const llvm::MachineBasicBlock& block) noexcept {
@@ -555,6 +690,7 @@ void report(const Outcome& outcome) noexcept {
     report.decisions+=outcome.choices;
     report.departures+=outcome.departures;
     report.guided+=outcome.signals;
+    report.open_signals+=outcome.open_signals;
     report.guided_regions+=static_cast<Cost>(outcome.signals!=0U);
     report.guided_decisions+=outcome.choices*static_cast<Cost>(outcome.signals!=0U);
     report.stable+=static_cast<Cost>(!outcome.priced);

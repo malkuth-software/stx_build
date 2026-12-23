@@ -38,8 +38,8 @@ struct Sinking {
 struct Exposure {
     Cost fast{};
     Cost padded{};
-    Index pressure{};
-    Index downstream{};
+    // Some window was too large to price.
+    bool capped{};
 };
 
 class Windows final {

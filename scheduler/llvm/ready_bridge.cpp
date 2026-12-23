@@ -47,6 +47,7 @@ struct Totals {
     Count predicates{};
     Count generic{};
     Count signals{};
+    Count open_signals{};
     Count strays{};
 };
 
@@ -65,6 +66,20 @@ struct Local {
     llvm::Register reg{};
     Bank bank{};
     Version value{};
+    // The last definition in the region, or absent for an incoming value.
+    Count producer{stx_gate::absent};
+};
+
+// A value that regions further down in the same block wait for.
+struct Owed {
+    Demand demand{};
+    bool set{};
+};
+
+// Numbers, not addresses, which another function may reuse.
+struct Place {
+    unsigned function{};
+    int block{-1};
 };
 
 struct File {
@@ -91,7 +106,22 @@ struct File {
     return Bank::unknown;
 }
 
+// A demand becomes the one number the clock ranks by. Where the longest is
+// not known, the least is the only number there is.
+[[nodiscard]] Count ranked(const Demand& demand) noexcept {
+    const Tick value=demand.most.value_or(demand.least);
+    return static_cast<Count>(std::min<Tick>(value,std::numeric_limits<Count>::max()/4U));
+}
+
 struct RegisterStream {
+    // Regions of a block are scheduled from its end to its start. By the
+    // time one is planned, everything after it in the block has been.
+    Place place{};
+    std::vector<Owed> owed{};
+    std::vector<Count> marked{};
+    Downstream beyond{};
+    // Some demand on this region has no known longest.
+    bool open{};
     std::vector<Local> slots{};
     std::vector<Count> touched{};
     Count versions{};
@@ -137,6 +167,7 @@ struct RegisterStream {
                     touched.push_back(id);
                 }
                 slot.value=ledger.define(site,slot.bank);
+                slot.producer=site.index;
                 ++versions;
             }
         }
@@ -146,13 +177,27 @@ struct RegisterStream {
         const MachineInstr& last=*dag.SUnits.back().getInstr();
         llvm::SlotIndex exit{};
         if (intervals) exit=(*intervals).getInstructionIndex(last).getDeadSlot();
+        const llvm::MachineBasicBlock& home=*last.getParent();
         for (const Count id : touched) {
             Local& slot=slots[id];
-            if (!intervals || !(*intervals).hasInterval(slot.reg) ||
-                (*intervals).getInterval(slot.reg).liveAt(exit)) ledger.retain(slot.value);
+            const bool known=intervals && (*intervals).hasInterval(slot.reg);
+            if (!known || (*intervals).getInterval(slot.reg).liveAt(exit)) {
+                ledger.retain(slot.value);
+                const bool leaves=!known ||
+                    (*intervals).isLiveOutOfMBB((*intervals).getInterval(slot.reg),&home);
+                if (slot.producer!=stx_gate::absent) charge(id,Site{slot.producer},leaves);
+            }
             slot=Local{};
         }
     }
+
+    void enter(const Dag& dag);
+    void demand(Site site,const Demand& amount);
+    // The demand on a value the region leaves behind: from the regions
+    // after it, already planned, and from beyond the block.
+    void charge(Count id,Site producer,bool leaves);
+    // Afterwards, what this region in turn demands of the ones before it.
+    void settle(const Dag& dag,bool priced);
 };
 
 struct State {
@@ -227,30 +272,76 @@ void describe_exit(const Dag& dag) {
             if (!e.isAssignedRegDep() || !member(dag,e.getSUnit())) continue;
             if (!(*dag.TRI).regsOverlap(operand.getReg(),e.getReg())) continue;
             const Count index=(*e.getSUnit()).NodeNum;
-            state.planner.service(Site{index}).demand=1U;
+            Service& cost=state.planner.service(Site{index});
+            cost.demand=std::max(cost.demand,1U);
             ++state.count.predicates;
         }
     }
 }
 
-void describe_hints(const Dag& dag) {
-    const MachineInstr& head=*dag.SUnits.front().getInstr();
-    const Hints above=hints(dag.MF.getFunction(),head.getParent());
-    if (above.delay) {
-        for (const SUnit& su : dag.SUnits) {
-            Service& cost=state.planner.service(Site{su.NodeNum});
-            if (cost.lane!=Lane::memory || !(*su.getInstr()).mayLoad()) continue;
-            cost.padding+=above.delay;
-            ++state.count.signals;
+void RegisterStream::demand(const Site site,const Demand& amount) {
+    Service& cost=state.planner.service(site);
+    cost.demand=std::max(cost.demand,ranked(amount));
+    ++state.count.signals;
+    if (amount.most) return;
+    ++state.count.open_signals;
+    open=true;
+}
+
+void RegisterStream::enter(const Dag& dag) {
+    const llvm::MachineBasicBlock& here=*(*dag.SUnits.front().getInstr()).getParent();
+    open=false;
+    if (owed.size()<dag.MRI.getNumVirtRegs()) owed.resize(dag.MRI.getNumVirtRegs());
+    const Place now{dag.MF.getFunctionNumber(),here.getNumber()};
+    if (now.function==place.function && now.block==place.block) return;
+    place=now;
+    beyond=downstream(dag.MF.getFunction(),&here);
+    for (const Count id : marked) owed[id]=Owed{};
+    marked.clear();
+}
+
+void RegisterStream::charge(const Count id,const Site producer,const bool leaves) {
+    Demand total{};
+    const bool later=owed[id].set;
+    if (later) total=owed[id].demand;
+    if (leaves && beyond.known) total=later_of(total,beyond.leaving);
+    if (later || (leaves && beyond.known)) demand(producer,total);
+}
+
+// Backward, as liveness is found: a definition ends the demand on its
+// name, and a read adds everything that waits for the reader.
+void RegisterStream::settle(const Dag& dag,const bool priced) {
+    for (std::size_t k=dag.SUnits.size();k!=0U;--k) {
+        const SUnit& unit=dag.SUnits[k-1U];
+        const MachineInstr& mi=*unit.getInstr();
+        for (const llvm::MachineOperand& op : mi.operands()) {
+            if (op.isReg() && op.isDef() && op.getReg().isVirtual()) owed[op.getReg().virtRegIndex()].set=false;
+        }
+        Demand waits{1U,std::nullopt};
+        if (priced) {
+            const Dates tail=state.planner.tail(Site{unit.NodeNum});
+            waits=Demand{tail.minimum,open?std::nullopt:std::optional<Tick>(tail.padded)};
+        }
+        for (const llvm::MachineOperand& op : mi.operands()) {
+            if (!op.isReg() || !op.readsReg() || !op.getReg().isVirtual()) continue;
+            const Count id=op.getReg().virtRegIndex();
+            Owed& slot=owed[id];
+            slot.demand=slot.set?later_of(slot.demand,waits):waits;
+            if (!slot.set) marked.push_back(id);
+            slot.set=true;
         }
     }
-    if (above.output) {
-        for (const SDep& edge : dag.ExitSU.Preds) {
-            if (!edge.isAssignedRegDep() || !member(dag,edge.getSUnit())) continue;
-            Service& cost=state.planner.service(Site{(*edge.getSUnit()).NodeNum});
-            cost.demand=std::max(cost.demand,above.output);
-            ++state.count.signals;
-        }
+}
+
+// Arguments of the call that ends the region wait for nothing here, but the
+// call's own work waits for them.
+void describe_call(const Dag& dag) {
+    const MachineInstr* end=dag.ExitSU.getInstr();
+    const Downstream& beyond=state.registers.beyond;
+    if (!end || !(*end).isCall() || !beyond.known) return;
+    for (const SDep& edge : dag.ExitSU.Preds) {
+        if (!edge.isAssignedRegDep() || !member(dag,edge.getSUnit())) continue;
+        state.registers.demand(Site{(*edge.getSUnit()).NodeNum},beyond.calls);
     }
 }
 
@@ -285,7 +376,7 @@ void describe_hints(const Dag& dag) {
         }
     }
     describe_exit(dag);
-    describe_hints(dag);
+    describe_call(dag);
     state.registers.prepare(dag,state.planner.values(),arch,static_cast<Count>(2U*operands));
     return Input::priced;
 }
@@ -357,8 +448,10 @@ Region::Region(Dag& dag) : owner_(dag) {
     state.count=Totals{};
     const Count n=static_cast<Count>(dag.SUnits.size());
     if (state.log && state.positions.size()<n) state.positions.resize(n);
+    state.registers.enter(dag);
     state.input=describe(dag,arch);
     choose_route(n);
+    state.registers.settle(dag,state.input==Input::priced);
     state.owner=&owner_;
     active_=true;
 }
@@ -404,7 +497,8 @@ void Region::finish() {
         const bool complete=state.picked.size()==owner_.SUnits.size();
         Outcome outcome{state.decision,won?state.decision.proposed:state.decision.before,
                         static_cast<unsigned>(owner_.SUnits.size()),state.count.picks,state.count.choices,
-                        state.count.changed_first,state.count.signals,state.count.strays,priced,false};
+                        state.count.changed_first,state.count.signals,state.count.open_signals,
+                        state.count.strays,priced,false};
         if (priced && state.count.strays && complete) {
             outcome.final=state.planner.price(state.picked);
             const bool arm=owner_.MF.getTarget().getTargetTriple().isAArch64();

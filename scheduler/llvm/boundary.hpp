@@ -1,5 +1,6 @@
 #pragma once
 #include "gate.hpp"
+#include <optional>
 
 namespace llvm {
 class Function;
@@ -10,11 +11,23 @@ class MachineBasicBlock;
 // back. Exactly one definition is linked: detached.cpp when the machine
 // stage runs alone, or the bootstrap's IR stage when it is present.
 namespace stx_llvm {
-struct Hints {
-    unsigned delay{};
-    unsigned output{};
+// How long the work that depends on a result still takes after it. The
+// longest is absent when nothing bounds it. It only ranks work, so a
+// saturated number and an unknown one permit nothing.
+struct Demand {
+    stx_gate::Tick least{};
+    std::optional<stx_gate::Tick> most{stx_gate::Tick{0U}};
 };
-[[nodiscard]] Hints hints(const llvm::Function& function,const llvm::MachineBasicBlock* block) noexcept;
+[[nodiscard]] Demand later_of(const Demand& a,const Demand& b) noexcept;
+
+// What the levels above know about a block: the demand on the values that
+// leave it, and on the values handed to the calls inside it.
+struct Downstream {
+    Demand leaving{};
+    Demand calls{};
+    bool known{};
+};
+[[nodiscard]] Downstream downstream(const llvm::Function& function,const llvm::MachineBasicBlock* block) noexcept;
 
 // One finished region. Without a price the region kept its incoming order
 // and decision is empty. A region strays if LLVM's queue never offered the
@@ -26,7 +39,10 @@ struct Outcome {
     unsigned picks{};
     unsigned choices{};
     unsigned departures{};
+    // Results given a demand from beyond the region, and how many of those
+    // have no known longest demand.
     unsigned signals{};
+    unsigned open_signals{};
     unsigned strays{};
     bool priced{};
     // The picks as made would not have been accepted against the incoming

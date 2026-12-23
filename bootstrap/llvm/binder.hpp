@@ -20,7 +20,6 @@ struct Op {
     llvm::Instruction* instruction{};
     Kind kind{};
     Service service{};
-    Index hint{};
     bool bounded{true};
 };
 

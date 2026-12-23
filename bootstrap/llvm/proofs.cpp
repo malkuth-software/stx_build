@@ -3,7 +3,6 @@
 #include <llvm/Analysis/BasicAliasAnalysis.h>
 #include <llvm/Analysis/BranchProbabilityInfo.h>
 #include <llvm/Analysis/LoopInfo.h>
-#include <llvm/Analysis/PostDominators.h>
 #include <llvm/Analysis/ScopedNoAliasAA.h>
 #include <llvm/Analysis/TargetLibraryInfo.h>
 #include <llvm/Analysis/TargetTransformInfo.h>
@@ -61,6 +60,10 @@ bool Proofs::speculates(const llvm::Instruction& op,const llvm::Instruction& pla
 
 const llvm::BlockFrequencyInfo& Proofs::frequencies(llvm::Function& function) {
     return manager_.getResult<llvm::BlockFrequencyAnalysis>(function);
+}
+
+const llvm::PostDominatorTree& Proofs::followers(llvm::Function& function) {
+    return manager_.getResult<llvm::PostDominatorTreeAnalysis>(function);
 }
 
 void Proofs::retire(llvm::Function& function) {

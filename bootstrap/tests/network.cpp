@@ -1,3 +1,4 @@
+#include "bounds.hpp"
 #include "index.hpp"
 #include <algorithm>
 #include <array>
@@ -92,6 +93,77 @@ void weights() {
     }
 }
 
+// Walks every way through a small graph, going around loops a few times,
+// and holds the bound to what the walks really cost.
+struct Walk {
+    Unit at{};
+    Cost slots{};
+    Cost upper{};
+    Index steps{};
+};
+
+void passages() {
+    Cost state=7U;
+    Index bounded=0U;
+    Index open=0U;
+    for (Index trial=0U;trial<20000U;++trial) {
+        state=state*6364136223846793005ULL+1442695040888963407ULL;
+        const Index n=2U+static_cast<Index>((state>>40U)%5U);
+        std::vector<Link> links{};
+        std::vector<Passage> blocks(n);
+        for (Index k=0U;k<n;++k) {
+            for (Index to=0U;to<n;++to) {
+                state=state*6364136223846793005ULL+1442695040888963407ULL;
+                const Cost draw=(state>>33U)%100U;
+                if (to>k?draw<45U:draw<4U) links.push_back(Link{Unit{k},Unit{to}});
+            }
+            const Cost slots=(state>>45U)%9U;
+            blocks[k]=Passage{slots,slots+(state>>50U)%7U,false};
+            if ((state>>55U)%11U==0U) blocks[k].upper=std::nullopt;
+        }
+        blocks[n-1U].returns=true;
+        Network network{};
+        network.build(n,links);
+        constexpr Cost width=2U;
+        const Bound bound=traverse(network,blocks,width);
+        std::vector<Walk> stack{Walk{Unit{0U},0U,0U,0U}};
+        bool returned=false;
+        bool unknown=false;
+        Cost longest=0U;
+        Cost shortest=std::numeric_limits<Cost>::max();
+        while (!stack.empty()) {
+            Walk walk=stack.back();
+            stack.pop_back();
+            const Passage& here=blocks[walk.at.id];
+            walk.slots+=here.slots;
+            walk.upper+=here.upper.value_or(1000000U);
+            ++walk.steps;
+            if (here.returns) {
+                returned=true;
+                unknown=unknown || walk.steps>n || walk.upper>=1000000U;
+                longest=std::max(longest,walk.upper);
+                shortest=std::min(shortest,walk.slots);
+            }
+            if (walk.steps>=n+1U) continue;
+            for (const Unit to : network.children(walk.at)) stack.push_back(Walk{to,walk.slots,walk.upper,walk.steps});
+        }
+        if (!returned) {
+            check(!bound.upper,"bounded without a return");
+            continue;
+        }
+        check(bound.lower<=shortest/width,"lower cost above a real path");
+        if (bound.upper) check(!unknown && *bound.upper==longest,"upper cost below a real path");
+        bounded+=static_cast<Index>(bound.upper.has_value());
+        open+=static_cast<Index>(!bound.upper);
+    }
+    check(bounded>1000U && open>1000U,"one kind of bound was never seen");
+    constexpr Cost most=std::numeric_limits<Cost>::max();
+    const Bound past=across_drain(exactly(most),exactly(1U));
+    check(past.lower==most && !past.upper,"saturated bound");
+    const Bound either=either_path(exactly(3U),at_least(9U));
+    check(either.lower==3U && !either.upper && wait_for_both(exactly(3U),exactly(9U)).lower==9U,"joins");
+}
+
 void dictionary() {
     const std::string name="symbol";
     Header h{protocol,2U,sizeof(Header)+2U*sizeof(Slot)+name.size()};
@@ -120,6 +192,7 @@ int main() {
         recursive_group();
         density();
         weights();
+        passages();
         dictionary();
         std::puts("chain, SCC, repeated calls, saturation and exact names checked");
         return 0;

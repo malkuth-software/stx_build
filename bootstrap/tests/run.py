@@ -278,6 +278,66 @@ def frequency(bench,ir):
     print('frequency',[(s,e) for s,e,_ in seen])
 
 
+BOUNDS='''target triple = "aarch64-unknown-linux-gnu"
+define i64 @straight(i64 %x) nounwind noinline {
+  %a = mul i64 %x, 7
+  %b = mul i64 %a, %x
+  ret i64 %b
+}
+define i64 @loop(i64 %n) nounwind noinline {
+entry:
+  br label %again
+again:
+  %i = phi i64 [ 0, %entry ], [ %j, %again ]
+  %j = add i64 %i, 3
+  %more = icmp ult i64 %j, %n
+  br i1 %more, label %again, label %done
+done:
+  ret i64 %j
+}
+define i64 @one(i64 %x) nounwind noinline {
+  %a = call i64 @straight(i64 %x)
+  ret i64 %a
+}
+define i64 @two(i64 %x) nounwind noinline {
+  %a = call i64 @loop(i64 %x)
+  ret i64 %a
+}
+define i64 @leaves(i64 %x, i1 %t) nounwind noinline {
+entry:
+  %a = add i64 %x, 1
+  br i1 %t, label %then, label %other
+then:
+  %b = mul i64 %a, %a
+  %c = mul i64 %b, %a
+  ret i64 %c
+other:
+  ret i64 %x
+}
+'''
+
+
+def bounds(bench,ir):
+    source=bench.work/'bounds.ll'
+    source.write_text(BOUNDS)
+    out,record=bench.shape(ir,source,'bounds-shaped')
+    text=out.read_text()
+    nodes=dict(re.findall(r'^(!\d+) = !\{(.*)\}$',text,re.M))
+    def marks(name):
+        body=re.search(r'@'+name+r'\(.*?^\}',text,re.M|re.S)[0]
+        found=[nodes[m].split(', ') for m in re.findall(r'!stx\.ready (!\d+)',body)]
+        return [[None if x=='null' else int(x.split()[-1]) for x in row] for row in found]
+    (_,_,least,most),=marks('one')
+    require(0<least<=most and most>=6,'a straight callee has both bounds')
+    (_,_,least,most),=marks('two')
+    require(least>=1 and most is None,'a loop has no known longest cost')
+    first=marks('leaves')[0]
+    # Two dependent products and the return, on one of the two paths.
+    require(first[:2]==[0,7],'demand on a value used behind a branch')
+    require(record['bounded_functions']==3,'bounded functions')
+    print('bounds: straight, looping and conditional demands checked')
+
+
 def regions(log,name):
     # Each READY line comes after the bridge has checked every dependence
     # of the final listing, whatever chose it.
@@ -330,11 +390,11 @@ def main(a):
     bench=Bench(a)
     core=[bench.core/'src'/f for f in ('encoder.cpp','ready.cpp','residency.cpp')]
     bridge=ADAPTER/'ready_bridge.cpp'
-    boot=[ROOT/'llvm'/f for f in ('network.cpp','proofs.cpp','binder.cpp','windows.cpp','branches.cpp','shaper.cpp')]
+    boot=[ROOT/'llvm'/f for f in ('network.cpp','bounds.cpp','proofs.cpp','binder.cpp','windows.cpp','branches.cpp','shaper.cpp')]
     tests=ROOT/'tests'
     made=bench.compile([*core,ADAPTER/'gate.cpp',bridge,*boot,*[tests/f for f in ('network.cpp','gate.cpp','ir.cpp','machine.cpp')]])
     engine=[made[f] for f in core]+[made[ADAPTER/'gate.cpp']]
-    network=bench.program('network',[made[tests/'network.cpp'],made[boot[0]]],False)
+    network=bench.program('network',[made[tests/'network.cpp'],made[boot[0]],made[boot[1]]],False)
     gate=bench.program('gate',[made[tests/'gate.cpp'],*engine],False)
     ir=bench.program('ir',[made[tests/'ir.cpp'],*engine,*[made[f] for f in boot]],True)
     program=bench.program('machine',[made[tests/'machine.cpp'],made[bridge],*engine,*[made[f] for f in boot]],True)
@@ -354,6 +414,7 @@ def main(a):
         print(run([answers]).decode(),end='')
         print(name,json.dumps({k:record[k] for k in ('sink','macro','stall')}))
     frequency(bench,ir)
+    bounds(bench,ir)
     names=overlap(bench,ir)
     machine(bench,program,names)
     branches(bench,ir,program)
