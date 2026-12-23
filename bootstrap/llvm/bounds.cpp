@@ -28,6 +28,13 @@ struct Rest {
 };
 } // namespace
 
+Index narrowed(const Cost cost) noexcept {
+    const Index value=static_cast<Index>(std::min<Cost>(cost,longest_service));
+    return value;
+}
+
+Index ranked(const Bound& cost) noexcept { return narrowed(cost.upper.value_or(cost.lower)); }
+
 Bound at_least(const Cost lower) noexcept { return Bound{lower,std::nullopt}; }
 Bound exactly(const Cost cost) noexcept { return Bound{cost,cost}; }
 

@@ -89,7 +89,7 @@ void print(llvm::raw_ostream& out,const char* name,const stx_priroda::dispatch::
 void print(llvm::raw_ostream& out,const stx_gate::Record& data) {
     out<<"{\"windows\":"<<data.windows<<",\"improved\":"<<data.improved<<",\"equal\":"<<data.equal
        <<",\"rejected\":"<<data.rejected<<",\"same_order\":"<<data.same_order
-       <<",\"relieved\":"<<data.relieved<<",\"unbounded\":"<<data.unbounded
+       <<",\"relieved\":"<<data.relieved<<",\"by_picker\":"<<data.by_picker<<",\"unbounded\":"<<data.unbounded
        <<",\"rejected_lower\":"<<data.rejected_lower<<",\"rejected_upper\":"<<data.rejected_upper
        <<",\"rejected_live\":"<<data.rejected_live<<",\"restored\":"<<data.restored
        <<",\"singles\":"<<data.singles;
@@ -114,7 +114,7 @@ void print(llvm::raw_ostream& out,const Paths& data) {
     out<<"{\"paths\":"<<data.paths<<",\"blocks\":"<<data.blocks<<",\"passed_over\":"<<data.passed_over
        <<",\"sites\":"<<data.sites<<",\"exits\":"<<data.exits<<",\"exits_earlier\":"<<data.exits_earlier
        <<",\"changed\":"<<data.changed<<",\"risen\":"<<data.risen<<",\"risen_loads\":"<<data.risen_loads
-       <<",\"settled\":"<<data.settled<<",\"held_loads\":"<<data.held_loads<<",\"held_stores\":"<<data.held_stores
+       <<",\"settled\":"<<data.settled<<",\"sunk\":"<<data.sunk<<",\"held_loads\":"<<data.held_loads<<",\"held_stores\":"<<data.held_stores
        <<",\"constrained\":"<<data.constrained
        <<",\"ends\":{\"call\":"<<ends.call<<",\"ordered\":"<<ends.ordered<<",\"effect\":"<<ends.effect
        <<",\"marker\":"<<ends.marker<<",\"opaque\":"<<ends.opaque<<",\"join\":"<<ends.join
@@ -219,24 +219,6 @@ struct Child {
     Bound cost{};
 };
 
-// What still has to happen from the start of an operation, along the
-// values that depend on it.
-struct Tail {
-    Bound cost{};
-    Index segment{};
-};
-
-[[nodiscard]] Index narrowed(const Cost cost) noexcept {
-    const Index value=static_cast<Index>(std::min<Cost>(cost,std::numeric_limits<Index>::max()/4U));
-    return value;
-}
-
-// The number a demand ranks by. An unknown upper cost leaves the lower.
-[[nodiscard]] Index ranked(const Bound& cost) noexcept {
-    const Index value=narrowed(cost.upper.value_or(cost.lower));
-    return value;
-}
-
 [[nodiscard]] llvm::Metadata* number(llvm::LLVMContext& context,const std::optional<Cost> value) {
     if (!value) return nullptr;
     return llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(llvm::Type::getInt64Ty(context),*value));
@@ -262,7 +244,7 @@ struct Engine {
     std::vector<Bound> services{};
     std::vector<BasicBlock*> blocks{};
     // Looked up by address and never iterated.
-    llvm::DenseMap<const Instruction*,Tail> tails{};
+    Tails tails{};
     Windows windows{};
     Proofs proofs{};
     Branches paths_beyond{};
@@ -422,7 +404,7 @@ struct Engine {
         // One tick for the call itself, then the callee.
         const Index least=narrowed(cost.lower);
         const Index most=cost.upper?narrowed(*cost.upper):least;
-        item.service=Service{Lane::ordinary,1U+least,std::max(most,least)-least,narrowed((*child).expected)};
+        item.service=Service{Lane::ordinary,1U+least,std::max(most,least)-least,0U};
         item.bounded=cost.upper.has_value();
         return child;
     }
@@ -448,7 +430,7 @@ struct Engine {
         for (const llvm::User* user : op.users()) {
             const Instruction* reader=llvm::dyn_cast<Instruction>(user);
             if (!reader) continue;
-            const llvm::DenseMap<const Instruction*,Tail>::const_iterator found=tails.find(reader);
+            const Tails::const_iterator found=tails.find(reader);
             const bool here=(*reader).getParent()==&block;
             if (found==tails.end()) {
                 total=wait_for_both(total,at_least(0U));
@@ -520,7 +502,7 @@ struct Engine {
             for (const llvm::User* user : (*item.instruction).users()) {
                 const Instruction* reader=llvm::dyn_cast<Instruction>(user);
                 if (!reader || (*reader).getParent()!=&block) continue;
-                const llvm::DenseMap<const Instruction*,Tail>::const_iterator found=tails.find(reader);
+                const Tails::const_iterator found=tails.find(reader);
                 if (found!=tails.end() && (*found).second.segment==segment)
                     inside=wait_for_both(inside,(*found).second.cost);
             }
@@ -569,7 +551,7 @@ struct Engine {
         }
         result.cost=traverse(cfg,passages,stx_priroda::budget(target).issue);
         report.bounded_functions+=static_cast<Cost>(result.cost.upper.has_value());
-        if (!skip) paths_beyond.run(body,layout,proofs,report.paths);
+        if (!skip) paths_beyond.run(body,layout,proofs,tails,report.paths);
         proofs.retire(body);
         const Cost now=report.macro.changed+report.stall.changed+report.branches.delayed+report.paths.changed;
         result.changed=now!=moves;

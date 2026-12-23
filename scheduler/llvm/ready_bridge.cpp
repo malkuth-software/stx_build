@@ -110,7 +110,7 @@ struct File {
 // not known, the least is the only number there is.
 [[nodiscard]] Count ranked(const Demand& demand) noexcept {
     const Tick value=demand.most.value_or(demand.least);
-    return static_cast<Count>(std::min<Tick>(value,std::numeric_limits<Count>::max()/4U));
+    return static_cast<Count>(std::min<Tick>(value,Count{1U}<<20U));
 }
 
 struct RegisterStream {

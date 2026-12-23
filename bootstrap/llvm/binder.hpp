@@ -57,6 +57,11 @@ public:
     // a window with room for every operand and one result per operation.
     void bind(std::span<const Op> window,std::span<const Index> owner,llvm::AAResults& aliases,
               Memory& totals,stx_gate::Planner& planner);
+    // Whether anything outside the window last bound may read this value,
+    // directly or through a single-entry PHI.
+    [[nodiscard]] bool escapes(const llvm::Value& value);
+    // Whether the window last bound contains this operation.
+    [[nodiscard]] bool holds(const llvm::Instruction& op) const { return positions_.contains(&op); }
 private:
     // Pairs grow with the square of the accesses between two barriers.
     // Past this many, the next access becomes a barrier itself.
@@ -77,7 +82,6 @@ private:
     llvm::DenseMap<const llvm::User*,Index> positions_{};
 
     void edge(stx_gate::Planner& planner,Index from,Index to) const;
-    [[nodiscard]] bool escapes(const llvm::Value& value);
     void values(std::span<const Op> window,std::span<const Index> owner,stx_gate::Planner& planner);
     void wall(stx_gate::Planner& planner,Index job,Cost& kept);
     void memory(std::span<const Op> window,std::span<const Index> owner,llvm::AAResults& aliases,

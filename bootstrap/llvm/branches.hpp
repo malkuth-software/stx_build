@@ -1,9 +1,13 @@
 #pragma once
 
+#include "bounds.hpp"
 #include "proofs.hpp"
 #include "windows.hpp"
 
 namespace stx_boot {
+// Looked up by address and never iterated.
+using Tails=llvm::DenseMap<const llvm::Instruction*,Tail>;
+
 // Why a window could not grow further along its path. Every window is
 // counted once, under the first thing that ended it.
 struct Ends {
@@ -38,6 +42,8 @@ struct Paths {
     Cost risen_loads{};
     // Blocks that received raised work and are marked for the back end.
     Cost settled{};
+    // Work now done only on the path that reads it.
+    Cost sunk{};
     // Work in a later block that may not rise, by reason.
     Cost held_loads{};
     Cost held_stores{};
@@ -47,10 +53,12 @@ struct Paths {
 // Orders windows that continue through branches. A path follows the most
 // visited successor whose only way in is the block before it, so no block
 // is ever copied. Work may rise above a branch where LLVM says it is safe
-// to run there. Nothing sinks below one. No exit may get later.
+// to run there. Work sinks below one only if nothing on the way out reads
+// it, and a store never does. No exit may get later.
 class Branches final {
 public:
-    void run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,Paths& totals);
+    void run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,
+             const Tails& tails,Paths& totals);
 private:
     static constexpr std::size_t block_limit=64U;
     static constexpr std::size_t site_limit=4096U;
@@ -68,6 +76,8 @@ private:
     std::vector<Index> home_{};
     std::vector<Stretch> stretches_{};
     Cost operands_{};
+    // Borrowed for the length of one run.
+    const Tails* tails_{};
     // Looked up by address and never iterated.
     llvm::DenseMap<const llvm::BasicBlock*,llvm::BasicBlock*> next_{};
     Binder binder_{};
@@ -78,6 +88,10 @@ private:
     void close(llvm::Instruction& end,Visits visits,Proofs& proofs,Paths& totals);
     [[nodiscard]] Index rise(Index site,Proofs& proofs,Paths& totals) const;
     void control(Proofs& proofs,Paths& totals);
+    // Demand on a result beyond the window, at the exits that want it.
+    void deliver(Index site,const llvm::DominatorTree& dominators);
+    [[nodiscard]] Index exit_of(const llvm::BasicBlock& reader,Index home,const llvm::DominatorTree& dominators) const;
+    [[nodiscard]] bool stays(Index site);
     void weigh(stx_gate::Dates& total,std::span<const stx_gate::Dates> exits) const;
     void commit(unsigned settled,Paths& totals);
 };

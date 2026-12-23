@@ -168,10 +168,10 @@ def overlap(bench,ir):
 def placed(path):
     out={}
     for name,lines in bodies(path.read_text()).items():
-        block=''
+        block=0
         for line in lines:
             label=re.match(r'([\w.]+):',line)
-            if label: block=label[1]
+            if label: block+=1
             made=re.match(r'\s+(%[\w.]+) = ',line)
             if made: out[name,made[1]]=(block,line)
     return out
@@ -201,9 +201,12 @@ def branches(bench,ir,tool):
     # An operation in a new block may not keep a promise that is undefined
     # to break. !range only yields poison and may stay.
     before,after=placed(plain),placed(first)
-    rose=[k for k in before if after[k][0]!=before[k][0]]
-    # Sinking also changes blocks, and its work may rise again.
-    require(abs(len(rose)-b['risen'])<=record['sunk'],'risen count')
+    # Every block here is written after the one that leads to it. Work can
+    # sink and rise again, so the counts agree only within what sank.
+    rose=[k for k in before if after[k][0]<before[k][0]]
+    sank=[k for k in before if after[k][0]>before[k][0]]
+    gone=record['sunk']+b['sunk']
+    require(sank and abs(len(rose)-b['risen'])<=gone and len(sank)<=gone,'raised or sunk count')
     require(any('!noundef' in before[k][1] for k in rose),'no promise was at stake')
     require(not any('!noundef' in after[k][1] for k in rose),'a promise rose above its branch')
     code=bench.work/'paths-driver.cpp'

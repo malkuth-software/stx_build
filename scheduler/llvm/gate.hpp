@@ -68,6 +68,7 @@ struct Decision {
     Verdict verdict{Verdict::equal};
     bool bounded{true};
     bool same_order{true};
+    bool by_picker{};
     Count choices{};
 };
 
@@ -82,6 +83,8 @@ struct Record {
     Tick rejected{};
     Tick same_order{};
     Tick relieved{};
+    // Wins where the picker's order was kept.
+    Tick by_picker{};
     Tick unbounded{};
     Tick rejected_lower{};
     Tick rejected_upper{};
@@ -137,7 +140,14 @@ public:
     // The block a site came from, numbered along the path. The exit of a
     // block waits for its own work and all earlier work. Work that rose
     // from a later block costs the exit its issue slots and nothing else.
+    // Work that sank below a branch is no longer part of that exit.
     void home(Site site,Count block);
+    // The path may end in blocks that hold none of the sites yet.
+    void blocks(Count count);
+    // The work behind one exit still needs demand ticks after this result.
+    // A result that is retained, or whose service names a demand, is wanted
+    // at the last exit without being asked for here.
+    void want(Site site,Count exit,Count demand);
     // A site with no known upper cost. Its row gives the known part.
     void unbounded(Site site) noexcept;
     void group(Site site,Count cluster) noexcept { nodes_[site.index].cluster=cluster; }
@@ -170,6 +180,7 @@ private:
         Count waiting{};
         Count cluster{absent};
         Count home{};
+        Count wants{absent};
         bool drains{};
         bool branches{};
         bool endless{};
@@ -181,6 +192,11 @@ private:
         Bank bank{};
         bool holds{};
         bool kept{};
+    };
+    struct Want {
+        Count exit{};
+        Count demand{};
+        Count next{};
     };
     struct Edge {
         Count target{};
@@ -209,9 +225,18 @@ private:
     std::vector<Count> ready_{};
     std::vector<Count> route_{};
     std::vector<Count> best_{};
+    std::vector<Want> wants_{};
     std::vector<Dates> exits_{};
     std::vector<Dates> before_{};
     std::vector<Dates> best_exits_{};
+    // For each exit, when the latest result wanted there has arrived and
+    // the work that still needs it is done. This is judged like an exit
+    // but is no part of the window's own ticks.
+    std::vector<Dates> delivered_{};
+    std::vector<Dates> delivered_before_{};
+    std::vector<Dates> best_delivered_{};
+    // Branches the order being priced has passed.
+    Count passed_{};
     // described_ is never issued from, so each order starts from the same
     // values. ledger_ is the working copy of the order being priced.
     Residency described_{};
@@ -229,10 +254,11 @@ private:
     void restart();
     [[nodiscard]] Price total();
     [[nodiscard]] Movement against(const Price& before,std::span<const Dates> exits,
-                                   const Price& after) const;
+                                   std::span<const Dates> delivered,const Price& after) const;
     [[nodiscard]] Verdict weigh(const Price& before,std::span<const Dates> exits,
-                                const Price& after) const;
+                                std::span<const Dates> delivered,const Price& after) const;
     void stand_in();
+    void want_last();
 
     void sort_reads();
     void use(Version value);

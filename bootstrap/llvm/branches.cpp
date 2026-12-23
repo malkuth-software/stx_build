@@ -77,7 +77,9 @@ void Branches::link(llvm::Function& function,const llvm::BlockFrequencyInfo& fre
     }
 }
 
-void Branches::run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,Paths& totals) {
+void Branches::run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,
+                   const Tails& tails,Paths& totals) {
+    tails_=&tails;
     link(function,proofs.frequencies(function),totals);
     for (BasicBlock& head : function) {
         if (head.isEHPad()) continue;
@@ -100,6 +102,7 @@ void Branches::run(llvm::Function& function,const llvm::DataLayout& layout,Proof
         totals.blocks+=path_.size();
         walk(layout,proofs,totals);
     }
+    tails_=nullptr;
 }
 
 // Cuts the path at everything that must keep its place.
@@ -157,6 +160,9 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
         owner_.resize(n);
         home_.resize(n);
         planner_.begin(target,n,static_cast<Index>(operands_)+n);
+        // Each stretch but the last has at least its branch. Work may sink
+        // into the last one even if it holds nothing yet.
+        planner_.blocks(static_cast<Index>(stretches_.size()));
         for (Index block=0U;block<stretches_.size();++block) {
             for (Index k=stretches_[block].first;k<stretches_[block].last;++k) {
                 owner_[k]=k;
@@ -213,8 +219,51 @@ Index Branches::rise(const Index site,Proofs& proofs,Paths& totals) const {
     return block;
 }
 
+// Whether a site has to stay above the branch that ends its block. Someone
+// on the way out may want it, or a PHI below names it.
+bool Branches::stays(const Index site) {
+    const Instruction& op=*ops_[site].instruction;
+    if (ops_[site].kind==Kind::store || binder_.escapes(op)) return true;
+    for (const llvm::User* user : op.users()) {
+        if (llvm::isa<llvm::PHINode>(user)) return true;
+    }
+    return false;
+}
+
+// The exit a path takes to this reader. Blocks behind the other side of a
+// branch are reached through that branch, all others through the end.
+Index Branches::exit_of(const BasicBlock& reader,const Index home,const llvm::DominatorTree& dominators) const {
+    const Index last=static_cast<Index>(stretches_.size()-1U);
+    for (Index exit=home;exit<last;++exit) {
+        const BasicBlock& block=*(*stretches_[exit].end).getParent();
+        const BasicBlock* onward=(*stretches_[exit+1U].end).getParent();
+        for (const BasicBlock* to : llvm::successors(&block)) {
+            if (to!=onward && dominators.dominates(to,&reader)) return exit;
+        }
+    }
+    return last;
+}
+
+void Branches::deliver(const Index site,const llvm::DominatorTree& dominators) {
+    // A result with very many readers is wanted everywhere. Its exits
+    // still wait for it, only the work behind them is not added up.
+    constexpr Index reader_limit=16U;
+    const Instruction& op=*ops_[site].instruction;
+    Index readers=0U;
+    for (const llvm::User* user : op.users()) {
+        const Instruction* reader=llvm::dyn_cast<Instruction>(user);
+        if (!reader) continue;
+        if (++readers>reader_limit) return;
+        const Tails::const_iterator found=(*tails_).find(reader);
+        if (found==(*tails_).end() || binder_.holds(*reader)) continue;
+        const Index exit=exit_of(*(*reader).getParent(),home_[site],dominators);
+        planner_.want(Site{site},exit,ranked((*found).second.cost));
+    }
+}
+
 void Branches::control(Proofs& proofs,Paths& totals) {
     bool legal=true;
+    const llvm::DominatorTree& dominators=proofs.dominators(*(*ops_.front().instruction).getFunction());
     for (Index k=0U;k<ops_.size();++k) {
         const Index home=home_[k];
         const Index exit=stretches_[home].last-1U;
@@ -223,8 +272,9 @@ void Branches::control(Proofs& proofs,Paths& totals) {
             if (home) legal=legal && planner_.require(Site{stretches_[home-1U].last-1U},Site{k},true);
             continue;
         }
-        // Nothing sinks below the branch that ends its block.
-        if (home+1U<stretches_.size()) legal=legal && planner_.require(Site{k},Site{exit},false);
+        // What the way out does not read may sink into the path below.
+        if (home+1U<stretches_.size() && stays(k)) legal=legal && planner_.require(Site{k},Site{exit},false);
+        deliver(k,dominators);
         const Index top=rise(k,proofs,totals);
         if (top) legal=legal && planner_.require(Site{stretches_[top-1U].last-1U},Site{k},true);
     }
@@ -260,7 +310,11 @@ void Branches::commit(const unsigned settled,Paths& totals) {
         if (op.getNextNode()!=next) op.moveBefore((*next).getIterator());
         next=&op;
         if (home_[site]==block) continue;
-        if (home_[site]<block) llvm::report_fatal_error("work sank below a branch");
+        if (home_[site]<block) {
+            // Now it runs less often, which breaks no promise it made.
+            ++totals.sunk;
+            continue;
+        }
         // This now runs on paths that never asked for it. LLVM's rule for
         // that: a poison result is harmless while unused, so the flags may
         // stay. Anything whose violation is undefined at once has to go,

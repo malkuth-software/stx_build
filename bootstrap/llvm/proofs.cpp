@@ -8,7 +8,6 @@
 #include <llvm/Analysis/TargetTransformInfo.h>
 #include <llvm/Analysis/TypeBasedAliasAnalysis.h>
 #include <llvm/Analysis/ValueTracking.h>
-#include <llvm/IR/Dominators.h>
 #include <llvm/IR/PassInstrumentation.h>
 
 namespace stx_boot {
@@ -60,6 +59,10 @@ bool Proofs::speculates(const llvm::Instruction& op,const llvm::Instruction& pla
 
 const llvm::BlockFrequencyInfo& Proofs::frequencies(llvm::Function& function) {
     return manager_.getResult<llvm::BlockFrequencyAnalysis>(function);
+}
+
+const llvm::DominatorTree& Proofs::dominators(llvm::Function& function) {
+    return manager_.getResult<llvm::DominatorTreeAnalysis>(function);
 }
 
 const llvm::PostDominatorTree& Proofs::followers(llvm::Function& function) {

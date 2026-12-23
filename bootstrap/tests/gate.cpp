@@ -76,7 +76,8 @@ struct Graph {
         graph.branches[k]=true;
         graph.services[k]=Service{};
         const Count first=ends.empty()?0U:ends.back();
-        for (Count j=first;j<k;++j) graph.arcs.push_back(Arc{Site{j},Site{k},j==first && !ends.empty()});
+        // Some work may sink below the branch.
+        for (Count j=first;j<k;++j) if (random.below(3U)) graph.arcs.push_back(Arc{Site{j},Site{k},j==first && !ends.empty()});
         ends.push_back(k);
     }
     graph.blocks=static_cast<Count>(ends.size())+1U;
@@ -120,10 +121,17 @@ void describe(Planner& planner,const Graph& graph,const std::span<const Arc> arc
 // The clock written out again from its definition: starts never go back,
 // each tick has so many slots, a branch holds what follows it, and a call
 // waits for everything and holds everything. Returns the cost at each exit.
-[[nodiscard]] std::vector<Tick> replay(const Graph& graph,const std::span<const Count> order,const bool padded) {
+struct Ticks {
+    std::vector<Tick> exits{};
+    // The latest wanted result with the work that still needs it.
+    Tick delivered{};
+};
+[[nodiscard]] Ticks replay(const Graph& graph,const std::span<const Count> order,const bool padded) {
     const Budget limits=stx_priroda::budget(Architecture::arm64);
     std::vector<Tick> done(order.size(),0U);
-    std::vector<Tick> exits(graph.blocks,0U);
+    Ticks result{};
+    result.exits.assign(graph.blocks,0U);
+    Count passed=0U;
     Tick now=0U;
     Tick held=0U;
     Tick last=0U;
@@ -152,17 +160,26 @@ void describe(Planner& planner,const Graph& graph,const std::span<const Arc> arc
         done[k]=start+service.minimum+(padded?service.padding:0U);
         last=std::max(last,done[k]);
         if (graph.calls[k] || graph.branches[k]) held=std::max(held,done[k]);
-        for (Count exit=graph.homes[k];exit<graph.blocks;++exit) exits[exit]=std::max(exits[exit],done[k]);
+        for (Count exit=std::max(graph.homes[k],passed);exit<graph.blocks;++exit)
+            result.exits[exit]=std::max(result.exits[exit],done[k]);
+        passed+=static_cast<Count>(graph.branches[k]);
+        if (graph.exported[k] || service.demand) result.delivered=std::max(result.delivered,done[k]+service.demand);
     }
-    return exits;
+    return result;
 }
 
 void clocks(const Graph& graph,const std::span<const Count> order,const std::span<const Dates> exits) {
-    const std::vector<Tick> lower=replay(graph,order,false);
-    const std::vector<Tick> upper=replay(graph,order,true);
+    const std::vector<Tick> lower=replay(graph,order,false).exits;
+    const std::vector<Tick> upper=replay(graph,order,true).exits;
     check(exits.size()==lower.size(),"exit count");
     for (std::size_t k=0U;k<exits.size();++k)
         check(exits[k].minimum==lower[k] && exits[k].padded==upper[k],"clock differs from its definition");
+}
+
+[[nodiscard]] bool fits(const Price& price) {
+    const Budget limits=stx_priroda::budget(Architecture::arm64);
+    const bool result=price.peak.integer<=limits.integer_values && price.peak.vector<=limits.vector_values;
+    return result;
 }
 
 // Rules 1 and 2, written out again without using the gate's own helpers.
@@ -186,14 +203,9 @@ void obeys(const Graph& graph,const Decision& decision) {
                       (graph.bounded && next.finish.padded<old.finish.padded) || new_i<old_i || new_v<old_v ||
                       (next.peak.integer<=old.peak.integer && next.peak.vector<=old.peak.vector &&
                        next.peak.integer+next.peak.vector<old.peak.integer+old.peak.vector);
-    const Verdict expected=worse?Verdict::rejected:better?Verdict::improved:Verdict::equal;
-    check(decision.verdict==expected,"verdict breaks the rules");
-}
-
-[[nodiscard]] bool fits(const Price& price) {
-    const Budget limits=stx_priroda::budget(Architecture::arm64);
-    const bool result=price.peak.integer<=limits.integer_values && price.peak.vector<=limits.vector_values;
-    return result;
+    // What is wanted later is judged too, in the caller.
+    check(!worse || decision.verdict==Verdict::rejected,"accepted a worse order");
+    check(!better || decision.verdict!=Verdict::equal,"overlooked a better order");
 }
 
 void legal(const Graph& graph,const std::span<const Count> route) {
@@ -233,8 +245,14 @@ void random_windows(const Source source) {
         std::vector<Count> identity(n);
         for (Count k=0U;k<n;++k) identity[k]=k;
         clocks(stated,identity,planner.exits_before());
+        const bool eased=graph.blocks==1U && fits(decision.proposed) && !fits(decision.before);
+        const Tick due=replay(stated,identity,false).delivered;
+        const Tick due_late=replay(stated,identity,true).delivered;
+        const Tick arrives=replay(stated,route,false).delivered;
+        const Tick arrives_late=replay(stated,route,true).delivered;
+        check(eased || (arrives<=due && arrives_late<=due_late),"a wanted result got later");
         // No exit pays for another, on either clock.
-        bool earlier=false;
+        bool earlier=arrives<due || arrives_late<due_late;
         for (std::size_t k=0U;k<graph.blocks;++k) {
             const Dates old=planner.exits_before()[k];
             const Dates kept=planner.exits_kept()[k];

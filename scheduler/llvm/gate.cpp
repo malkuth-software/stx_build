@@ -23,6 +23,8 @@ void accumulate(Dates& total,const Dates cost) noexcept {
     return Claim{time,price.peak,price.finish.padded};
 }
 
+enum class Attempt : std::uint8_t { plan, own_block_first, any_block };
+
 struct ByReader {
     [[nodiscard]] bool operator()(const stx_priroda::stalls::Edge& a,
                                   const stx_priroda::stalls::Edge& b) const noexcept {
@@ -36,6 +38,11 @@ struct ByReader {
 [[nodiscard]] stx_priroda::stalls::Planner& engine() {
     thread_local stx_priroda::stalls::Planner planner{};
     return planner;
+}
+
+void raise(Dates& date,const Dates to) noexcept {
+    date.minimum=std::max(date.minimum,to.minimum);
+    date.padded=std::max(date.padded,to.padded);
 }
 
 [[nodiscard]] Count excess(const Count live,const Count limit) noexcept {
@@ -110,6 +117,7 @@ void Record::note(const Decision& decision) noexcept {
     accumulate(before,old);
     accumulate(proposed,next);
     accumulate(committed,won?next:old);
+    by_picker+=static_cast<Tick>(won && decision.by_picker);
     if (!won || (!moved.lower_rose && !moved.upper_rose)) return;
     ++restored;
     accumulate(restored_cost,Dates{std::max(next.minimum,old.minimum)-old.minimum,
@@ -131,6 +139,7 @@ void Planner::begin(const Architecture target,const Count sites,const Count oper
     results_.assign(sites,absent);
     reads_.clear();
     live_in_.clear();
+    wants_.clear();
     described_.reset(target,sites,operands);
     holds_=false;
     homes_=1U;
@@ -238,6 +247,30 @@ void Planner::follow(Ready& clock) const noexcept {
     }
 }
 
+void Planner::blocks(const Count count) {
+    if (count>nodes_.size()+1U) throw std::invalid_argument("window blocks");
+    homes_=std::max(homes_,count);
+}
+
+void Planner::want(const Site site,const Count exit,const Count demand) {
+    if (exit>=homes_) throw std::invalid_argument("window exit");
+    Node& node=nodes_[site.index];
+    wants_.push_back(Want{exit,demand,node.wants});
+    node.wants=static_cast<Count>(wants_.size()-1U);
+}
+
+void Planner::want_last() {
+    for (const Name& name : names_) {
+        if (name.kept && name.holds && name.value<nodes_.size())
+            want(Site{name.value},homes_-1U,rows_[name.value].service.demand);
+    }
+    for (Count k=0U;k<nodes_.size();++k) {
+        const Count demand=rows_[k].service.demand;
+        const bool kept=results_[k]!=absent && names_[results_[k]].kept;
+        if (demand && !kept) want(Site{k},homes_-1U,demand);
+    }
+}
+
 // The dates only ever move later, so an early call for a candidate that is
 // not chosen yet is harmless.
 void Planner::arrive(Ready& clock,const Site site) const noexcept {
@@ -251,13 +284,13 @@ void Planner::issue(Ready& clock,const Site site) noexcept {
     const Dates done=clock.issue(site);
     ledger_.issue(site,clock.launched());
     const Node& node=nodes_[site.index];
-    if (node.drains || node.branches) {
-        barrier_.minimum=std::max(barrier_.minimum,done.minimum);
-        barrier_.padded=std::max(barrier_.padded,done.padded);
+    if (node.drains || node.branches) raise(barrier_,done);
+    raise(exits_[std::max(node.home,passed_)],done);
+    passed_+=static_cast<Count>(node.branches);
+    for (Count j=node.wants;j!=absent;j=wants_[j].next) {
+        const Want& wanted=wants_[j];
+        raise(delivered_[wanted.exit],Dates{done.minimum+wanted.demand,done.padded+wanted.demand});
     }
-    Dates& exit=exits_[node.home];
-    exit.minimum=std::max(exit.minimum,done.minimum);
-    exit.padded=std::max(exit.padded,done.padded);
     for (Count j=node.head;j!=absent;j=edges_[j].next) {
         if (edges_[j].completion) clock.release(Site{edges_[j].target},done);
     }
@@ -267,11 +300,14 @@ void Planner::restart() {
     if (!started_) {
         described_.start();
         stand_in();
+        want_last();
     }
     started_=true;
     ledger_=described_;
     barrier_=Dates{};
     exits_.assign(homes_,Dates{});
+    delivered_.assign(homes_,Dates{});
+    passed_=0U;
 }
 
 // Closes the order just issued. An exit also waits for all earlier blocks.
@@ -411,9 +447,14 @@ void Planner::plan() {
         plan_rows_.push_back(Row{service.lane,flow,bank,node.endless,service.minimum,service.padding});
         known+=Tick{service.minimum}+service.padding;
         if (node.endless) stated=service.padding;
-        // A branch is an exit whose cost is the time it resolves.
+        // A branch is an exit whose cost is at least its own.
         if (node.branches) live_out_.push_back(LiveOut{k,exits++,0U,false});
+        for (Count j=node.wants;j!=absent;j=wants_[j].next)
+            live_out_.push_back(LiveOut{k,wants_[j].exit,wants_[j].demand,false});
     }
+    exits=homes_;
+    // The last exit may want nothing. Its latest work stands for it.
+    if (live_out_.empty() || homes_>1U) live_out_.push_back(LiveOut{n-1U,homes_-1U,0U,false});
     // Longer than the engine's clock. No order is asked for.
     if (known>=stx_priroda::stalls::horizon/2U) return;
     for (const Name& name : names_) {
@@ -434,22 +475,31 @@ void Planner::plan() {
 }
 
 // What moved between the order priced last and another, over every exit.
-Movement Planner::against(const Price& before,const std::span<const Dates> exits,const Price& after) const {
+Movement Planner::against(const Price& before,const std::span<const Dates> exits,
+                          const std::span<const Dates> delivered,const Price& after) const {
     const Budget limits=stx_priroda::budget(target_);
     Movement whole=compare(before,after,limits,bounded_);
     for (std::size_t k=0U;k+1U<exits.size();++k) {
         merge(whole,compare(Price{exits[k],before.peak},Price{exits_[k],after.peak},limits,bounded_));
     }
+    for (std::size_t k=0U;k<delivered.size();++k) {
+        merge(whole,compare(Price{delivered[k],before.peak},Price{delivered_[k],after.peak},limits,bounded_));
+    }
     return whole;
 }
 
 // The same two orders by the rules. No exit may pay for one that improved.
-Verdict Planner::weigh(const Price& before,const std::span<const Dates> exits,const Price& after) const {
+Verdict Planner::weigh(const Price& before,const std::span<const Dates> exits,
+                          const std::span<const Dates> delivered,const Price& after) const {
     const Budget limits=stx_priroda::budget(target_);
     const bool relief=homes_==1U;
     Verdict whole=judge(before,after,limits,bounded_,relief);
     for (std::size_t k=0U;k+1U<exits.size();++k) {
         whole=both(whole,judge(Price{exits[k],before.peak},Price{exits_[k],after.peak},limits,bounded_,relief));
+    }
+    for (std::size_t k=0U;k<delivered.size();++k) {
+        whole=both(whole,judge(Price{delivered[k],before.peak},Price{delivered_[k],after.peak},
+                               limits,bounded_,relief));
     }
     return whole;
 }
@@ -459,35 +509,47 @@ Decision Planner::settle() {
     result.bounded=bounded_;
     result.before=present();
     before_=exits_;
+    delivered_before_=delivered_;
+    best_delivered_=delivered_;
     Price best=result.before;
     best_exits_=before_;
     // Each attempt must beat the best so far, so a later one never trades
     // one cost for another. The order is priced afresh, whoever made it.
     bool tried=false;
-    for (const bool own_block_first : {true,false}) {
-        if (source_==Source::planner?tried:(own_block_first && homes_==1U)) continue;
-        if (source_==Source::planner) plan();
-        else ask(own_block_first,result.choices);
+    for (const Attempt attempt : {Attempt::plan,Attempt::own_block_first,Attempt::any_block}) {
+        const bool planning=source_==Source::planner;
+        const bool several=homes_>1U;
+        if (attempt==Attempt::plan && !planning) continue;
+        if (attempt==Attempt::own_block_first && !several) continue;
+        // The engine cannot be told that work must stay above a branch
+        // without making the branch wait for it. Where that matters its
+        // plan competes with the picker's, which can be told.
+        if (attempt==Attempt::any_block && planning && !several) continue;
+        if (attempt==Attempt::plan) plan();
+        else ask(attempt==Attempt::own_block_first,result.choices);
         const Price offered=price(route_);
-        const Verdict verdict=weigh(best,best_exits_,offered);
+        const Verdict verdict=weigh(best,best_exits_,best_delivered_,offered);
         if (!tried) {
             result.proposed=offered;
-            result.movement=against(best,best_exits_,offered);
+            result.movement=against(best,best_exits_,best_delivered_,offered);
             for (Count k=0U;k<route_.size();++k) result.same_order=result.same_order && route_[k]==k;
             result.verdict=verdict;
         }
         tried=true;
         if (verdict!=Verdict::improved) continue;
+        result.by_picker=attempt!=Attempt::plan;
         best=offered;
         best_=route_;
         best_exits_=exits_;
+        best_delivered_=delivered_;
         result.verdict=Verdict::improved;
     }
     if (result.verdict==Verdict::improved) {
         result.proposed=best;
         result.same_order=false;
         exits_=best_exits_;
-        result.movement=against(result.before,before_,best);
+        delivered_=best_delivered_;
+        result.movement=against(result.before,before_,delivered_before_,best);
         route_=best_;
         return result;
     }
