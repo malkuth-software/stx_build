@@ -14,6 +14,8 @@ public:
     void reset(const Window& window,const Blocks& blocks);
     // Whether the base sequence itself stays within the cap.
     [[nodiscard]] bool fits(Pressure cap) const noexcept;
+    // The most the base sequence holds. Read it before anything opens.
+    [[nodiscard]] Pressure crest() const noexcept;
     // Opening the block now would keep both banks within the cap while it
     // and every open block finish. One comparison per bank.
     [[nodiscard]] bool room(Count block,Pressure cap) const noexcept;

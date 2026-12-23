@@ -33,6 +33,10 @@ struct Total {
     std::uint64_t nanoseconds{};
     Count changed{};
     Count best{};
+    // Within the budget. Only the finish of an order that fits is real.
+    Count fits{};
+    Tick real{};
+    Tick floor{};
     // Against ordering by site over the whole window.
     Count wins{};
     Count losses{};
@@ -76,7 +80,7 @@ int run(const int argc,char** argv) {
     Count by_block=0U;
     Count passes=0U;
     Count over=0U;
-    Count slower=0U;
+    Count relieved=0U;
     hierarchy::Level grouped{};
     for (Count s=0U;s<scenes;++s) {
         const Scene scene=stalls_study::plant(shape,seed+s);
@@ -99,11 +103,13 @@ int run(const int argc,char** argv) {
         const std::span<const Bound> given=known?std::span<const Bound>{}:std::span<const Bound>(services);
         std::array<std::vector<Site>,methods> orders{};
         std::array<Tick,methods> finish{};
-        const stalls::Quote incoming=stalls::price(tape,architecture);
+        std::array<Pressure,methods> peak{};
+        const Claim incoming=stalls::price(tape,architecture);
         const Budget limits=budget(architecture);
-        over+=static_cast<Count>(incoming.claim.peak.integer>limits.integer_values ||
-                                 incoming.claim.peak.vector>limits.vector_values);
-        finish[scramble]=incoming.claim.time.lower();
+        over+=static_cast<Count>(incoming.peak.integer>limits.integer_values ||
+                                 incoming.peak.vector>limits.vector_values);
+        finish[scramble]=incoming.time.lower();
+        peak[scramble]=incoming.peak;
         {
             Program program(architecture);
             const Function body=program.add(stx_priroda::Contract{1U,Bank::integer},tape,{});
@@ -113,6 +119,8 @@ int run(const int argc,char** argv) {
             const hierarchy::Record& record=solved.records.at(body.index);
             finish[windows]=record.micro.elapsed;
             finish[islands]=record.regions.elapsed;
+            peak[windows]=record.micro.peak;
+            peak[islands]=record.regions.peak;
             orders[islands]=record.order;
             grouped.proposed+=record.groups.proposed;
             grouped.reordered+=record.groups.reordered;
@@ -129,17 +137,23 @@ int run(const int argc,char** argv) {
             const Clock::time_point stop=Clock::now();
             totals[m].nanoseconds+=static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(stop-start).count());
-            finish[m]=result.after.claim.time.lower();
+            finish[m]=result.after.time.lower();
+            peak[m]=result.after.peak;
             orders[m]=std::move(result.order);
             if (m==block) {
                 by_block+=result.audit.by_block;
-                slower+=result.audit.fits_slower;
+                relieved+=result.audit.relieved;
                 passes+=result.audit.passes;
             }
         }
         for (Count m=0U;m<methods;++m) {
             Total& total=totals[m];
             total.finish+=finish[m];
+            if (fits(peak[m],limits)) {
+                ++total.fits;
+                total.real+=finish[m];
+                total.floor+=scene.floor;
+            }
             total.changed+=static_cast<Count>(finish[m]<finish[scramble]);
             total.best+=static_cast<Count>(finish[m]==scene.floor);
             total.wins+=static_cast<Count>(finish[m]<finish[site]);
@@ -152,15 +166,16 @@ int run(const int argc,char** argv) {
         }
     }
     std::printf("%s sites=%u density=%u %s %u endless=%u seeds=%u+%u floor=%" PRIu64
-                " over_budget=%u fits_but_slower=%u block_orders=%u passes=%.1f\n",argv[1],shape.sites,shape.density,argv[4],sweeps,
-                shape.endless,seed,scenes,floor,over,slower,by_block,static_cast<double>(passes)/scenes);
+                " over_budget=%u relieved=%u block_orders=%u passes=%.1f\n",argv[1],shape.sites,shape.density,argv[4],sweeps,
+                shape.endless,seed,scenes,floor,over,relieved,by_block,static_cast<double>(passes)/scenes);
     std::printf("  islands: %u windows proposed, %u reordered, %u kept\n",
                 grouped.proposed,grouped.reordered,grouped.committed);
     for (Count m=0U;m<methods;++m) {
         if (m==blind && !shape.endless) continue;
         const Total& t=totals[m];
-        std::printf("  %-14s finish %9" PRIu64 "  x%.4f  best %4u  faster %4u  vs-site +%u -%u  vs-repeated +%u -%u  ns/site %.0f",
-                    names[m],t.finish,static_cast<double>(t.finish)/static_cast<double>(floor),t.best,t.changed,
+        std::printf("  %-14s finish %9" PRIu64 "  x%.4f  fits %4u  real x%.4f  best %4u  faster %4u  vs-site +%u -%u  vs-repeated +%u -%u  ns/site %.0f",
+                    names[m],t.finish,static_cast<double>(t.finish)/static_cast<double>(floor),t.fits,
+                    t.fits?static_cast<double>(t.real)/static_cast<double>(t.floor):0.0,t.best,t.changed,
                     t.wins,t.losses,t.gains,t.falls,static_cast<double>(t.nanoseconds)/static_cast<double>(sites));
         if (shape.endless && m!=windows)
             std::printf("  long %" PRIu64 " mixed %" PRIu64,t.longer,t.mixed);

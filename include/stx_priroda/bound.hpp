@@ -52,13 +52,26 @@ private:
 [[nodiscard]] Bound either_path(Bound left,Bound right) noexcept;
 [[nodiscard]] Bound repeat(Bound piece,Visits visits);
 
-// One order's price. Rules 1 and 2 of the project design: neither cost
-// and neither bank may rise, both banks fit the budget, and one falls.
-// An unknown upper cost equals only itself and is never an improvement.
+// One order's price. Stretch is its finish with every delay at its upper
+// cost and a stated long one where there is none.
 struct Claim {
     Bound time;
     Pressure peak{};
+    Tick stretch{};
 };
+
+// Both banks within the budget. A value of unknown bank has no budget.
+[[nodiscard]] bool fits(Pressure peak,Budget limits) noexcept;
+// Registers beyond the budget, both banks together.
+[[nodiscard]] Tick excess(Pressure peak,Budget limits) noexcept;
+
+// Rules 1 and 2 of the project design. An order that fits replaces one
+// that does not, whatever their times. Otherwise nothing may rise: neither
+// cost, nor a bank's excess, nor the stretch if both upper costs are
+// unknown. A peak inside the budget may.
+[[nodiscard]] bool worsens(const Claim& before,const Claim& after,Budget limits) noexcept;
+// Not worse, and something fell. A lower peak counts if no bank paid for
+// it, so no two orders can each improve on the other.
 [[nodiscard]] bool improves(const Claim& before,const Claim& after,Budget limits) noexcept;
 
 } // namespace stx_priroda

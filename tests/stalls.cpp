@@ -191,6 +191,12 @@ void exits(const Tape& tape,const std::vector<Tick>& before,const std::vector<Ti
     }
 }
 
+[[nodiscard]] Pressure beyond(const Pressure peak,const Budget limits) {
+    const Pressure result{std::max(peak.integer,limits.integer_values)-limits.integer_values,
+                          std::max(peak.vector,limits.vector_values)-limits.vector_values,0U};
+    return result;
+}
+
 // One if a new order was adopted.
 Count verify(const Tape& tape,const Architecture architecture,const std::vector<Bound>& services,const Grain grain) {
     const Proposal result=stalls::propose(tape,architecture,grain,services);
@@ -204,25 +210,30 @@ Count verify(const Tape& tape,const Architecture architecture,const std::vector<
     const std::vector<Tick> quick=charges(tape,services,0U);
     const std::vector<Tick> slow=charges(tape,services,stalls::probe(tape,architecture,services));
     const Measured was=replay(tape,architecture,identity(n),quick);
-    same(was,result.before.claim.time.lower(),result.before.claim.peak,"incoming price");
+    same(was,result.before.time.lower(),result.before.peak,"incoming price");
     require(replay(tape,architecture,identity(n),slow).finish==result.before.stretch,"incoming stretch");
     if (result.order.empty()) {
-        require(result.after.claim.time.lower()==was.finish,"unchanged price");
+        require(result.after.time.lower()==was.finish,"unchanged price");
         return 0U;
     }
     const Measured now=replay(tape,architecture,result.order,quick);
-    same(now,result.after.claim.time.lower(),result.after.claim.peak,"new price");
-    exits(tape,was.done,now.done);
+    same(now,result.after.time.lower(),result.after.peak,"new price");
     const Measured late=replay(tape,architecture,result.order,slow);
-    exits(tape,replay(tape,architecture,identity(n),slow).done,late.done);
     const Tick stretch=late.finish;
-    require(stretch==result.after.stretch && stretch<=result.before.stretch,"new stretch");
+    require(stretch==result.after.stretch,"new stretch");
     const Budget limits=budget(architecture);
-    require(now.peak.integer<=limits.integer_values && now.peak.vector<=limits.vector_values,"over budget");
-    require(now.peak.integer<=was.peak.integer && now.peak.vector<=was.peak.vector,"peak rose");
+    const Pressure old=beyond(was.peak,limits);
+    const Pressure over=beyond(now.peak,limits);
+    if (!over.integer && !over.vector && (old.integer || old.vector)) return 1U;
+    require(over.integer<=old.integer && over.vector<=old.vector,"excess rose");
     require(now.finish<=was.finish,"finish rose");
+    require(stretch<=result.before.stretch,"stretch rose");
+    exits(tape,was.done,now.done);
+    exits(tape,replay(tape,architecture,identity(n),slow).done,late.done);
+    const bool fewer=now.peak.integer<=was.peak.integer && now.peak.vector<=was.peak.vector &&
+                     (now.peak.integer<was.peak.integer || now.peak.vector<was.peak.vector);
     const bool fell=now.finish<was.finish || stretch<result.before.stretch ||
-                    now.peak.integer<was.peak.integer || now.peak.vector<was.peak.vector;
+                    over.integer<old.integer || over.vector<old.vector || fewer;
     require(fell,"changed for nothing");
     return 1U;
 }
@@ -301,14 +312,23 @@ void laws() {
     require(improves(base,Claim{a,{3U,2U,0U}},limits),"live values fall");
     require(!improves(base,Claim{Bound::within(4U,9U),base.peak},limits),"upper rose");
     require(!improves(base,Claim{Bound::exact(6U),base.peak},limits),"lower rose");
-    require(!improves(base,Claim{Bound::exact(5U),{5U,2U,0U}},limits),"peak rose");
+    require(improves(base,Claim{Bound::exact(5U),{8U,6U,0U}},limits),"registers inside the budget are free");
+    require(!improves(base,Claim{Bound::exact(1U),{9U,2U,0U}},limits),"left the budget");
+    require(!improves(base,Claim{a,{3U,3U,0U}},limits) && !improves(Claim{a,{3U,3U,0U}},base,limits),
+            "one bank paid for the other");
     require(!improves(base,Claim{Bound::at_least(1U),base.peak},limits),"unknown is no improvement");
-    const Claim open{Bound::at_least(5U),base.peak};
+    const Claim open{Bound::at_least(5U),base.peak,50U};
     require(!improves(open,open,limits),"unknown equals itself");
-    require(improves(open,Claim{Bound::at_least(4U),base.peak},limits),"lower falls beside unknown");
-    const Claim over{Bound::exact(9U),{12U,2U,0U}};
-    require(!improves(over,Claim{Bound::exact(5U),{11U,2U,0U}},limits),"still over budget");
-    require(improves(over,Claim{Bound::exact(5U),{8U,2U,0U}},limits),"fits now");
+    require(improves(open,Claim{Bound::at_least(4U),base.peak,50U},limits),"lower falls beside unknown");
+    require(!improves(open,Claim{Bound::at_least(4U),base.peak,51U},limits),"longer under a long delay");
+    require(!improves(open,Claim{Bound::at_least(5U),base.peak,40U},limits),"stretch alone is no improvement");
+    const Claim over{Bound::exact(9U),{12U,2U,0U},9U};
+    require(improves(over,Claim{Bound::exact(5U),{12U,8U,0U}},limits),"same excess and faster");
+    require(!improves(over,Claim{Bound::exact(5U),{13U,2U,0U}},limits),"excess rose");
+    require(!improves(over,Claim{Bound::exact(5U),{8U,9U,0U}},limits),"excess moved to the other bank");
+    require(!improves(over,Claim{Bound::exact(10U),{9U,2U,0U}},limits),"slower and still over");
+    require(improves(over,Claim{Bound::exact(90U),{8U,8U,0U}},limits),"fits, whatever the time");
+    require(!improves(Claim{Bound::exact(90U),{8U,8U,0U}},over,limits),"never back out of the budget");
 }
 
 // Run one block by itself on the slot counter, with inputs that arrive at
@@ -578,7 +598,9 @@ void levels() {
             const hierarchy::Record& record=deep.records[f];
             const Function id{f};
             require(!plain.records[f].stalls.proposed,"stall level ran unasked");
-            require(record.strands.elapsed<=record.regions.elapsed,"stall level rose");
+            const Budget limits=budget(architecture);
+            require(record.strands.elapsed<=record.regions.elapsed ||
+                    (!fits(record.regions.peak,limits) && fits(record.strands.peak,limits)),"stall level rose");
             // The price of a body is its own work and each child once per call.
             Bound cost=Bound::exact(record.selected.elapsed-record.child_after);
             if (seed%4U==3U && f==1U) cost=Bound::at_least(cost.lower());

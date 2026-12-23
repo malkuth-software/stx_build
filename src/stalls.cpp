@@ -31,8 +31,10 @@ struct Trace {
     Pressure peak{};
 };
 
-[[nodiscard]] Pressure lower_of(const Pressure a,const Budget b) noexcept {
-    const Pressure result{std::min(a.integer,b.integer_values),std::min(a.vector,b.vector_values),0U};
+// The budget, or in each bank the peak that already exceeds it.
+[[nodiscard]] Pressure ceiling(const Pressure peak,const Budget limits) noexcept {
+    const Pressure result{std::max(peak.integer,limits.integer_values),
+                          std::max(peak.vector,limits.vector_values),0U};
     return result;
 }
 
@@ -42,11 +44,11 @@ struct Trace {
 }
 
 [[nodiscard]] Claim claim(const Dates finish,const bool bounded,const Pressure peak) {
-    if (!bounded) return Claim{Bound::at_least(finish.minimum),peak};
+    if (!bounded) return Claim{Bound::at_least(finish.minimum),peak,finish.padded};
     // Dates count from the start of a window. A late start on the long clock
     // can leave less to wait for inside, so its finish is not always larger.
     const Tick highest=std::max(finish.padded,finish.minimum);
-    return Claim{Bound::within(finish.minimum,highest-finish.minimum),peak};
+    return Claim{Bound::within(finish.minimum,highest-finish.minimum),peak,finish.padded};
 }
 
 // The state of one pass over a window: Ready keeps both clocks, Residency
@@ -151,6 +153,12 @@ public:
     // earliest launch, then the least delay still uncovered, then the most
     // work remaining, then incoming order. False, and no trace, if the base
     // sequence itself needs more than the cap. Call walk first.
+    // The most the base sequence of these blocks holds.
+    [[nodiscard]] Pressure crest(const Blocks& blocks) {
+        reserve_.reset(window_,blocks);
+        return reserve_.crest();
+    }
+
     [[nodiscard]] bool arrange(const Blocks& blocks,const Pressure cap,const Tick lead,Trace& trace) {
         reserve_.reset(window_,blocks);
         if (!reserve_.fits(cap)) return false;
@@ -564,7 +572,8 @@ struct Best {
 
 class Search final {
 public:
-    Search(const Window& window,const Budget limits) : window_(window),limits_(limits),solver_(window) {}
+    Search(const Window& window,const Budget limits,const bool relief) :
+        window_(window),limits_(limits),solver_(window),relief_(relief) {}
 
     void run(const Grain grain,Audit& audit) {
         const Count n=window_.size();
@@ -573,7 +582,7 @@ public:
         solver_.walk(sequence,incoming_);
         ++audit.passes;
         best_.trace=incoming_;
-        cap_=lower_of(incoming_.peak,limits_);
+        cap_=ceiling(Pressure{},limits_);
         if (settled()) return;
         // The longest wait anything here can cause and has a bound. Four of
         // them leave room to keep several strands in flight.
@@ -586,8 +595,25 @@ public:
         leads_={unlimited,longest,4U*longest};
         // First by single sites, over the incoming order and over the one
         // that holds the least.
-        round(Blocks::singles(window_,sequence),Source::site,audit);
-        round(Blocks::singles(window_,depth_first(window_)),Source::site,audit);
+        const Blocks given=Blocks::singles(window_,sequence);
+        const Blocks deep=Blocks::singles(window_,depth_first(window_));
+        round(given,Source::site,audit);
+        round(deep,Source::site,audit);
+        if (!fits(best_.trace.peak,limits_)) {
+            // Neither base fits. Hold no more than the one that holds less,
+            // and if that finds nothing, no more than the incoming order.
+            const Pressure crest=ceiling(solver_.crest(deep),limits_);
+            const Pressure old=ceiling(incoming_.peak,limits_);
+            if (within(crest,old)) {
+                cap_=crest;
+                round(deep,Source::site,audit);
+            }
+            if (best_.source==Source::incoming) {
+                cap_=old;
+                round(given,Source::site,audit);
+            }
+            cap_=ceiling(best_.trace.peak,limits_);
+        }
         if (grain==Grain::site || best_.source==Source::incoming) return;
         // Then by blocks of the best order so far. Its waits are the ones
         // left to fill. Whole strands carry their waits along. When they no
@@ -611,7 +637,7 @@ public:
         }
     }
     [[nodiscard]] const Best& best() const noexcept { return best_; }
-    [[nodiscard]] bool only_slower() const noexcept { return slower_ && best_.source==Source::incoming; }
+    [[nodiscard]] const Trace& incoming() const noexcept { return incoming_; }
 
 private:
     // What the work after an open end can observe: when each kind of site
@@ -660,21 +686,30 @@ private:
         }
         return exit;
     }
-    [[nodiscard]] bool late() {
-        if (window_.drained()) return false;
+    static void add(Tick& sum,const Dates date) noexcept { sum+=date.minimum+date.padded; }
+    // How the candidate's exits compare with the incoming ones. Later if
+    // any is, whatever the others gain. Total orders two that are not.
+    struct Exits { bool later{}; bool earlier{}; Tick total{}; };
+    [[nodiscard]] Exits leaving() {
+        Exits result{};
+        if (window_.drained()) return result;
         const Exit old=leave(incoming_,old_dates_);
         const Exit now=leave(candidate_,new_dates_);
-        bool result=after(now.stored,old.stored) || after(now.accessed,old.accessed);
-        for (std::size_t lane=0U;lane<3U;++lane) result|=after(now.lanes[lane],old.lanes[lane]);
-        for (Count i=0U;i<window_.size();++i)
-            result|=window_.kept(i) && after(new_dates_[i],old_dates_[i]);
+        result.later=after(now.stored,old.stored) || after(now.accessed,old.accessed);
+        for (std::size_t lane=0U;lane<3U;++lane) result.later|=after(now.lanes[lane],old.lanes[lane]);
+        for (Count i=0U;i<window_.size();++i) {
+            if (!window_.kept(i)) continue;
+            result.later|=after(new_dates_[i],old_dates_[i]);
+            result.earlier|=after(old_dates_[i],new_dates_[i]);
+            add(result.total,new_dates_[i]);
+        }
         return result;
     }
 
     // No order can finish before the clock's own lower bound.
     [[nodiscard]] bool settled() const noexcept {
         const bool result=window_.certain() && best_.trace.finish.minimum==solver_.floor() &&
-                          within(best_.trace.peak,lower_of(best_.trace.peak,limits_));
+                          fits(best_.trace.peak,limits_);
         return result;
     }
     void round(const Blocks& blocks,const Source source,Audit& audit) {
@@ -687,19 +722,26 @@ private:
             consider(source);
         }
     }
-    void consider(const Source source) {
+    [[nodiscard]] bool better(const Exits& exits) const {
         const Claim before=claim(incoming_.finish,window_.bounded(),incoming_.peak);
         const Claim after=claim(candidate_.finish,window_.bounded(),candidate_.peak);
-        if (late() || !improves(before,after,limits_) || candidate_.finish.padded>incoming_.finish.padded) {
-            slower_|=within(candidate_.peak,cap_) && !within(incoming_.peak,cap_);
-            return;
-        }
-        const Tick now=score(candidate_);
-        const Tick held=score(best_.trace);
-        const Count values=candidate_.peak.integer+candidate_.peak.vector;
-        const Count kept=best_.trace.peak.integer+best_.trace.peak.vector;
-        const bool first=best_.source==Source::incoming;
-        if (!first && (now>held || (now==held && values>=kept))) return;
+        const bool unreal=fits(candidate_.peak,limits_) && !fits(incoming_.peak,limits_);
+        if (unreal && relief_) return improves(before,after,limits_);
+        // The exits of an order that fits are as real as its finish.
+        if (exits.later || candidate_.finish.minimum>incoming_.finish.minimum ||
+            candidate_.finish.padded>incoming_.finish.padded) return false;
+        if (improves(before,after,limits_)) return true;
+        const bool result=exits.earlier && !worsens(before,after,limits_);
+        return result;
+    }
+    void consider(const Source source) {
+        const Exits exits=leaving();
+        if (!better(exits)) return;
+        // Least excess, then time, then the exits, then registers.
+        const std::array<Tick,4> now{excess(candidate_.peak,limits_),score(candidate_),exits.total,
+                                     Tick{candidate_.peak.integer}+candidate_.peak.vector};
+        if (best_.source!=Source::incoming && !(now<held_)) return;
+        held_=now;
         std::swap(best_.trace,candidate_);
         best_.source=source;
     }
@@ -714,7 +756,8 @@ private:
     Best best_{};
     std::vector<Dates> old_dates_{};
     std::vector<Dates> new_dates_{};
-    bool slower_{};
+    std::array<Tick,4> held_{};
+    bool relief_{};
 };
 
 [[nodiscard]] Tape stretched(const Tape& tape,const Architecture architecture,
@@ -728,7 +771,7 @@ private:
     return result;
 }
 
-[[nodiscard]] Quote quote(const Tape& tape,const Encoder& model,const Architecture architecture,
+[[nodiscard]] Claim quote(const Tape& tape,const Encoder& model,const Architecture architecture,
                           const std::span<const Bound> services) {
     const Summary summary=model.summary();
     bool bounded=summary.work.unknown_calls==0U;
@@ -738,18 +781,19 @@ private:
         const Encoder slow(stretched(tape,architecture,services),architecture);
         stretch=slow.summary().finish;
     }
-    const Quote result{claim(Dates{summary.finish,stretch},bounded,summary.peak),stretch};
+    const Claim result=claim(Dates{summary.finish,stretch},bounded,summary.peak);
     return result;
 }
 } // namespace
 
-Quote price(const Tape& tape,const Architecture architecture,const std::span<const Bound> services) {
+Claim price(const Tape& tape,const Architecture architecture,const std::span<const Bound> services) {
     const Encoder model(tape,architecture);
     return quote(tape,model,architecture,services);
 }
 
 std::vector<Site> plan(const Tape& tape,const Encoder& baseline,const Architecture architecture,
-                       const std::span<const Bound> services,const Grain grain,Audit& audit) {
+                       const std::span<const Bound> services,const Grain grain,Audit& audit,
+                       const bool relief) {
     const Count n=static_cast<Count>(tape.code.size());
     const Budget limits=budget(architecture);
     Frame frame(tape,architecture,services);
@@ -771,10 +815,12 @@ std::vector<Site> plan(const Tape& tape,const Encoder& baseline,const Architectu
                 ++audit.refused;
             }
             if (window) {
-                Search search(*window,limits);
+                Search search(*window,limits,relief);
                 search.run(grain,audit);
                 const Best& best=search.best();
-                audit.fits_slower+=static_cast<Count>(search.only_slower());
+                const bool over=!fits(search.incoming().peak,limits);
+                audit.over+=static_cast<Count>(over);
+                audit.relieved+=static_cast<Count>(over && fits(best.trace.peak,limits));
                 if (best.source!=Source::incoming) {
                     if (order.empty()) {
                         order.resize(n);
@@ -794,27 +840,40 @@ std::vector<Site> plan(const Tape& tape,const Encoder& baseline,const Architectu
 Proposal propose(const Tape& tape,const Architecture architecture,const Grain grain,
                  const std::span<const Bound> services) {
     const Encoder baseline(tape,architecture);
-    const Quote before=quote(tape,baseline,architecture,services);
+    const Claim before=quote(tape,baseline,architecture,services);
+    const Budget limits=budget(architecture);
     Proposal result{{},before,before};
-    std::vector<Site> order=plan(tape,baseline,architecture,services,grain,result.audit);
-    if (order.empty()) return result;
-    const Tape next=rearranged(tape,order);
-    std::vector<Bound> moved{};
-    if (!services.empty()) {
-        moved.reserve(services.size());
-        for (const Site from : order) moved.push_back(services[from.index]);
+    // A window may finish later in order to fit. If another one still does
+    // not, the tape as a whole gains nothing it may be slower for. Then
+    // plan once more with no window finishing later.
+    for (const bool relief : {true,false}) {
+        result.audit=Audit{};
+        std::vector<Site> order=plan(tape,baseline,architecture,services,grain,result.audit,relief);
+        if (order.empty()) break;
+        const Tape next=rearranged(tape,order);
+        std::vector<Bound> moved{};
+        if (!services.empty()) {
+            moved.reserve(services.size());
+            for (const Site from : order) moved.push_back(services[from.index]);
+        }
+        const Encoder model(next,architecture);
+        const Claim after=quote(next,model,architecture,moved);
+        if (!improves(before,after,limits)) continue;
+        bool later=false;
+        if (fits(before.peak,limits) || !fits(after.peak,limits)) {
+            later=exits_later(tape,baseline,model,order);
+            if (!services.empty()) {
+                const Encoder old(stretched(tape,architecture,services),architecture);
+                const Encoder slow(stretched(next,architecture,moved),architecture);
+                later|=exits_later(tape,old,slow,order);
+            }
+            later|=after.stretch>before.stretch;
+        }
+        if (later) continue;
+        result.after=after;
+        result.order=std::move(order);
+        break;
     }
-    const Encoder model(next,architecture);
-    const Quote after=quote(next,model,architecture,moved);
-    bool later=exits_later(tape,baseline,model,order);
-    if (!services.empty()) {
-        const Encoder old(stretched(tape,architecture,services),architecture);
-        const Encoder slow(stretched(next,architecture,moved),architecture);
-        later|=exits_later(tape,old,slow,order);
-    }
-    if (later || !improves(before.claim,after.claim,budget(architecture)) || after.stretch>before.stretch) return result;
-    result.after=after;
-    result.order=std::move(order);
     return result;
 }
 

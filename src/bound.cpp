@@ -91,19 +91,51 @@ Bound repeat(const Bound piece,const Visits visits) {
     return Bound::within(lower,highest-lower);
 }
 
-bool improves(const Claim& before,const Claim& after,const Budget limits) noexcept {
+namespace {
+[[nodiscard]] Count beyond(const Count live,const Count limit) noexcept {
+    const Count over=std::max(live,limit)-limit;
+    return over;
+}
+} // namespace
+
+bool fits(const Pressure peak,const Budget limits) noexcept {
+    const bool result=peak.integer<=limits.integer_values && peak.vector<=limits.vector_values;
+    return result;
+}
+
+Tick excess(const Pressure peak,const Budget limits) noexcept {
+    const Tick total=Tick{beyond(peak.integer,limits.integer_values)}+beyond(peak.vector,limits.vector_values);
+    return total;
+}
+
+bool worsens(const Claim& before,const Claim& after,const Budget limits) noexcept {
     const Pressure& old=before.peak;
     const Pressure& now=after.peak;
-    if (now.unresolved || now.integer>limits.integer_values || now.vector>limits.vector_values) return false;
-    if (now.integer>old.integer || now.vector>old.vector) return false;
-    if (after.time.lower()>before.time.lower()) return false;
+    if (now.unresolved>old.unresolved) return true;
+    // A time that needs missing registers is not a real time.
+    if (fits(now,limits) && !fits(old,limits)) return false;
+    if (beyond(now.integer,limits.integer_values)>beyond(old.integer,limits.integer_values) ||
+        beyond(now.vector,limits.vector_values)>beyond(old.vector,limits.vector_values)) return true;
+    if (after.time.lower()>before.time.lower()) return true;
     const std::optional<Tick> was=before.time.upper();
     const std::optional<Tick> is=after.time.upper();
-    if (was && !is) return false;
-    if (was && is && *is>*was) return false;
-    const bool ceiling_falls=is && (!was || *is<*was);
-    const bool better=ceiling_falls || after.time.lower()<before.time.lower() ||
-                      now.integer<old.integer || now.vector<old.vector;
-    return better;
+    if (was && !is) return true;
+    if (was && is) return *is>*was;
+    const bool longer=!was && !is && after.stretch>before.stretch;
+    return longer;
+}
+
+bool improves(const Claim& before,const Claim& after,const Budget limits) noexcept {
+    if (worsens(before,after,limits)) return false;
+    const Pressure& old=before.peak;
+    const Pressure& now=after.peak;
+    if (excess(now,limits)<excess(old,limits)) return true;
+    if (after.time.lower()<before.time.lower()) return true;
+    const std::optional<Tick> was=before.time.upper();
+    const std::optional<Tick> is=after.time.upper();
+    if (is && (!was || *is<*was)) return true;
+    const bool fewer=now.integer<=old.integer && now.vector<=old.vector &&
+                     (now.integer<old.integer || now.vector<old.vector);
+    return fewer;
 }
 } // namespace stx_priroda

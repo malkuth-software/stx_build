@@ -9,7 +9,7 @@ namespace stx_priroda::stalls {
 // cost is linear in sites and edges, apart from one sort and a logarithm
 // in the queue and in the storage ledger.
 inline constexpr Count maximum_levels=4U;
-inline constexpr Count maximum_passes=1U+3U*(2U+maximum_levels);
+inline constexpr Count maximum_passes=1U+3U*(4U+maximum_levels);
 inline constexpr Count attention=4U;
 
 // Site orders single instructions. Repeated gives the instruction level
@@ -30,30 +30,26 @@ struct Audit {
     // Orders that passed the cap although their base sequence did not. The
     // storage ledger promises there are none.
     Count overruns{};
-    // Windows over budget where an order that fits was found but is slower.
-    Count fits_slower{};
-};
-
-struct Quote {
-    Claim claim;
-    // Finish at every upper cost, with probe for each unknown one. The new
-    // order may not raise it. It is never counted as an improvement.
-    Tick stretch{};
+    // Windows over budget, and those of them that now fit.
+    Count over{};
+    Count relieved{};
 };
 
 struct Proposal {
     // New position to original site. Empty means unchanged.
     std::vector<Site> order{};
-    Quote before;
-    Quote after;
+    Claim before;
+    Claim after;
     Audit audit{};
 };
 
 // Orders every window of a tape. Services is empty, or one Bound per site
 // whose lower cost is the site's charge. The model behind baseline must be
-// the encoding of the same tape. Nothing is committed here.
+// the encoding of the same tape. Nothing is committed here. Without relief
+// no window may finish later, even to fit the budget.
 [[nodiscard]] std::vector<Site> plan(const Tape& tape,const Encoder& baseline,Architecture architecture,
-                                     std::span<const Bound> services,Grain grain,Audit& audit);
+                                     std::span<const Bound> services,Grain grain,Audit& audit,
+                                     bool relief=true);
 
 // Plans, replays the whole tape on both clocks and keeps the new order
 // only if it improves the price of the incoming one.
@@ -71,6 +67,6 @@ struct Proposal {
 [[nodiscard]] Tape rearranged(const Tape& tape,std::span<const Site> order);
 
 // Prices one order of a tape as it stands.
-[[nodiscard]] Quote price(const Tape& tape,Architecture architecture,std::span<const Bound> services={});
+[[nodiscard]] Claim price(const Tape& tape,Architecture architecture,std::span<const Bound> services={});
 
 } // namespace stx_priroda::stalls

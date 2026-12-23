@@ -172,6 +172,11 @@ bool Reserve::fits(const Pressure cap) const noexcept {
     return result;
 }
 
+Pressure Reserve::crest() const noexcept {
+    const Pressure result{static_cast<Count>(top_[1].integer),static_cast<Count>(top_[1].vector),0U};
+    return result;
+}
+
 bool Reserve::grows(const Count block) const noexcept {
     const bool result=change_[block].integer>0 || change_[block].vector>0;
     return result;

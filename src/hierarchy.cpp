@@ -132,11 +132,24 @@ struct Pricing {
     std::optional<Encoder> revised{};
 };
 
+// The strand level follows rule 2 of the project design, where registers
+// inside the budget are free. The older levels keep their stricter test.
+[[nodiscard]] bool approve(const Price& before,const Price& after,const Plan& plan) {
+    const bool save=plan.storage==Storage::save_across_calls;
+    if (save && (after.frames.integer_pairs>before.frames.integer_pairs ||
+                 after.frames.vector_pairs>before.frames.vector_pairs)) return false;
+    const Claim old{Bound::exact(before.elapsed),save?before.frames.local_peak:before.peak,before.elapsed};
+    const Claim now{Bound::exact(after.elapsed),save?after.frames.local_peak:after.peak,after.elapsed};
+    return improves(old,now,plan.limits);
+}
+
 // Replay a proposed layout in full and keep it only if it improves.
-void adopt(const Plan& plan,Layout& alternative,Layout& current,Pricing& models,Price& price,Level& counters) {
+void adopt(const Plan& plan,const bool strand,Layout& alternative,Layout& current,Pricing& models,
+           Price& price,Level& counters) {
     Encoder expanded(alternative.tape,plan.arch);
     const Price candidate=measure(alternative.tape,expanded,alternative.links,plan.result.records,false,plan.limits);
-    if (!accept(price,candidate,plan.limits,plan.storage)) return;
+    const bool better=strand?approve(price,candidate,plan):accept(price,candidate,plan.limits,plan.storage);
+    if (!better) return;
     models.revised=std::move(expanded);
     current=std::move(alternative);
     price=candidate;
@@ -149,7 +162,7 @@ void attempt(const Plan& plan,const Phase phase,Layout& current,Pricing& models,
     const Encoder& initial=models.revised?*models.revised:models.original;
     detail::propose(current,initial,plan.arch,phase,counters,alternative);
     if (!counters.reordered) return;
-    adopt(plan,alternative,current,models,price,counters);
+    adopt(plan,false,alternative,current,models,price,counters);
 }
 
 // Order whole windows by strands. Calls and other drains bound them.
@@ -163,8 +176,10 @@ void strands(const Plan& plan,Layout& current,Pricing& models,Price& price,Level
     if (order.empty()) return;
     Layout alternative{};
     detail::apply(current,order,alternative);
-    if (stalls::exits_later(current.tape,initial,Encoder(alternative.tape,plan.arch),order)) return;
-    adopt(plan,alternative,current,models,price,counters);
+    const Encoder next(alternative.tape,plan.arch);
+    const bool unreal=!fits(initial.summary().peak,plan.limits) && fits(next.summary().peak,plan.limits);
+    if (!unreal && stalls::exits_later(current.tape,initial,next,order)) return;
+    adopt(plan,true,alternative,current,models,price,counters);
 }
 
 // Every call drains the clock, so work here and each call add.
@@ -215,9 +230,12 @@ void visit(const Plan& plan,const Function id,const std::span<const Hint> hints)
             op.kind=Kind::ordered_call;
             ++record.tightened_calls;
         }
-        if (op.charge<child.original.elapsed || child.selected.elapsed>child.original.elapsed)
+        // Only the strand level may choose a slower body, to make it fit.
+        if (op.charge<child.original.elapsed ||
+            (plan.depth==Depth::islands && child.selected.elapsed>child.original.elapsed))
             throw std::logic_error("bad child price");
-        op.charge-=child.original.elapsed-child.selected.elapsed;
+        op.charge-=child.original.elapsed;
+        op.charge+=child.selected.elapsed;
         record.child_before+=child.original.elapsed;
         record.child_after+=child.selected.elapsed;
         record.depth=std::max(record.depth,child.depth+1U);
