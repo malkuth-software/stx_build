@@ -105,7 +105,7 @@ namespace {
 
 bool Sinker::twinned(const Instruction& op,const BasicBlock& block,const Index side) const {
     if (!op.getNumOperands()) return false;
-    for (const llvm::User* user : op.getOperand(0U)->users()) {
+    for (const llvm::User* user : (*op.getOperand(0U)).users()) {
         const Instruction* other=llvm::dyn_cast<Instruction>(user);
         if (other && other!=&op && (*other).getParent()==&block && compares_alike(op,*other)) return true;
         if (!other || other==&op || !(*other).isIdenticalTo(&op)) continue;
