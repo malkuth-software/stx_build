@@ -1,0 +1,253 @@
+# Who assigns the registers, on twelve Clang files (docs/registers.md).
+#
+# usage: registers.py static [--verify] | time [rounds]
+#   static  every file under the four versions: static instructions by kind
+#           from the objects, and per function the allocator's copies,
+#           spills and reloads, who allocated it, and the callee-saved
+#           registers it writes (the study pass of registers.cpp). With
+#           --verify LLVM's machine verifier runs after every pass.
+#   time    the compiler's own retired instructions and cycles per file
+#           (the measure tool of the earlier judge), without study output.
+#
+# The versions are order x allocator. Stock order is STX_SHAPING=demands,
+# which prices and moves nothing, as in the earlier why.py; Priroda's order
+# adds the machine stage. Run on the M4 with env.sh sourced.
+import collections,json,os,re,shlex,subprocess,sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+W=Path(os.environ['W']); S=Path(os.environ['STOCK']); CC=Path(os.environ.get('REGISTERS_CC',str(W/'shaper/clang-23'))); OUT=W/os.environ.get('REGISTERS_OUT','study'); OUT.mkdir(exist_ok=True)
+INDEX='/Volumes/Storage/priroda/boot/work/feedback/index.bin'
+MEASURE='/Volumes/Storage/priroda/boot/work/pmu/measure'
+WANT=['Lex/Lexer.cpp','Lex/PPExpressions.cpp','Basic/Diagnostic.cpp','Parse/ParseExpr.cpp','CodeGen/CGExpr.cpp',
+      'Support/APInt.cpp','Analysis/ValueTracking.cpp','IR/Verifier.cpp','CodeGen/MachineScheduler.cpp','AST/Decl.cpp',
+      'Sema/SemaStmt.cpp','MC/MCAssembler.cpp']
+# Orders: off is no machine stage; before is the machine stage as it was
+# before 2026-12-23 (incoming order kept where the plan lost, moves not
+# priced); a lets LLVM order the regions the plan does not win; b also
+# refuses plans that cost the allocator moves; the default is the current
+# machine stage.
+# c places backwards and slides in place of the engine's planner, with the
+# attempts spent where the pressure is (c-even: spread evenly).
+ORDER={'off':dict(STX_SHAPING='demands'),
+       'before':dict(STX_SHAPING='demands',STX_READY='live',STX_STUDY='astra,keep-incoming,moves-free'),
+       'a':dict(STX_SHAPING='demands',STX_READY='live',STX_STUDY='astra,moves-free'),
+       'b':dict(STX_SHAPING='demands',STX_READY='live',STX_STUDY='astra'),
+       'c':dict(STX_SHAPING='demands',STX_READY='live',STX_STUDY='no-bunch',STX_SLIDE_PROFILE='1'),
+       'c-even':dict(STX_SHAPING='demands',STX_READY='live',STX_STUDY='no-bunch,slide-even',STX_SLIDE_PROFILE='1'),
+       'd':dict(STX_SHAPING='demands',STX_READY='live',STX_SLIDE_PROFILE='1')}
+KINDS=['copy','pair','subs','fusion']
+ALLOC={'greedy':{},'own':dict(STX_REGISTERS='own')}
+PICK=[x.split(':')[1].split(',') for x in sys.argv[2:] if x.startswith('versions:')]
+VERSIONS=[tuple(v.split('+')) for v in PICK[0]] if PICK else [('off','greedy'),('before','greedy'),('a','greedy'),('b','greedy'),('c','greedy'),('c-even','greedy')]
+db=json.loads((S/'compile_commands.json').read_text())
+ROWS={w:[x for x in db if x['file'].endswith('/lib/'+w)][0] for w in WANT}
+clean={k:v for k,v in os.environ.items() if not k.startswith('STX_')}
+# Study switches given as NAME=value on the command line join every job.
+EXTRA=dict(x.split('=',1) for x in sys.argv[2:] if '=' in x and not x.startswith('versions:'))
+TAG=''.join('-'+v for v in EXTRA.values())
+
+
+def command(w,out,extra):
+    r=ROWS[w]; c=shlex.split(r['command'])
+    c[c.index('-o')+1]=str(out); c[0]=str(CC); c[1:1]=['--driver-mode=g++','-resource-dir',str(S/'lib/clang/23')]
+    return [*c,*extra],r['directory']
+
+
+def environment(o,a,stats,tag):
+    # The IR stage writes its counters into a directory of its own per job.
+    st=OUT/('st-'+tag); st.mkdir(exist_ok=True)
+    e=dict(clean,STX_NESTED=INDEX,STX_SHAPE_STATS=str(st),**ORDER[o],**ALLOC[a],**EXTRA)
+    if stats: e['STX_REGISTERS_STATS']='1'
+    return e
+
+
+def kinds(obj):
+    d=subprocess.run(['llvm-objdump','-d','--no-show-raw-insn','--no-leading-addr',obj],capture_output=True,text=True,check=True).stdout
+    ops=collections.Counter()
+    for line in d.splitlines():
+        t=line.split()
+        if not t or t[0].endswith(':') or line.startswith('Disassembly') or line.startswith('<'): continue
+        mn=t[0]
+        if mn=='mov' and len(t)>2 and t[2].rstrip(',').startswith(('x','w')) and t[1][0] in 'xw': mn='mov reg'
+        if mn=='fmov' and len(t)>2 and t[1][0] in 'dsh' and t[2][0] in 'dsh': mn='fmov reg'
+        if mn in('str','stur','ldr','ldur','stp','ldp') and 'sp' in line.split('[')[-1][:4]: mn+=' [sp]'
+        ops[mn]+=1
+    return ops
+
+
+def static(job):
+    w,o,a,verify=job
+    obj=OUT/f"{w.replace('/','_')}.{o}.{a}.o"
+    c,d=command(w,obj,['-mllvm','-verify-machineinstrs'] if verify else [])
+    p=subprocess.run(['nice',*c],cwd=d,env=environment(o,a,True,obj.stem),capture_output=True,text=True)
+    if p.returncode: raise RuntimeError(f'{w} {o} {a} failed:\n'+p.stderr[-4000:])
+    functions={}; totals={}; slide=collections.Counter(); spread=collections.Counter(); per={}
+    for line in p.stderr.splitlines():
+        t=line.split()
+        if t and t[0]=='SLIDE':
+            bar=t.index('|')
+            n,budget,att,acc,hot,cold,start,finish,verdict=(int(x) for x in t[3:bar])
+            if bar+1<len(t) and t[bar+1]=='bunch':
+                end=t.index('|',bar+1)
+                fields=t[bar+2:end]
+                for kind,group in zip(KINDS,fields[:4]):
+                    for name,x in zip(('offered','bound','taken','size','order','cycle'),group.split(',')):
+                        slide[f'bunch {kind} {name}']+=int(x)
+                slide['cars']+=int(fields[4]); slide['members']+=int(fields[5]); slide['vanishing']+=int(fields[6])
+                bar=end
+            slide.update(regions=1,budget=budget,attempts=att,accepted=acc,hot=hot,cold=cold,start=start,finish=finish,won=int(verdict==0))
+            f=per.setdefault(t[1],collections.Counter()); f.update(regions=1,attempts=att,accepted=acc)
+            for pt in t[bar+1:]:
+                live,over,wait,score,tries=(int(x) for x in pt.split(','))
+                b='flat 0-1' if score<2 else 'warm 2-3' if score<4 else 'hot 4-7' if score<8 else 'peak 8+'
+                spread[(b,'places')]+=1; spread[(b,'tries')]+=tries
+                f.update(places=1,over=int(over>0),wait=wait)
+            continue
+        if t and t[0]=='STX-ALLOC':
+            at=t.index('csr')
+            functions[t[2]]=dict(who=t[1],copies=int(t[3]),spills=int(t[4]),reloads=int(t[5]),folded_spills=int(t[6]),
+                                 folded_reloads=int(t[7]),weighted_copies=int(t[8]),weighted_spills=int(t[9]),
+                                 weighted_reloads=int(t[10]),csr=t[at+1:])
+        elif t and t[0]=='STX-REGISTERS':
+            for k,v in zip(t[1::2],t[2::2]): totals[k]=totals.get(k,0)+int(v)
+        elif t and t[0]=='STX-MOVES':
+            for k,v in zip(t[1::2],t[2::2]): totals['moves_'+k]=totals.get('moves_'+k,0)+int(v)
+        elif t and t[0]=='STX-REGISTERS-ABANDONED':
+            totals.setdefault('abandoned_list',[]).append(t[1:])
+    return dict(file=w,order=o,alloc=a,kinds=kinds(obj),functions=functions,totals=totals,slide=dict(slide),
+                spread={f'{k[0]}|{k[1]}':v for k,v in spread.items()},per={k:dict(v) for k,v in per.items()},
+                digest=subprocess.check_output(['shasum','-a','256',obj],text=True).split()[0])
+
+
+def timed(job):
+    w,o,a,k=job
+    obj=OUT/f"t-{w.replace('/','_')}.{o}.{a}.{k}.o"; cnt=Path(str(obj)+'.counter')
+    obj.unlink(missing_ok=True); cnt.unlink(missing_ok=True)
+    c,d=command(w,obj,[])
+    subprocess.run([MEASURE,*c],cwd=d,env=environment(o,a,False,obj.stem),check=True,capture_output=True)
+    f=cnt.read_text().split(); obj.unlink(); cnt.unlink()
+    return dict(file=w,order=o,alloc=a,round=k,instructions=int(f[1]),cycles=int(f[2]))
+
+
+def pct(a,b): return 100.0*(a/b-1.0) if b else 0.0
+
+
+def report_static(res):
+    K={v:collections.Counter() for v in VERSIONS}; A={v:collections.Counter() for v in VERSIONS}
+    T={v:collections.Counter() for v in VERSIONS}; F={}
+    for r in res:
+        v=(r['order'],r['alloc']); K[v].update(r['kinds'])
+        for k,x in r['totals'].items():
+            if k!='abandoned_list': T[v][k]+=x
+        for name,f in r['functions'].items():
+            F[(v,r['file'],name)]=f
+            for k in('copies','spills','reloads','folded_spills','folded_reloads','weighted_copies','weighted_spills','weighted_reloads'):
+                A[v][(f['who'],k)]+=f[k]
+            A[v][(f['who'],'functions')]+=1
+    base=VERSIONS[0]; tb=sum(K[base].values())
+    print('static instructions, all twelve objects')
+    print(f"{'':24}"+''.join(f"{o+'+'+a:>18}" for o,a in VERSIONS))
+    print(f"{'total':24}"+''.join(f"{sum(K[v].values()):>10} {pct(sum(K[v].values()),tb):+6.2f}%" for v in VERSIONS))
+    fixed=['mov reg','subs','cmp','ldp','stp','ldp [sp]','stp [sp]','ldr [sp]','str [sp]','nop']
+    for k in fixed: print(f"{k:24}"+''.join(f"{K[v][k]:>10} {K[v][k]-K[base][k]:+7}" for v in VERSIONS))
+    print('  largest other changes')
+    keys=[k for k in sorted(set().union(*K.values()),key=lambda k:-max(abs(K[v][k]-K[base][k]) for v in VERSIONS)) if k not in fixed][:10]
+    for k in keys: print(f"{k:24}"+''.join(f"{K[v][k]:>10} {K[v][k]-K[base][k]:+7}" for v in VERSIONS))
+    print('\nallocator counts by who allocated the function (greedy counts its remarks the same way)')
+    for v in VERSIONS:
+        for who in('greedy','own','abandoned'):
+            n=A[v][(who,'functions')]
+            if not n: continue
+            print(f"  {v[0]+'+'+v[1]:16} {who:9} functions {n:6}  "+'  '.join(f"{k} {A[v][(who,k)]}" for k in('copies','spills','reloads','folded_spills','folded_reloads'))
+                  +'  weighted (visits per entry) '+'  '.join(f"{k[9:]} {A[v][(who,k)]/256:.1f}" for k in('weighted_copies','weighted_spills','weighted_reloads')))
+    print('\nmachine stage: winning plans priced for moves, refused, moves counted (plan, LLVM-like reference)')
+    for v in VERSIONS:
+        t=T[v]
+        if t['moves_regions']: print(f"  {v[0]+'+'+v[1]:16} regions {t['moves_regions']} refused {t['moves_refused']} planned {t['moves_planned']} reference {t['moves_reference']}")
+    print('\nslide: budget and attempts, and how the attempts spread against the pressure score of the places')
+    for v in VERSIONS:
+        S=collections.Counter(); P=collections.Counter()
+        for r in res:
+            if (r['order'],r['alloc'])!=v: continue
+            S.update(r.get('slide',{})); P.update(r.get('spread',{}))
+        if not S: continue
+        if S['cars']:
+            print(f"  {v[0]+'+'+v[1]:16} cars {S['cars']} members {S['members']} copies priced as vanishing {S['vanishing']}")
+            for kind in KINDS:
+                print(f"      {kind:7} "+' '.join(f"{name} {S[f'bunch {kind} {name}']}" for name in ('offered','bound','taken','size','order','cycle')))
+        print(f"  {v[0]+'+'+v[1]:16} regions {S['regions']} won {S['won']} budget {S['budget']} attempts {S['attempts']} accepted {S['accepted']} (hot {S['hot']} cold {S['cold']}) price {S['start']} -> {S['finish']}")
+        for b in ('flat 0-1','warm 2-3','hot 4-7','peak 8+'):
+            pl=P[b+'|places']; tr=P[b+'|tries']
+            if pl: print(f"      {b:9} places {pl:8}  attempts {tr:8}  per place {tr/pl:.2f}")
+    print('\nPriroda allocator: functions taken, left to greedy, abandoned')
+    for v in VERSIONS:
+        if v[1]!='own': continue
+        t=T[v]; left=t['left_assembly']+t['left_class']+t['left_size']
+        print(f"  {v[0]:8} functions {t['functions']} handled {t['handled']} left {left} ({100.0*left/max(1,t['functions']):.2f}%: asm {t['left_assembly']} class {t['left_class']} size {t['left_size']})"
+              f" abandoned {t['abandoned']} ({100.0*t['abandoned']/max(1,t['functions']):.2f}%, kept {t['abandoned_added']} instructions, {t['abandoned_merged']} merges)")
+        print('     '+' '.join(f"{k} {t[k]}" for k in('taken','preferred','merged','refused_value','refused_class','refused_lanes','evicted','moved','split','spilled','recolored')))
+    print('\ncallee-saved registers: functions Priroda allocated that write one greedy did not, same order')
+    for o in sorted({v[0] for v in VERSIONS if v[1]=='own'}):
+        more=0; fewer=0; regs=0; seen=0
+        for (v,w,name),f in F.items():
+            if v!=(o,'own') or f['who']!='own': continue
+            g=F.get(((o,'greedy'),w,name))
+            if not g: continue
+            seen+=1; extra=set(f['csr'])-set(g['csr'])
+            if extra: more+=1; regs+=len(extra)
+            if set(g['csr'])-set(f['csr']): fewer+=1
+        print(f"  {o:8} of {seen} functions: {more} write {regs} callee-saved registers greedy left alone; {fewer} leave one greedy wrote")
+
+
+def main():
+    mode=sys.argv[1]
+    if mode=='static':
+        verify='--verify' in sys.argv
+        jobs=[(w,o,a,verify) for w in WANT for o,a in VERSIONS]
+        with ThreadPoolExecutor(4) as x: res=list(x.map(static,jobs))
+        (OUT/f'static{TAG}.json').write_text(json.dumps(res))
+        report_static(res)
+    elif mode=='same':
+        # Stock bytes and determinism: every file by stock Clang and by the
+        # private one without any switch, and twice under each of the
+        # versions given (default d with Priroda's allocator).
+        picked=VERSIONS if PICK else [('d','own')]
+        def compile_one(job):
+            w,who,k=job
+            obj=OUT/f"same-{w.replace('/','_')}-{who}-{k}.o"
+            if who=='stock':
+                c,d=command(w,obj,[]); c[0]=str(S/'bin/clang-23'); e=dict(clean)
+            elif who=='private':
+                c,d=command(w,obj,[]); e=dict(clean)
+            else:
+                o,a=who.split('+'); c,d=command(w,obj,[]); e=environment(o,a,False,obj.stem)
+            subprocess.run(['nice',*c],cwd=d,env=e,check=True,capture_output=True)
+            h=subprocess.check_output(['shasum','-a','256',obj],text=True).split()[0]; obj.unlink()
+            return job,h
+        jobs=[(w,who,k) for w in WANT for who,k in [('stock',0),('private',0)]+[(o+'+'+a,r) for o,a in picked for r in (0,1)]]
+        with ThreadPoolExecutor(4) as x: got=dict(x.map(compile_one,jobs))
+        stock_same=all(got[(w,'stock',0)]==got[(w,'private',0)] for w in WANT)
+        print('private without switches gives stock bytes on all twelve:',stock_same)
+        for o,a in picked:
+            v=o+'+'+a
+            print(f'{v}: two runs identical on all twelve:',all(got[(w,v,0)]==got[(w,v,1)] for w in WANT),
+                  ' differs from stock on',sum(got[(w,v,0)]!=got[(w,'stock',0)] for w in WANT),'of 12')
+    elif mode=='report':
+        report_static(json.loads((OUT/f'static{TAG}.json').read_text()))
+    elif mode=='time':
+        rounds=int(sys.argv[2]) if len(sys.argv)>2 and '=' not in sys.argv[2] else 3
+        jobs=[(w,o,a,k) for k in range(rounds) for w in WANT for o,a in VERSIONS]
+        with ThreadPoolExecutor(2) as x: res=list(x.map(timed,jobs))
+        (OUT/f'time{TAG}.json').write_text(json.dumps(res))
+        med=lambda v:sorted(v)[len(v)//2]
+        base=VERSIONS[0]
+        for v in VERSIONS:
+            ins=[med([r['instructions'] for r in res if (r['order'],r['alloc'])==v and r['file']==w]) for w in WANT]
+            cyc=[med([r['cycles'] for r in res if (r['order'],r['alloc'])==v and r['file']==w]) for w in WANT]
+            bi=[med([r['instructions'] for r in res if (r['order'],r['alloc'])==base and r['file']==w]) for w in WANT]
+            bc=[med([r['cycles'] for r in res if (r['order'],r['alloc'])==base and r['file']==w]) for w in WANT]
+            print(f"{v[0]+'+'+v[1]:18} compiler instructions {sum(ins)} ({pct(sum(ins),sum(bi)):+.2f}%)  cycles {sum(cyc)} ({pct(sum(cyc),sum(bc)):+.2f}%)")
+
+
+if __name__=='__main__':
+    main()
