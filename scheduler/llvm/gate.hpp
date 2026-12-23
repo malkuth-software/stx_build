@@ -31,9 +31,10 @@ struct Price {
     Tick work{};
     // Values that found no register. Each costs a save and a reload.
     Tick evictions{};
-    // How often an access leaves the line of the access before it, as far
-    // as both are known. Never a statement about what a cache holds.
-    Tick strides{};
+    // How often an access comes back to a line after another was touched,
+    // as far as the lines are known. The first visit to a line is free,
+    // since no order avoids it. Never a statement about what a cache holds.
+    Tick returns{};
 };
 // The most one eviction takes on the line: a save, and a reload that
 // something may wait for. The least is their two places.
@@ -76,12 +77,14 @@ enum class Verdict : std::uint8_t { improved, equal, rejected };
 // rise, but its fall is no evidence of an improvement.
 [[nodiscard]] Movement compare(const Price& before,const Price& after,
                                const Budget& limits,bool bounded) noexcept;
-// Rules 1 and 2, as the engine's improves() and worsens() read them. Relief
-// lets an order that fits the budget replace one that does not even if a
-// time rises. It is refused where a window has several exits, because
-// there one path would pay for another.
-// Evictions are added to both clocks. With everything else equal, the order
-// that stays longer with one line is better. An order that runs more instructions on some way out is refused whatever
+// Rules 1 and 2. A value beyond the budget is charged as an eviction, and
+// then the times decide. Neither may rise. The engine's improves() makes
+// the comparison, with the peaks cut to the budget because what lies beyond
+// it is already in the times. Relief is for the published budgets only,
+// where an order that fits replaces one that does not whatever its time.
+// A return to a line costs less than any tick, so it decides only between
+// orders that are otherwise equal. Orders equal in that too are equal.
+// An order that runs more instructions on some way out is refused whatever
 // it gains, and one that runs fewer at the same price is better. Only a
 // study may lift that.
 [[nodiscard]] Verdict judge(const Price& before,const Price& after,const Budget& limits,
@@ -129,11 +132,11 @@ struct Record {
     Tick less_work{};
     Tick rejected_evictions{};
     Tick gathered{};
-    // Values without a register, and changes of line, over all windows.
+    // Values without a register, and returns to a line, over all windows.
     Tick evictions_before{};
     Tick evictions_committed{};
-    Tick strides_before{};
-    Tick strides_committed{};
+    Tick returns_before{};
+    Tick returns_committed{};
     // Wins where a finish rose, because live values came back within the
     // budget or fewer were evicted, and the ticks that added.
     Tick restored{};
@@ -201,7 +204,8 @@ public:
     void group(Site site,Count cluster) noexcept { nodes_[site.index].cluster=cluster; }
     // The access touches this line of memory. Lines are numbered by the
     // caller, and only accesses known to share one share a number.
-    void line(Site site,Count number) noexcept { nodes_[site.index].line=number; }
+    // Numbers count up from zero.
+    void line(Site site,Count number);
 
     [[nodiscard]] Decision settle();
     // Only the incoming order, for a cost that is not being rearranged.
@@ -282,11 +286,13 @@ private:
     std::vector<Exit> before_{};
     std::vector<Exit> best_exits_{};
     // Branches the order being priced has passed, the values its calls
-    // evict, its changes of line and the line it was at last.
+    // evict, its returns to a line, the line it was at last and the lines
+    // it has touched.
     Count passed_{};
     Tick evicted_{};
-    Tick strides_{};
+    Tick returns_{};
     Count line_{absent};
+    std::vector<unsigned char> touched_{};
     Count operands_{};
     Pressure through_{};
     std::vector<Count> trial_{};
@@ -318,8 +324,9 @@ private:
     [[nodiscard]] bool gather(Price& best);
     [[nodiscard]] bool passes(Count site,std::size_t from,std::size_t to) const noexcept;
     void use(Version value);
-    // Asks the engine. Leaves the incoming order if it finds nothing.
-    void plan();
+    // Asks the engine. Leaves the incoming order if it finds nothing. With
+    // relief it may offer an order that fits the budget and takes longer.
+    void plan(bool relief);
     // The one place that asks for an order. Leaves a complete legal order
     // of the described window in route_ and adds its real choices. It reads
     // rows_, nodes_, edges_ and described_ and decides nothing about

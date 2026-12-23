@@ -27,6 +27,7 @@ void remain(Sinking& totals,const Sinking& held) {
     totals.held_effect+=held.held_effect;
     totals.held_needed+=held.held_needed;
     totals.held_memory+=held.held_memory;
+    totals.held_later+=held.held_later;
     totals.held_price+=held.held_price;
     totals.held_limit+=held.held_limit;
 }
@@ -163,9 +164,12 @@ Sinking Sinker::walk(BasicBlock& block,const stx_gate::Price& old,const llvm::Da
         op.moveBefore(*sides_[side].block,place);
         if (!separately) continue;
         ++attempts;
-        if (judge(block,old,layout,aliases,windows,lives).verdict==stx_gate::Verdict::improved) continue;
+        const stx_gate::Decision decision=judge(block,old,layout,aliases,windows,lives);
+        if (decision.verdict==stx_gate::Verdict::improved) continue;
         undo(moves_.size()-1U,lives);
-        ++held.held_price;
+        const bool later=decision.movement.lower_rose || decision.movement.upper_rose;
+        held.held_later+=static_cast<Cost>(later);
+        held.held_price+=static_cast<Cost>(!later);
     }
     return held;
 }

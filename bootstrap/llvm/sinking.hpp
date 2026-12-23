@@ -17,7 +17,10 @@ struct Sinking {
     Cost held_effect{};   // It writes, may not return, or is tied to its place.
     Cost held_needed{};   // More than one way out reads it, or the branch does.
     Cost held_memory{};   // A later write in the block may change what it reads.
-    Cost held_price{};    // Some path would get later or need more registers.
+    // Some way out would get later, although others would do less. That is
+    // refused whatever the others gain.
+    Cost held_later{};
+    Cost held_price{};    // Refused for another cost, evictions above all.
     Cost held_limit{};    // The block had used up its separate attempts.
     // Instructions no longer run, by estimated visits, in 1/256ths.
     Cost work_removed{};

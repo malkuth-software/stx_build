@@ -28,10 +28,23 @@ void accumulate(Dates& total,const Dates cost) noexcept {
 // One exit as a price. Where an evicted value is saved is not known, so
 // every exit is charged for all of them.
 [[nodiscard]] Price at(const Exit& exit,const Dates& finish,const Price& whole) noexcept {
-    return Price{finish,whole.peak,exit.work,whole.evictions,whole.strides};
+    return Price{finish,whole.peak,exit.work,whole.evictions,whole.returns};
 }
 
-enum class Attempt : std::uint8_t { plan, own_block_first, any_block };
+enum class Attempt : std::uint8_t { plan, plan_in_time, own_block_first, any_block };
+
+// One instruction to a tick. Only these budgets price work, evictions and
+// returns. The published ones are left as they were.
+[[nodiscard]] bool on_line(const Budget& limits) noexcept {
+    const bool sequential=limits.issue==1U;
+    return sequential;
+}
+
+// The part of a peak that has registers.
+[[nodiscard]] Pressure within(const Pressure& peak,const Budget& limits) noexcept {
+    return Pressure{std::min(peak.integer,limits.integer_values),
+                    std::min(peak.vector,limits.vector_values),peak.unresolved};
+}
 
 struct ByReader {
     [[nodiscard]] bool operator()(const stx_priroda::stalls::Edge& a,
@@ -84,14 +97,19 @@ Movement compare(const Price& before,const Price& after,const Budget& limits,
 
 Verdict judge(const Price& before,const Price& after,const Budget& limits,const bool bounded,
               const bool relief) {
-    const Claim old=claim(before,bounded);
-    const Claim now=claim(after,bounded);
+    Claim old=claim(before,bounded);
+    Claim now=claim(after,bounded);
     const bool later=now.time.lower()>old.time.lower() || now.stretch>old.stretch;
     if (after.work>before.work && !study().raise) return Verdict::rejected;
-    if ((later && !relief) || stx_priroda::worsens(old,now,limits)) return Verdict::rejected;
+    const bool priced=on_line(limits);
+    if (priced) {
+        old.peak=within(old.peak,limits);
+        now.peak=within(now.peak,limits);
+    }
+    if ((later && (priced || !relief)) || stx_priroda::worsens(old,now,limits)) return Verdict::rejected;
     if (stx_priroda::improves(old,now,limits) || after.work<before.work) return Verdict::improved;
-    // Nothing rose and nothing fell. Only here does the memory order count.
-    const bool nearer=!study().two_starts && after.strides<before.strides;
+    // Nothing rose and nothing fell. Only here does a return count.
+    const bool nearer=priced && after.returns<before.returns;
     return nearer?Verdict::improved:Verdict::equal;
 }
 
@@ -111,7 +129,7 @@ void append(Price& total,const Price& next) noexcept {
     total.peak.unresolved=std::max(total.peak.unresolved,next.peak.unresolved);
     total.work+=next.work;
     total.evictions+=next.evictions;
-    total.strides+=next.strides;
+    total.returns+=next.returns;
 }
 
 Verdict both(const Verdict a,const Verdict b) noexcept {
@@ -153,8 +171,8 @@ void Record::note(const Decision& decision) noexcept {
     gathered+=static_cast<Tick>(won && decision.gathered);
     evictions_before+=decision.before.evictions;
     evictions_committed+=won?decision.proposed.evictions:decision.before.evictions;
-    strides_before+=decision.before.strides;
-    strides_committed+=won?decision.proposed.strides:decision.before.strides;
+    returns_before+=decision.before.returns;
+    returns_committed+=won?decision.proposed.returns:decision.before.returns;
     Dates old=decision.before.finish;
     Dates next=decision.proposed.finish;
     if (!decision.bounded) {
@@ -189,11 +207,18 @@ void Planner::begin(const Architecture target,const Count sites,const Count oper
     wants_.clear();
     operands_=operands;
     through_=Pressure{};
+    touched_.clear();
     described_.reset(target,sites,operands);
     holds_=false;
     homes_=1U;
     bounded_=true;
     started_=false;
+}
+
+void Planner::line(const Site site,const Count number) {
+    if (number>=nodes_.size()) throw std::invalid_argument("window line");
+    nodes_[site.index].line=number;
+    if (number>=touched_.size()) touched_.resize(number+1U,0U);
 }
 
 void Planner::carried(const Pressure& through) {
@@ -351,7 +376,8 @@ void Planner::issue(Ready& clock,const Site site) noexcept {
         evicted_+=evicted_by_call(target_,across);
     }
     if (node.line!=absent) {
-        strides_+=static_cast<Tick>(line_!=absent && line_!=node.line);
+        returns_+=static_cast<Tick>(line_!=node.line && touched_[node.line]);
+        touched_[node.line]=1U;
         line_=node.line;
     }
     raise(exits_[std::max(node.home,passed_)].finish,done);
@@ -378,8 +404,9 @@ void Planner::restart() {
     exits_.assign(homes_,Exit{});
     passed_=0U;
     evicted_=0U;
-    strides_=0U;
+    returns_=0U;
     line_=absent;
+    std::fill(touched_.begin(),touched_.end(),static_cast<unsigned char>(0U));
 }
 
 // Closes the order just issued. An exit also waits for all earlier blocks.
@@ -390,11 +417,11 @@ Price Planner::total() {
     }
     const Pressure peak=ledger_.peak();
     Tick lost=evicted_;
-    if (!study().two_starts) {
-        const Budget limits=stx_priroda::budget(target_);
+    const Budget limits=stx_priroda::budget(target_);
+    if (on_line(limits)) {
         lost+=Tick{excess(peak.integer,limits.integer_values)}+excess(peak.vector,limits.vector_values);
     }
-    return Price{exits_.back().finish,peak,exits_.back().work,lost,strides_};
+    return Price{exits_.back().finish,peak,exits_.back().work,lost,returns_};
 }
 
 Price Planner::present() {
@@ -504,7 +531,7 @@ void Planner::sort_reads() {
         std::sort(reads_.begin(),reads_.end(),ByReader{});
 }
 
-void Planner::plan() {
+void Planner::plan(const bool relief) {
     using stx_priroda::stalls::Flow;
     using stx_priroda::stalls::Graph;
     using stx_priroda::stalls::LiveOut;
@@ -547,7 +574,7 @@ void Planner::plan() {
     graph.live_out=live_out_;
     graph.exits=exits;
     graph.long_delay=stated;
-    graph.relief=homes_==1U;
+    graph.relief=relief && homes_==1U;
     graph.through=through_;
     const stx_priroda::stalls::Decision decision=engine().order(graph);
     for (Count k=0U;k<decision.order.size();++k) route_[k]=decision.order[k].index;
@@ -595,7 +622,7 @@ bool Planner::passes(const Count site,const std::size_t from,const std::size_t t
 bool Planner::gather(Price& best) {
     constexpr std::size_t reach=16U;
     constexpr Count attempts=8U;
-    if (study().two_starts || best.strides==0U) return false;
+    if (!on_line(stx_priroda::budget(target_)) || best.returns==0U) return false;
     trial_=best_;
     bool found=false;
     Count tried=0U;
@@ -640,16 +667,23 @@ Decision Planner::settle() {
     // Each attempt must beat the best so far, so a later one never trades
     // one cost for another. The order is priced afresh, whoever made it.
     bool tried=false;
-    for (const Attempt attempt : {Attempt::plan,Attempt::own_block_first,Attempt::any_block}) {
+    for (const Attempt attempt : {Attempt::plan,Attempt::plan_in_time,Attempt::own_block_first,
+                                  Attempt::any_block}) {
         const bool planning=source_==Source::planner;
         const bool several=homes_>1U;
         if (attempt==Attempt::plan && !planning) continue;
+        // The engine gives up time for registers without limit. If that
+        // price was too high, ask for the best order that is no later.
+        if (attempt==Attempt::plan_in_time &&
+            (!planning || several || !on_line(stx_priroda::budget(target_)) || result.verdict==Verdict::improved ||
+             stx_priroda::fits(result.before.peak,stx_priroda::budget(target_)))) continue;
         if (attempt==Attempt::own_block_first && !several) continue;
         // The engine cannot be told that work must stay above a branch
         // without making the branch wait for it. Where that matters its
         // plan competes with the picker's, which can be told.
         if (attempt==Attempt::any_block && planning && !several) continue;
-        if (attempt==Attempt::plan) plan();
+        const bool asked=attempt==Attempt::plan || attempt==Attempt::plan_in_time;
+        if (asked) plan(attempt==Attempt::plan);
         else ask(attempt==Attempt::own_block_first,result.choices);
         const Price offered=price(route_);
         const Verdict verdict=weigh(best,best_exits_,offered);
@@ -661,7 +695,7 @@ Decision Planner::settle() {
         }
         tried=true;
         if (verdict!=Verdict::improved) continue;
-        result.by_picker=attempt!=Attempt::plan;
+        result.by_picker=!asked;
         best=offered;
         best_=route_;
         best_exits_=exits_;

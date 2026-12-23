@@ -108,7 +108,7 @@ void print(llvm::raw_ostream& out,const stx_gate::Record& data) {
        <<",\"rejected_work\":"<<data.rejected_work<<",\"less_work\":"<<data.less_work
        <<",\"rejected_evictions\":"<<data.rejected_evictions<<",\"gathered\":"<<data.gathered
        <<",\"evictions_before\":"<<data.evictions_before<<",\"evictions_committed\":"<<data.evictions_committed
-       <<",\"strides_before\":"<<data.strides_before<<",\"strides_committed\":"<<data.strides_committed<<",\"restored\":"<<data.restored
+       <<",\"returns_before\":"<<data.returns_before<<",\"returns_committed\":"<<data.returns_committed<<",\"restored\":"<<data.restored
        <<",\"singles\":"<<data.singles;
     print(out,"restored_cost",data.restored_cost);
     print(out,"before",data.before);
@@ -130,7 +130,7 @@ void print(llvm::raw_ostream& out,const Sinking& data) {
     out<<"{\"blocks\":"<<data.blocks<<",\"operations\":"<<data.sunk<<",\"loads\":"<<data.sunk_loads
        <<",\"renamed\":"<<data.renamed<<",\"held_effect\":"<<data.held_effect
        <<",\"held_needed\":"<<data.held_needed<<",\"held_memory\":"<<data.held_memory
-       <<",\"held_price\":"<<data.held_price<<",\"held_limit\":"<<data.held_limit
+       <<",\"held_later\":"<<data.held_later<<",\"held_price\":"<<data.held_price<<",\"held_limit\":"<<data.held_limit
        <<",\"work_removed_x256\":"<<data.work_removed<<",\"gate\":";
     print(out,data.gate);
     out<<"}";
