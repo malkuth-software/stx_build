@@ -10,7 +10,9 @@ db=json.loads((S/'compile_commands.json').read_text()); rows={w:[x for x in db i
 clean={k:v for k,v in os.environ.items() if not k.startswith(('STX_','CMAKE_'))}
 slots=threading.local(); lock=threading.Lock(); free=[0,1,2,3]
 def others():
-    o=subprocess.run(["ps","-axo","command"],capture_output=True,text=True).stdout.splitlines()
+    # a stopped process (state T, e.g. a guarded build held by our lock) takes no time and is not foreign
+    o=[l.split(None,1) for l in subprocess.run(["ps","-axo","stat=,command="],capture_output=True,text=True).stdout.splitlines()]
+    o=[p[1] for p in o if len(p)==2 and not p[0].startswith("T")]
     return [l for l in o if ("ninja" in l or "clang" in l or "ld64" in l) and str(R) not in l and "/opt/homebrew/" not in l and "grep" not in l and not l.startswith("(")]
 seen=[0.0]
 def sampler():
