@@ -8,8 +8,10 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import os
 import re
 import subprocess
+import sys
 
 HERE=Path(__file__).resolve().parent
 # The sections between marks of stages.cpp. None is work between stages.
@@ -22,6 +24,17 @@ WANTED={
     'code misses':r'system\.icache\.overallMisses::total',
     'mispredicted':r'system\.(?:measured|cpu)\.branchPred\.mispredicted_0::total',
     'discarded':r'system\.(?:measured|cpu)\.executeStats0\.numDiscardedOps',
+    'L2 misses':r'system\.l2\.overallMisses::total',
+    # What gem5 says about waiting. Minor reports only idle cycles and the
+    # above; O3 reports the state of each stage, cycle by cycle.
+    'fetch waits for code':r'system\.(?:measured|cpu)\.fetchStats0\.icacheStallCycles',
+    'decode blocked':r'system\.(?:measured|cpu)\.decode\.status::Blocked',
+    'rename blocked':r'system\.(?:measured|cpu)\.rename\.status::Blocked',
+    'rename serializes':r'system\.(?:measured|cpu)\.rename\.status::SerializeStall',
+    'issue queue full':r'system\.(?:measured|cpu)\.rename\.IQFullEvents',
+    'load queue full':r'system\.(?:measured|cpu)\.rename\.LQFullEvents',
+    'store queue full':r'system\.(?:measured|cpu)\.rename\.SQFullEvents',
+    'squashed instructions':r'system\.(?:measured|cpu)\.commit\.commitSquashedInsts',
 }
 
 
@@ -41,7 +54,8 @@ def run(a,version,core,reference):
     out=a.out/f'{version}-{core}'
     out.mkdir(parents=True,exist_ok=True)
     program=a.versions/version/'program'
-    p=subprocess.run(['nice','-n','15',a.gem5,'-r','-e','-d',out,HERE/'machine.py',core,program,'simulated',a.input,str(a.rounds)],
+    slot=[sys.executable,'-B',HERE/'slot.py'] if 'SLOT_DIR' in os.environ else []
+    p=subprocess.run([*slot,'nice','-n','15',a.gem5,'-r','-e','-d',out,HERE/'machine.py',core,program,'simulated',a.input,str(a.rounds)],
                      capture_output=True,text=True)
     log=(out/'simout.txt').read_text() if (out/'simout.txt').exists() else ''
     code=re.search(r'stopped: .* code (\d+) marks (\d+)',log)
@@ -94,7 +108,7 @@ if __name__=='__main__':
     p.add_argument('input',type=Path)
     p.add_argument('out',type=Path)
     p.add_argument('--names',default='stock,all,machine,windows,branches')
-    p.add_argument('--cores',default='inorder,ooo')
+    p.add_argument('--cores',default='inorder,ooo2,ooo8')
     p.add_argument('--rounds',type=int,default=20)
     p.add_argument('--qemu',default='qemu-aarch64')
     p.add_argument('--jobs',type=int,default=2)

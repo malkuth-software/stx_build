@@ -11,7 +11,9 @@ import shlex
 import shutil
 import struct
 import subprocess
+import sys
 
+HERE=Path(__file__).resolve().parent
 # What each version lets the private compiler do.
 VERSIONS={
     'stock':{},
@@ -32,6 +34,8 @@ FLAGS={
 
 
 def call(args,**options):
+    # Every compile and link waits for the machine's shared job limit.
+    if 'SLOT_DIR' in os.environ: args=[sys.executable,'-B',HERE/'slot.py',*args]
     p=subprocess.run([str(x) for x in args],capture_output=True,text=True,**options)
     if p.returncode: raise SystemExit(f'FAILED {shlex.join(map(str,args))[-900:]}\n{p.stderr[-2500:]}')
     return p.stdout
@@ -42,7 +46,7 @@ def archives(build,targets):
     for line in call(['ninja','-t','commands',*targets],cwd=build).splitlines():
         for part in line.split('&&'):
             words=shlex.split(part) if ' lib/lib' in part and '.a ' in part else []
-            if len(words)>3 and words[0].endswith('ar') and words[1].startswith('q'): out[words[2]]=words[3:]
+            if len(words)>3 and words[0].endswith('ar') and 'q' in words[1]: out[words[2]]=words[3:]
     return out
 
 

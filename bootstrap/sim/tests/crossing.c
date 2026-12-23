@@ -1,18 +1,24 @@
 // Loads that overlap a store still waiting in the store buffer, at every
-// offset around a page boundary. The later page is touched first, so the two
-// have unrelated physical addresses. Prints one line and returns the number
-// of wrong loads. No library, so it also runs before anything else does.
+// offset around a page boundary. The memory is mapped, not part of the
+// program, so the simulator gives each page a physical frame only when it is
+// first touched. The later page is touched first, so the page before the
+// boundary lies one frame above the page after it, and a range that runs on
+// from the first frame never meets the second. Prints one line and returns the
+// number of wrong loads; exits 1 if any is wrong. No library, so it runs
+// before anything else does.
 typedef unsigned char Byte;
 typedef unsigned long Word;
 enum { page=4096, around=24 };
-static Byte memory[4*page] __attribute__((aligned(4096)));
 
-static long call(const long number,const long a,const long b,const long c) {
+static long call(const long number,const long a,const long b,const long c,const long d,const long e,const long f) {
     register long x8 asm("x8")=number;
     register long x0 asm("x0")=a;
     register long x1 asm("x1")=b;
     register long x2 asm("x2")=c;
-    asm volatile("svc #0" : "+r"(x0) : "r"(x8),"r"(x1),"r"(x2) : "memory");
+    register long x3 asm("x3")=d;
+    register long x4 asm("x4")=e;
+    register long x5 asm("x5")=f;
+    asm volatile("svc #0" : "+r"(x0) : "r"(x8),"r"(x1),"r"(x2),"r"(x3),"r"(x4),"r"(x5) : "memory");
     return x0;
 }
 
@@ -38,7 +44,7 @@ typedef Word (*Test)(Byte*,const Byte*,Word,Word);
 static void text(const char* s) {
     long n=0;
     while (s[n]) ++n;
-    call(64,1,(long)s,n);
+    call(64,1,(long)s,n,0,0,0);
 }
 
 static void number(Word value) {
@@ -55,6 +61,9 @@ void begin(void) {
     static const int loaded[]={8,4,1,8,8,8,8};
     Word wrong=0;
     Word cases=0;
+    // mmap(0, 4 pages, read and write, private and anonymous)
+    Byte* const memory=(Byte*)call(222,0,4*page,3,0x22,-1,0);
+    if ((unsigned long)memory>=-4096UL) call(94,2,0,0,0,0,0);
     for (int p=3;p>=0;--p) memory[p*page]=1;
     Byte* const edge=memory+2*page;
     for (Word t=0;t<sizeof(tests)/sizeof(*tests);++t) {
@@ -79,6 +88,6 @@ void begin(void) {
     text(" overlaps, ");
     number(wrong);
     text(" wrong\n");
-    call(94,wrong?1:0,0,0);
+    call(94,wrong?1:0,0,0,0,0,0);
 }
 asm(".globl _start\n_start:\n mov x29,xzr\n b begin\n");
