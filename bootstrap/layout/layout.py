@@ -9,6 +9,7 @@ edges STOCK INSTR OUT F.. call counts per (caller, callee) of stock functions, s
 order STOCK EDGES NAME    write NAME.order (ld64 -order_file) and NAME.ids for one rule
 starts STOCK MAP OUT      start of each stock function in a linked binary's map, in stock id order
 honoured STOCK IDS MAP    how much of the requested order the linker kept
+remap STOCK EDGES TARGET OUT  the recorded calls on another binary's function table
 coverage STOCK EDGES ORDER MAP  order-file lines present in a linked binary, and their share of entries
 summary NAME...           far touches per order over eval/NAME.parts, against the first NAME
 
@@ -249,6 +250,26 @@ def honoured(a):
     print(json.dumps(dict(requested=len(ids),found=len(found),consecutive_in_order=inorder,
                           within_front=front,front_bytes=span)))
 
+def remap(a):
+    """remap STOCK EDGES TARGET OUT: the same recorded calls on another binary's functions (TARGET,
+    a table from that binary's map), matched by (name, object); calls of unmatched functions drop."""
+    st=load(a[0])['functions']; e=load(a[1]); tg=load(a[2])['functions']
+    index=collections.defaultdict(list)
+    for r in tg: index[key(r)].append(r['id'])
+    to={}
+    for r in st:
+        c=index.get(key(r),[])
+        if len(c)==1: to[r['id']]=c[0]
+    ent=collections.Counter(); pair=collections.Counter(); lost=0
+    for f,n in e['entries']:
+        if f in to: ent[to[f]]+=n
+        else: lost+=n
+    for c,g,n in e['pairs']:
+        if c in to and g in to: pair[(to[c],to[g])]+=n
+    json.dump(dict(entries=sorted(ent.items()),pairs=[[c,g,n] for (c,g),n in sorted(pair.items())],
+                   calls=e['calls'],unmatched=e.get('unmatched',0),remapped_from=a[0]),open(a[3],'w'))
+    print('entries kept %.4f%%'%(100-100*lost/max(1,sum(n for _,n in e['entries']))),'functions',len(ent),'pairs',len(pair))
+
 def coverage(a):
     """coverage STOCK EDGES ORDER MAP: how many order-file lines name a function of MAP's binary,
     and the share of recorded entries (stock's call counts) they carry."""
@@ -297,4 +318,4 @@ def summary(a):
 
 if __name__=='__main__':
     cmd=sys.argv[1]; args=sys.argv[2:]
-    dict(table=table,match=match,edges=edges,order=order,starts=starts,honoured=honoured,summary=summary,coverage=coverage)[cmd](args)
+    dict(table=table,match=match,edges=edges,order=order,starts=starts,honoured=honoured,summary=summary,coverage=coverage,remap=remap)[cmd](args)
