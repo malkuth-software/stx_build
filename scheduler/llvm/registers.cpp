@@ -159,15 +159,19 @@ struct Distance {
 
 // How the value that gives its register up is chosen. distance: the one
 // read furthest ahead. count: the one whose giving up writes the fewest
-// instructions, then the one read furthest ahead. STX_REGISTERS_EVICT picks
-// one for a study; the default is count (docs/registers.md).
-enum class Evict { distance, count };
+// instructions, then the one read furthest ahead. visits, the default: the
+// same count with each instruction weighted by its block's estimated
+// visits, a priority only (rule 7). STX_REGISTERS_EVICT picks one for a
+// study (docs/registers.md).
+enum class Evict { distance, count, visits };
 [[nodiscard]] Evict read_eviction() {
     const char* raw=std::getenv("STX_REGISTERS_EVICT");
     const std::string_view mode(raw?raw:"");
-    if (mode.empty() || mode=="count") return Evict::count;
+    if (mode.empty() || mode=="visits") return Evict::visits;
+    if (mode=="count") return Evict::count;
     if (mode=="distance") return Evict::distance;
-    llvm::report_fatal_error("unknown STX_REGISTERS_EVICT: count or distance");
+    if (mode=="visits") return Evict::visits;
+    llvm::report_fatal_error("unknown STX_REGISTERS_EVICT: count, visits or distance");
 }
 [[nodiscard]] Evict eviction() {
     static const Evict chosen=read_eviction();
@@ -182,7 +186,7 @@ struct Price {
 
 // a gives its register up before b.
 [[nodiscard]] bool sooner(const Price& a,const Price& b) noexcept {
-    if (eviction()==Evict::count && a.instructions!=b.instructions) return a.instructions<b.instructions;
+    if (eviction()!=Evict::distance && a.instructions!=b.instructions) return a.instructions<b.instructions;
     return further(a.distance,b.distance);
 }
 
@@ -737,16 +741,28 @@ std::uint64_t Assignment::cost(const Register reg,const MCRegister taken) {
             if ((*Matrix).checkInterference(interval,physical)==LiveRegMatrix::IK_Free) return 0U;
         }
     }
+    // By default each instruction counts the estimated visits of its block
+    // per entry, in 1/256ths and at least one: a priority only.
+    const bool weighted=eviction()==Evict::visits;
     std::uint64_t operands=0U;
+    std::uint64_t pieces=0U;
     llvm::SmallVector<const MachineBasicBlock*,16> blocks{};
     for (const llvm::MachineOperand& operand : (*MRI).reg_nodbg_operands(reg)) {
-        ++operands;
         const MachineBasicBlock* block=(*operand.getParent()).getParent();
+        std::uint64_t weight=1U;
+        if (weighted) {
+            const double relative=(*frequencies_).getBlockFreqRelativeToEntryBlock(block);
+            weight=std::max<std::uint64_t>(1U,static_cast<std::uint64_t>(relative*256.0+0.5));
+        }
+        operands=saturating_sum(operands,weight);
         bool seen=false;
         for (const MachineBasicBlock* known : blocks) seen=seen || known==block;
-        if (!seen) blocks.push_back(block);
+        if (!seen) {
+            blocks.push_back(block);
+            pieces=saturating_sum(pieces,weight);
+        }
     }
-    if (stage(reg)==Stage::fresh && blocks.size()>1U) return blocks.size();
+    if (stage(reg)==Stage::fresh && blocks.size()>1U) return pieces;
     return operands;
 }
 
