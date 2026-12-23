@@ -76,7 +76,8 @@ def function(rng,k):
 
 VERSIONS={'greedy':{},'own':dict(STX_REGISTERS='own'),
           'own-distance':dict(STX_REGISTERS='own',STX_REGISTERS_EVICT='distance'),
-          'slide-greedy':dict(STX_READY='live'),'slide-own':dict(STX_READY='live',STX_REGISTERS='own')}
+          'slide-greedy':dict(STX_READY='live'),'slide-own':dict(STX_READY='live',STX_REGISTERS='own'),
+          'loops':dict(STX_REGISTERS='loops'),'slide-loops':dict(STX_READY='live',STX_REGISTERS='loops')}
 
 
 def main():

@@ -113,16 +113,17 @@ def main():
                               '\n  printf(bad?"FAIL\\n":"ok\\n"); return bad; }\n')
     base={k:v for k,v in os.environ.items() if not k.startswith('STX_')}
     failed=False
-    for name,env,start in (('greedy',{},'greedy'),('own',dict(STX_REGISTERS='own',STX_REGISTERS_STATS='1'),'priroda-regalloc')):
+    for name,env,start in (('greedy',{},'greedy'),('own',dict(STX_REGISTERS='own',STX_REGISTERS_STATS='1'),'priroda-regalloc'),
+                           ('loops',dict(STX_REGISTERS='loops',STX_REGISTERS_STATS='1'),'priroda-regalloc')):
         p=subprocess.run([llc,'-mtriple=arm64-apple-macosx14.0.0','-O2','-verify-machineinstrs',f'-start-before={start}',
                           '-filetype=obj',str(out/'m.mir'),'-o',str(out/(name+'.o'))],env=dict(base,**env),capture_output=True,text=True)
         if p.returncode: sys.exit(f'{name}: llc failed\n'+p.stderr[-3000:])
-        if name=='own':
+        if name!='greedy':
             stats=[l for l in p.stderr.splitlines() if l.startswith('STX-REGISTERS ')]
             if not stats: sys.exit('no allocator counts')
             t=stats[0].split()
             counts=dict(zip(t[1::2],(int(x) for x in t[2::2])))
-            print(f"copies that must not merge {wrong}; refused for different values {counts['refused_value']};"
+            print(name,f"copies that must not merge {wrong}; refused for different values {counts['refused_value']};"
                   f" merged {counts['merged']}; functions {counts['functions']} handled {counts['handled']}")
             if counts['refused_value']<wrong: failed=True
         subprocess.run([clang,'-O1',str(out/'main.c'),str(out/(name+'.o')),'-o',str(out/name)],env=base,check=True)

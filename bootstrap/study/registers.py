@@ -36,7 +36,7 @@ ORDER={'off':dict(STX_SHAPING='demands'),
        'c-even':dict(STX_SHAPING='demands',STX_READY='live',STX_STUDY='no-bunch,slide-even',STX_SLIDE_PROFILE='1'),
        'd':dict(STX_SHAPING='demands',STX_READY='live',STX_SLIDE_PROFILE='1')}
 KINDS=['copy','pair','subs','fusion']
-ALLOC={'greedy':{},'own':dict(STX_REGISTERS='own')}
+ALLOC={'greedy':{},'own':dict(STX_REGISTERS='own'),'loops':dict(STX_REGISTERS='loops')}
 PICK=[x.split(':')[1].split(',') for x in sys.argv[2:] if x.startswith('versions:')]
 VERSIONS=[tuple(v.split('+')) for v in PICK[0]] if PICK else [('off','greedy'),('before','greedy'),('a','greedy'),('b','greedy'),('c','greedy'),('c-even','greedy')]
 db=json.loads((S/'compile_commands.json').read_text())
@@ -62,9 +62,12 @@ def environment(o,a,stats,tag):
 
 
 def kinds(obj):
-    d=subprocess.run(['llvm-objdump','-d','--no-show-raw-insn','--no-leading-addr',obj],capture_output=True,text=True,check=True).stdout
+    d=subprocess.run(['llvm-objdump','-d','--no-show-raw-insn','--no-leading-addr','--symbolize-operands',obj],capture_output=True,text=True,check=True).stdout
     ops=collections.Counter()
     for line in d.splitlines():
+        # Branch targets, which --symbolize-operands names <L0>: and so on:
+        # the blocks control reaches other than by falling through.
+        if re.match(r'^<L\d+>:',line.strip()): ops['(targets)']+=1; continue
         t=line.split()
         if not t or t[0].endswith(':') or line.startswith('Disassembly') or line.startswith('<'): continue
         mn=t[0]
@@ -81,7 +84,7 @@ def static(job):
     c,d=command(w,obj,['-mllvm','-verify-machineinstrs'] if verify else [])
     p=subprocess.run(['nice',*c],cwd=d,env=environment(o,a,True,obj.stem),capture_output=True,text=True)
     if p.returncode: raise RuntimeError(f'{w} {o} {a} failed:\n'+p.stderr[-4000:])
-    functions={}; totals={}; slide=collections.Counter(); spread=collections.Counter(); per={}
+    functions={}; totals={}; slide=collections.Counter(); spread=collections.Counter(); per={}; loops={}
     for line in p.stderr.splitlines():
         t=line.split()
         if t and t[0]=='SLIDE':
@@ -112,9 +115,13 @@ def static(job):
             for k,v in zip(t[1::2],t[2::2]): totals[k]=totals.get(k,0)+int(v)
         elif t and t[0]=='STX-MOVES':
             for k,v in zip(t[1::2],t[2::2]): totals['moves_'+k]=totals.get('moves_'+k,0)+int(v)
+        elif t and t[0]=='STX-LOOPS':
+            loops[t[1]]={k:int(v) for k,v in zip(t[2::2],t[3::2])}
+        elif t and t[0]=='STX-LOOPS-INSIDE':
+            totals.setdefault('inside_list',[]).append(t[1:])
         elif t and t[0]=='STX-REGISTERS-ABANDONED':
             totals.setdefault('abandoned_list',[]).append(t[1:])
-    return dict(file=w,order=o,alloc=a,kinds=kinds(obj),functions=functions,totals=totals,slide=dict(slide),
+    return dict(file=w,order=o,alloc=a,kinds=kinds(obj),functions=functions,totals=totals,slide=dict(slide),loops=loops,
                 spread={f'{k[0]}|{k[1]}':v for k,v in spread.items()},per={k:dict(v) for k,v in per.items()},
                 digest=subprocess.check_output(['shasum','-a','256',obj],text=True).split()[0])
 
@@ -138,7 +145,7 @@ def report_static(res):
     for r in res:
         v=(r['order'],r['alloc']); K[v].update(r['kinds'])
         for k,x in r['totals'].items():
-            if k!='abandoned_list': T[v][k]+=x
+            if k not in ('abandoned_list','inside_list'): T[v][k]+=x
         for name,f in r['functions'].items():
             F[(v,r['file'],name)]=f
             for k in('copies','spills','reloads','folded_spills','folded_reloads','weighted_copies','weighted_spills','weighted_reloads'):
@@ -148,14 +155,22 @@ def report_static(res):
     print('static instructions, all twelve objects')
     print(f"{'':24}"+''.join(f"{o+'+'+a:>18}" for o,a in VERSIONS))
     print(f"{'total':24}"+''.join(f"{sum(K[v].values()):>10} {pct(sum(K[v].values()),tb):+6.2f}%" for v in VERSIONS))
-    fixed=['mov reg','subs','cmp','ldp','stp','ldp [sp]','stp [sp]','ldr [sp]','str [sp]','nop']
+    fixed=['mov reg','subs','cmp','ldp','stp','ldp [sp]','stp [sp]','ldr [sp]','str [sp]','nop','(targets)','b']
     for k in fixed: print(f"{k:24}"+''.join(f"{K[v][k]:>10} {K[v][k]-K[base][k]:+7}" for v in VERSIONS))
+    BR=('b','cbz','cbnz','tbz','tbnz','br')
+    def branches(c):
+        n=0
+        for k,x in c.items():
+            if k in BR or k.startswith('b.'): n+=x
+        return n
+    print(f"{'branches (all kinds)':24}"+''.join(f"{branches(K[v]):>10} {branches(K[v])-branches(K[base]):+7}" for v in VERSIONS))
+    fixed+=['cbz','cbnz','tbz','tbnz','br']
     print('  largest other changes')
     keys=[k for k in sorted(set().union(*K.values()),key=lambda k:-max(abs(K[v][k]-K[base][k]) for v in VERSIONS)) if k not in fixed][:10]
     for k in keys: print(f"{k:24}"+''.join(f"{K[v][k]:>10} {K[v][k]-K[base][k]:+7}" for v in VERSIONS))
     print('\nallocator counts by who allocated the function (greedy counts its remarks the same way)')
     for v in VERSIONS:
-        for who in('greedy','own','abandoned'):
+        for who in('greedy','own','loops','abandoned'):
             n=A[v][(who,'functions')]
             if not n: continue
             print(f"  {v[0]+'+'+v[1]:16} {who:9} functions {n:6}  "+'  '.join(f"{k} {A[v][(who,k)]}" for k in('copies','spills','reloads','folded_spills','folded_reloads'))
@@ -181,22 +196,54 @@ def report_static(res):
             if pl: print(f"      {b:9} places {pl:8}  attempts {tr:8}  per place {tr/pl:.2f}")
     print('\nPriroda allocator: functions taken, left to greedy, abandoned')
     for v in VERSIONS:
-        if v[1]!='own': continue
+        if v[1]=='greedy': continue
         t=T[v]; left=t['left_assembly']+t['left_class']+t['left_size']
         print(f"  {v[0]:8} functions {t['functions']} handled {t['handled']} left {left} ({100.0*left/max(1,t['functions']):.2f}%: asm {t['left_assembly']} class {t['left_class']} size {t['left_size']})"
               f" abandoned {t['abandoned']} ({100.0*t['abandoned']/max(1,t['functions']):.2f}%, kept {t['abandoned_added']} instructions, {t['abandoned_merged']} merges)")
         print('     '+' '.join(f"{k} {t[k]}" for k in('taken','preferred','merged','refused_value','refused_class','refused_lanes','evicted','moved','split','spilled','recolored','carved','regions')))
+        if v[1]=='loops':
+            print('     '+' '.join(f"{k} {t[k]}" for k in('left_lanes','tiles','flattened','edges','entry_unsplit','pieces','through','edge_copies','inside','held','entry_needs','exit_needs','tile_spills','tile_reloads','memory','absorbed','overran')))
+            for r in res:
+                if (r['order'],r['alloc'])!=v: continue
+                for name,c in sorted(r['loops'].items()):
+                    if c.get('inside',0) or c.get('flattened',0) or c.get('entry_unsplit',0) or c.get('left_lanes',0):
+                        print(f"       {r['file']:24} {name[:70]:70} inside {c.get('inside',0)} flattened {c.get('flattened',0)} entry_unsplit {c.get('entry_unsplit',0)} left_lanes {c.get('left_lanes',0)}")
     print('\ncallee-saved registers: functions Priroda allocated that write one greedy did not, same order')
-    for o in sorted({v[0] for v in VERSIONS if v[1]=='own'}):
+    for o,al in sorted({v for v in VERSIONS if v[1]!='greedy'}):
         more=0; fewer=0; regs=0; seen=0
         for (v,w,name),f in F.items():
-            if v!=(o,'own') or f['who']!='own': continue
+            if v!=(o,al) or f['who']!=al: continue
             g=F.get(((o,'greedy'),w,name))
             if not g: continue
             seen+=1; extra=set(f['csr'])-set(g['csr'])
             if extra: more+=1; regs+=len(extra)
             if set(g['csr'])-set(f['csr']): fewer+=1
-        print(f"  {o:8} of {seen} functions: {more} write {regs} callee-saved registers greedy left alone; {fewer} leave one greedy wrote")
+        print(f"  {o+'+'+al:12} of {seen} functions: {more} write {regs} callee-saved registers greedy left alone; {fewer} leave one greedy wrote")
+    by_function(F)
+
+
+NAMED=('moveFrom','FlattenAccessAndTypeLValue','APIntOps3pow','ActOnFinishSwitchStmt')
+
+
+def by_function(F):
+    # Weighted spills and reloads per function against greedy in the same
+    # order: the largest excesses, and the four functions named in the
+    # design, in visits per entry.
+    for v in VERSIONS:
+        if v[1]=='greedy' or (v[0],'greedy') not in VERSIONS: continue
+        rows=[]
+        for (vv,w,name),f in F.items():
+            if vv!=v: continue
+            g=F.get(((v[0],'greedy'),w,name))
+            if not g: continue
+            ds=(f['weighted_spills']-g['weighted_spills'])/256; dr=(f['weighted_reloads']-g['weighted_reloads'])/256
+            rows.append((ds+dr,ds,dr,w,name,f,g))
+        rows.sort(key=lambda x:(-x[0],x[4]))
+        print(f'\nby function, {v[0]}+{v[1]} against {v[0]}+greedy, weighted spills and reloads (visits per entry)')
+        print(f"  excess total {sum(x[0] for x in rows if x[0]>0):.1f} in {sum(1 for x in rows if x[0]>0)} functions; saving total {-sum(x[0] for x in rows if x[0]<0):.1f} in {sum(1 for x in rows if x[0]<0)}")
+        shown=rows[:25]+[x for x in rows if any(n in x[4] for n in NAMED) and x not in rows[:12]]
+        for d,ds,dr,w,name,f,g in shown:
+            print(f"  {d:+10.1f}  spills {f['weighted_spills']/256:9.1f} vs {g['weighted_spills']/256:9.1f}  reloads {f['weighted_reloads']/256:9.1f} vs {g['weighted_reloads']/256:9.1f}  {w:22} {name[:80]}")
 
 
 def main():

@@ -15,7 +15,8 @@ class TargetRegisterInfo;
 // allocates only the functions Priroda left alone. Otherwise the pipeline is
 // LLVM's own.
 namespace stx_llvm {
-// STX_REGISTERS=own and an Arm64 target. The switch is read once.
+// STX_REGISTERS=own (the first version, in line order) or loops (the
+// second, bottom-up by loops) and an Arm64 target. The switch is read once.
 [[nodiscard]] bool assigns_registers(const llvm::TargetMachine& machine);
 [[nodiscard]] llvm::FunctionPass* create_assignment();
 // Greedy's filter: true for a register greedy should allocate, which is

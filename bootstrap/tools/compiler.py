@@ -41,7 +41,7 @@ def keep_raised(text):
 
 
 def own_registers(text):
-    # With STX_REGISTERS=own on Arm64 Priroda assigns registers and greedy
+    # With STX_REGISTERS=own or loops on Arm64 Priroda assigns registers and greedy
     # allocates only the functions it left alone (docs/registers.md).
     # Without the switch the pipeline is LLVM's own.
     text=replace(text,'using namespace llvm;','#include "registers.hpp"\nusing namespace llvm;')

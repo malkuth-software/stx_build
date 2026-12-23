@@ -18,7 +18,10 @@
 #include <llvm/CodeGen/LiveStacks.h>
 #include <llvm/CodeGen/MachineBasicBlock.h>
 #include <llvm/CodeGen/MachineBlockFrequencyInfo.h>
+#include <llvm/CodeGen/MachineBranchProbabilityInfo.h>
+#include <llvm/CodeGen/MachineDomTreeUpdater.h>
 #include <llvm/CodeGen/MachineDominators.h>
+#include <llvm/CodeGen/MachineInstrBuilder.h>
 #include <llvm/CodeGen/MachineFrameInfo.h>
 #include <llvm/CodeGen/MachineMemOperand.h>
 #include <llvm/CodeGen/PseudoSourceValue.h>
@@ -67,13 +70,24 @@ using llvm::SlotIndex;
 // bounds the work of one function.
 constexpr unsigned most_values=65536U;
 
-[[nodiscard]] bool asked() {
+// Which allocator STX_REGISTERS asks for: own, the first version in line
+// order, or loops, the second, bottom-up by loops (docs/registers.md).
+enum class Mode { off, own, loops };
+[[nodiscard]] Mode read_mode() {
     const char* raw=std::getenv("STX_REGISTERS");
-    if (!raw) return false;
+    if (!raw) return Mode::off;
     const std::string_view mode(raw);
-    if (mode.empty()) return false;
-    if (mode=="own") return true;
-    llvm::report_fatal_error("unknown STX_REGISTERS: only own is known");
+    if (mode.empty()) return Mode::off;
+    if (mode=="own") return Mode::own;
+    if (mode=="loops") return Mode::loops;
+    llvm::report_fatal_error("unknown STX_REGISTERS: own or loops");
+}
+[[nodiscard]] Mode mode() {
+    static const Mode chosen=read_mode();
+    return chosen;
+}
+[[nodiscard]] bool by_loops() {
+    return mode()==Mode::loops;
 }
 
 [[nodiscard]] bool flag(const char* name) {
@@ -135,6 +149,23 @@ struct Totals {
     std::uint64_t carved{};
     std::uint64_t regions{};
     std::uint64_t overran{};
+    // The second version, by loops.
+    std::uint64_t left_lanes{};
+    std::uint64_t tiles{};
+    std::uint64_t flattened{};
+    std::uint64_t edges_split{};
+    std::uint64_t entry_unsplit{};
+    std::uint64_t pieces{};
+    std::uint64_t through{};
+    std::uint64_t edge_copies{};
+    std::uint64_t inside{};
+    std::uint64_t held{};
+    std::uint64_t entry_needs{};
+    std::uint64_t exit_needs{};
+    std::uint64_t tile_spills{};
+    std::uint64_t tile_reloads{};
+    std::uint64_t memory{};
+    std::uint64_t absorbed{};
 };
 thread_local Totals totals{};
 
@@ -145,6 +176,7 @@ struct Owner {
     const llvm::MachineRegisterInfo* registers{};
     bool handled{};
     bool abandoned{};
+    bool loops{};
 };
 thread_local Owner owner{};
 
@@ -228,7 +260,44 @@ struct Later {
 };
 
 enum class Stage : unsigned char { fresh, divided };
-enum class Refusal { none, assembly, no_class, size };
+enum class Refusal { none, assembly, no_class, size, lanes };
+
+// A tile of the second version: a loop of MachineLoopInfo, or the function
+// body (loop absent). Tiles are kept innermost first, children before their
+// parents, with the root last. enter and last number the tile tree in
+// preorder: a tile holds every tile numbered from its enter to its last.
+struct Tile {
+    llvm::MachineLoop* loop{};
+    unsigned parent{};
+    unsigned enter{};
+    unsigned last{};
+};
+
+// No tile owns the register yet, or it is a register the walk never takes.
+constexpr unsigned unowned=std::numeric_limits<unsigned>::max();
+
+// An unassigned copy partner, which a register free over its whole interval
+// lets keep the same register, so the copy vanishes.
+struct Ahead {
+    Register reg{};
+    std::uint64_t weight{};
+};
+
+// Counts of one function, for the STX-LOOPS line.
+struct Local {
+    std::uint64_t tiles{};
+    std::uint64_t flattened{};
+    std::uint64_t edges_split{};
+    std::uint64_t entry_unsplit{};
+    std::uint64_t pieces{};
+    std::uint64_t through{};
+    std::uint64_t edge_copies{};
+    std::uint64_t inside{};
+    std::uint64_t held{};
+    std::uint64_t tile_spills{};
+    std::uint64_t tile_reloads{};
+    std::uint64_t absorbed{};
+};
 enum class Kind { assign, gave_up, failed };
 
 struct Picked {
@@ -292,6 +361,7 @@ private:
     bool LRE_CanEraseVirtReg(Register reg) override;
     void LRE_WillShrinkVirtReg(Register reg) override;
     void LRE_DidCloneVirtReg(Register made,Register from) override;
+    void restore_shrunk();
 
     [[nodiscard]] Refusal refusal(const llvm::MachineFunction& function) const;
     void merge_copies(llvm::MachineFunction& function);
@@ -319,6 +389,29 @@ private:
     [[nodiscard]] Stage stage(Register reg) const;
     void set_stage(Register reg,Stage value);
 
+    // The second version, by loops (docs/registers.md).
+    [[nodiscard]] bool build_tiles();
+    [[nodiscard]] bool can_prepare(const llvm::MachineLoop& loop) const;
+    [[nodiscard]] Refusal tile_refusal() const;
+    [[nodiscard]] bool prepare_edges();
+    void map_blocks();
+    [[nodiscard]] unsigned tile_of(const MachineBasicBlock* block) const;
+    [[nodiscard]] bool holds_tile(unsigned outer,unsigned inner) const;
+    [[nodiscard]] bool in_tile(const MachineBasicBlock* block,unsigned tile) const;
+    void make_pieces(unsigned tile);
+    void split_value(Register reg,unsigned tile,bool used,const llvm::SmallVectorImpl<MachineBasicBlock*>& entering,
+                     const llvm::SmallVectorImpl<MachineBasicBlock*>& exits,const llvm::SmallVectorImpl<Register>& absorbed);
+    [[nodiscard]] bool is_through(Register reg) const;
+    void settle(Register reg,unsigned tile,llvm::SmallVectorImpl<Register>& made);
+    [[nodiscard]] unsigned owner_of(Register reg) const;
+    void set_owner(Register reg,unsigned tile);
+    [[nodiscard]] bool allocate_tile(unsigned tile);
+    [[nodiscard]] bool rather_memory(const LiveInterval& value) const;
+    [[nodiscard]] bool rematerializable(const LiveInterval& value) const;
+    void summarize(unsigned tile);
+    void check_inside();
+    void line_counts(const llvm::MachineFunction& function,bool lanes) const;
+
     llvm::MachineFunction* function_{};
     llvm::MachineLoopInfo* loops_{};
     llvm::MachineBlockFrequencyInfo* frequencies_{};
@@ -338,6 +431,22 @@ private:
     std::vector<Partner> partners_{};
     llvm::DenseMap<const llvm::MachineLoop*,Window> windows_{};
     Window line_{};
+
+    // The second version. tiles_ innermost first, root last; tile_by_loop_
+    // is looked up, never iterated; block_tile_ by block number; owners_ by
+    // virtual register index.
+    std::vector<Tile> tiles_{};
+    llvm::DenseMap<const llvm::MachineLoop*,unsigned> tile_by_loop_{};
+    std::vector<unsigned> block_tile_{};
+    std::vector<unsigned> owners_{};
+    // Through-pieces, by virtual register index.
+    std::vector<unsigned char> through_{};
+    std::vector<Ahead> ahead_{};
+    std::vector<Moved> shrunk_{};
+    unsigned current_{unowned};
+    Local local_{};
+    llvm::MachineBranchProbabilityInfo* probabilities_{};
+    llvm::MachineDominatorTree* dominators_{};
 };
 
 char Assignment::ID=0;
@@ -352,6 +461,7 @@ void* register_assignment(llvm::PassRegistry& registry) {
     llvm::initializeMachineBlockFrequencyInfoWrapperPassPass(registry);
     llvm::initializeVirtRegMapWrapperLegacyPass(registry);
     llvm::initializeLiveRegMatrixWrapperLegacyPass(registry);
+    llvm::initializeMachineBranchProbabilityInfoWrapperPassPass(registry);
     llvm::PassInfo* info=new llvm::PassInfo("Priroda register assignment","priroda-regalloc",&Assignment::ID,
                                             llvm::PassInfo::NormalCtor_t(llvm::callDefaultCtor<Assignment>),false,false);
     registry.registerPass(*info,true);
@@ -368,7 +478,9 @@ Assignment::Assignment() : llvm::MachineFunctionPass(ID) {
 }
 
 void Assignment::getAnalysisUsage(llvm::AnalysisUsage& usage) const {
-    usage.setPreservesCFG();
+    // By loops the pass splits edges, so it keeps only what it updates.
+    if (by_loops()) usage.addRequired<llvm::MachineBranchProbabilityInfoWrapperPass>();
+    else usage.setPreservesCFG();
     usage.addRequired<llvm::MachineBlockFrequencyInfoWrapperPass>();
     usage.addPreserved<llvm::MachineBlockFrequencyInfoWrapperPass>();
     usage.addRequired<llvm::LiveIntervalsWrapperPass>();
@@ -400,6 +512,14 @@ void Assignment::releaseMemory() {
     stages_.clear();
     homes_.clear();
     depths_.clear();
+    tiles_.clear();
+    tile_by_loop_.clear();
+    block_tile_.clear();
+    owners_.clear();
+    through_.clear();
+    ahead_.clear();
+    shrunk_.clear();
+    current_=unowned;
     while (!queue_.empty()) queue_.pop();
 }
 
@@ -430,8 +550,28 @@ bool Assignment::LRE_CanEraseVirtReg(const Register reg) {
 void Assignment::LRE_WillShrinkVirtReg(const Register reg) {
     if (!(*VRM).hasPhys(reg)) return;
     LiveInterval& interval=(*LIS).getInterval(reg);
+    // By loops a solved tile's value is never taken again: it shrinks
+    // because a parent's spill removed a copy it fed, keeps its register
+    // over the smaller interval, and gets it back once the edit is done.
+    if (by_loops() && owner_of(reg)!=current_) {
+        shrunk_.push_back(Moved{reg,(*VRM).getPhys(reg)});
+        (*Matrix).unassign(interval);
+        return;
+    }
     (*Matrix).unassign(interval);
     enqueue(&interval);
+}
+
+void Assignment::restore_shrunk() {
+    for (const Moved& back : shrunk_) {
+        if (!(*LIS).hasInterval(back.reg) || (*MRI).reg_nodbg_empty(back.reg) || (*VRM).hasPhys(back.reg)) continue;
+        LiveInterval& interval=(*LIS).getInterval(back.reg);
+        if (interval.empty()) continue;
+        if ((*Matrix).checkInterference(interval,back.from)!=LiveRegMatrix::IK_Free)
+            llvm::report_fatal_error("Priroda: a shrunk value of a solved tile lost its register");
+        (*Matrix).assign(interval,back.from);
+    }
+    shrunk_.clear();
 }
 
 void Assignment::LRE_DidCloneVirtReg(const Register made,const Register from) {
@@ -441,6 +581,16 @@ void Assignment::LRE_DidCloneVirtReg(const Register made,const Register from) {
     homes_[at]=home(from);
     if (at>=depths_.size()) depths_.resize(at+1U,0U);
     depths_[at]=static_cast<unsigned char>(depth(from));
+    if (by_loops()) {
+        set_owner(made,owner_of(from));
+        // A piece of a shrunk value of a solved tile keeps that register.
+        for (std::size_t k=0U;k<shrunk_.size();++k) {
+            if (shrunk_[k].reg!=from) continue;
+            const MCRegister held=shrunk_[k].from;
+            shrunk_.push_back(Moved{made,held});
+            break;
+        }
+    }
 }
 
 void Assignment::enqueueImpl(const LiveInterval* const interval) {
@@ -585,19 +735,63 @@ void Assignment::measure_loops(const llvm::MachineFunction& function) {
     }
 }
 
+// At most this many unassigned partners are looked at per value, the first
+// ones in operand order, which bounds the work of one choice.
+constexpr std::size_t most_ahead=8U;
+// And at most this many instructions of each, for its own partners.
+constexpr std::size_t most_second=64U;
+
 void Assignment::find_partners(const Register reg) {
     partners_.clear();
+    ahead_.clear();
     for (const MachineInstr& copy : (*MRI).reg_nodbg_instructions(reg)) {
         if (!copy.isFullCopy()) continue;
         const Register into=copy.getOperand(0U).getReg();
         const Register from=copy.getOperand(1U).getReg();
         if (into==from) continue;
         const Register other=into==reg?from:into;
+        const std::uint64_t visits=(*frequencies_).getBlockFreq(copy.getParent()).getFrequency();
         MCRegister physical{};
         if (other.isPhysical()) physical=other.asMCReg();
         else if ((*VRM).hasPhys(other)) physical=(*VRM).getPhys(other);
-        else continue;
-        const std::uint64_t visits=(*frequencies_).getBlockFreq(copy.getParent()).getFrequency();
+        else {
+            // By loops: a partner not yet assigned, such as the
+            // through-piece of a value outside a loop.
+            if (!by_loops() || !(*LIS).hasInterval(other) || (*LIS).getInterval(other).empty()) continue;
+            bool known=false;
+            for (Ahead& partner : ahead_) {
+                if (partner.reg!=other) continue;
+                partner.weight=saturating_sum(partner.weight,visits);
+                known=true;
+            }
+            if (!known && ahead_.size()<most_ahead) ahead_.push_back(Ahead{other,visits});
+            // Its own assigned partners, one step further: the pieces of
+            // the same value in sibling tiles already solved. Taking their
+            // register lets the parent's piece match every child at once.
+            std::size_t looked=0U;
+            for (const MachineInstr& next : (*MRI).reg_nodbg_instructions(other)) {
+                if (looked>=most_second) break;
+                ++looked;
+                if (!next.isFullCopy()) continue;
+                const Register a=next.getOperand(0U).getReg();
+                const Register b=next.getOperand(1U).getReg();
+                const Register far=a==other?b:a;
+                if (far==reg || far==other) continue;
+                MCRegister held{};
+                if (far.isPhysical()) held=far.asMCReg();
+                else if ((*VRM).hasPhys(far)) held=(*VRM).getPhys(far);
+                else continue;
+                const std::uint64_t far_visits=(*frequencies_).getBlockFreq(next.getParent()).getFrequency();
+                bool counted=false;
+                for (Partner& partner : partners_) {
+                    if (partner.reg!=held) continue;
+                    partner.weight=saturating_sum(partner.weight,far_visits);
+                    counted=true;
+                }
+                if (!counted) partners_.push_back(Partner{held,far_visits});
+            }
+            continue;
+        }
         bool found=false;
         for (Partner& partner : partners_) {
             if (partner.reg!=physical) continue;
@@ -612,6 +806,11 @@ std::uint64_t Assignment::partner_weight(const MCRegister physical) const {
     std::uint64_t weight=0U;
     for (const Partner& partner : partners_) {
         if (partner.reg==physical) weight=saturating_sum(weight,partner.weight);
+    }
+    for (const Ahead& partner : ahead_) {
+        const LiveInterval& interval=(*LIS).getInterval(partner.reg);
+        if ((*Matrix).checkInterference(interval,physical)==LiveRegMatrix::IK_Free)
+            weight=saturating_sum(weight,partner.weight);
     }
     return weight;
 }
@@ -656,6 +855,9 @@ void Assignment::collect(const LiveInterval& value,const MCRegister physical,llv
         for (const LiveInterval* other : query.interferingVRegs()) {
             const LiveInterval& interval=*other;
             if (!interval.isSpillable()) spillable=false;
+            // By loops a tile gives up only its own values: a solved
+            // child's are fixed, so nothing is ever put inside it.
+            if (by_loops() && owner_of(interval.reg())!=current_) spillable=false;
             if (!holds(blocking,interval.reg())) blocking.push_back(interval.reg());
         }
     }
@@ -889,6 +1091,11 @@ MCRegister Assignment::recolor(const LiveInterval& value) {
         llvm::SmallVector<Register,8> blocking{};
         bool spillable=true;
         collect(value,physical,blocking,spillable);
+        bool foreign=false;
+        for (const Register reg : blocking) {
+            if (by_loops() && owner_of(reg)!=current_) foreign=true;
+        }
+        if (foreign) continue;
         std::vector<Moved> moved{};
         for (const Register reg : blocking) {
             moved.push_back(Moved{reg,(*VRM).getPhys(reg)});
@@ -952,10 +1159,15 @@ std::uint64_t Assignment::cost(const Register reg,const MCRegister taken,const S
     // By default each instruction counts the estimated visits of its block
     // per entry, in 1/256ths and at least one: a priority only.
     const bool weighted=eviction()==Evict::visits;
+    // By loops: a value LLVM's spiller can rematerialize is never stored,
+    // and each read becomes the defining instruction again, so only its
+    // reads count. Through-pieces of constants are the common case.
+    const bool remat=by_loops() && rematerializable(interval);
     std::uint64_t operands=0U;
     std::uint64_t pieces=0U;
     llvm::SmallVector<const MachineBasicBlock*,16> blocks{};
     for (const llvm::MachineOperand& operand : (*MRI).reg_nodbg_operands(reg)) {
+        if (remat && !operand.readsReg()) continue;
         const MachineBasicBlock* block=(*operand.getParent()).getParent();
         std::uint64_t weight=1U;
         if (weighted) {
@@ -974,10 +1186,81 @@ std::uint64_t Assignment::cost(const Register reg,const MCRegister taken,const S
     return operands;
 }
 
+// Every value the register holds is, in its original register, defined by
+// an instruction LLVM rematerializes that reads no virtual register: a
+// constant. LLVM's spiller reads the original's interval for this, which
+// the pieces leave intact; VirtRegAuxInfo's own test follows the copies
+// between pieces instead and stops at the values they join at a header.
+bool Assignment::rematerializable(const LiveInterval& value) const {
+    const Register original=(*VRM).getOriginal(value.reg());
+    if (!(*LIS).hasInterval(original)) return false;
+    const LiveInterval& whole=(*LIS).getInterval(original);
+    const llvm::TargetInstrInfo& info=*(*function_).getSubtarget().getInstrInfo();
+    if (value.empty()) return false;
+    for (const llvm::LiveRange::Segment& segment : value.segments) {
+        const llvm::VNInfo* found=whole.getVNInfoAt(segment.start);
+        if (!found || (*found).isPHIDef() || (*found).isUnused()) return false;
+        const MachineInstr* definition=(*LIS).getInstructionFromIndex((*found).def);
+        if (!definition || !info.isTriviallyReMaterializable(*definition)) return false;
+        for (const llvm::MachineOperand& operand : (*definition).operands()) {
+            if (operand.isReg() && operand.readsReg() && operand.getReg().isVirtual()) return false;
+        }
+    }
+    return true;
+}
+
+// By loops, the parent's side of a child's decision (Callahan and Koblenz's
+// memory penalty): a value whose sibling in a solved child lives in memory
+// already reads or writes their shared stack slot at the child's edges. If
+// those accesses weigh more than everything else the value does, keeping it
+// in memory too is cheaper: the spiller deletes the accesses to its own
+// slot and adds a reload or store only at the other instructions.
+bool Assignment::rather_memory(const LiveInterval& value) const {
+    if (!by_loops() || !value.isSpillable()) return false;
+    const Register reg=value.reg();
+    const int slot=(*VRM).getStackSlot((*VRM).getOriginal(reg));
+    if (slot==llvm::VirtRegMap::NO_STACK_SLOT) return false;
+    const llvm::TargetInstrInfo& info=*(*function_).getSubtarget().getInstrInfo();
+    const bool remat=rematerializable(value);
+    std::uint64_t transfers=0U;
+    std::uint64_t others=0U;
+    llvm::SmallVector<const MachineInstr*,16> seen{};
+    for (const llvm::MachineOperand& operand : (*MRI).reg_nodbg_operands(reg)) {
+        const MachineInstr& instruction=*operand.getParent();
+        bool known=false;
+        for (const MachineInstr* other : seen) known=known || other==&instruction;
+        if (known) continue;
+        seen.push_back(&instruction);
+        const std::uint64_t weight=visits(instruction.getParent());
+        int at=0;
+        if (info.isLoadFromStackSlot(instruction,at)==reg && at==slot) {
+            transfers=saturating_sum(transfers,weight);
+            continue;
+        }
+        if (info.isStoreToStackSlot(instruction,at)==reg && at==slot) {
+            transfers=saturating_sum(transfers,weight);
+            continue;
+        }
+        if (remat && !instruction.readsRegister(reg,TRI)) continue;
+        others=saturating_sum(others,weight);
+    }
+    return transfers>others;
+}
+
 Picked Assignment::choose(const LiveInterval& value,llvm::SmallVectorImpl<Register>& made) {
     const Register reg=value.reg();
     ++totals.taken;
     const llvm::AllocationOrder order=llvm::AllocationOrder::create(reg,*VRM,RegClassInfo,Matrix);
+    if (rather_memory(value)) {
+        llvm::LiveRangeEdit edit(&value,made,*function_,*LIS,VRM,this,&DeadRemats);
+        if (tracing) llvm::errs()<<"  memory "<<llvm::printReg(reg,TRI)<<' '<<value<<'\n';
+        llvm::AllocationOrder spill_order=llvm::AllocationOrder::create(reg,*VRM,RegClassInfo,Matrix);
+        spiller().spill(edit,&spill_order);
+        ++totals.memory;
+        ++totals.spilled;
+        (*Matrix).invalidateVirtRegs();
+        return Picked{Kind::gave_up,MCRegister()};
+    }
     find_partners(reg);
     MCRegister best{};
     std::uint64_t best_weight=0U;
@@ -1017,7 +1300,18 @@ Picked Assignment::choose(const LiveInterval& value,llvm::SmallVectorImpl<Regist
         candidate.reg=physical;
         bool spillable=true;
         collect(value,physical,candidate.blocking,spillable);
-        if (!spillable || candidate.blocking.empty()) continue;
+        if (!spillable || candidate.blocking.empty()) {
+            if (tracing && !candidate.blocking.empty()) {
+                llvm::errs()<<"    held "<<llvm::printReg(physical,TRI)<<':';
+                for (const Register other : candidate.blocking) {
+                    const unsigned held_by=owner_of(other);
+                    llvm::errs()<<' '<<llvm::printReg(other,TRI)<<"/tile "<<(held_by==unowned?-1:static_cast<int>(held_by))
+                                <<((*LIS).getInterval(other).isSpillable()?"":" unspillable");
+                }
+                llvm::errs()<<'\n';
+            }
+            continue;
+        }
         bool first=true;
         for (const Register other : candidate.blocking) {
             const Distance distance=next_use(other,point);
@@ -1055,6 +1349,13 @@ Picked Assignment::choose(const LiveInterval& value,llvm::SmallVectorImpl<Regist
 
 void Assignment::requeue(const llvm::SmallVectorImpl<Register>& made) {
     for (const Register reg : made) {
+        // By loops what splitting and spilling make belongs to the tile
+        // being allocated, except the pieces of a solved tile's shrunk
+        // value, which keep its register.
+        if (by_loops()) {
+            if (owner_of(reg)!=unowned && owner_of(reg)!=current_) continue;
+            set_owner(reg,current_);
+        }
         if (!(*LIS).hasInterval(reg)) continue;
         LiveInterval& interval=(*LIS).getInterval(reg);
         if ((*MRI).reg_nodbg_empty(reg)) {
@@ -1071,6 +1372,7 @@ bool Assignment::allocate() {
     for (unsigned k=0U;k<count;++k) {
         const Register reg=Register::index2VirtReg(k);
         if ((*MRI).reg_nodbg_empty(reg) || !(*LIS).hasInterval(reg)) continue;
+        if (by_loops() && owner_of(reg)!=current_) continue;
         enqueue(&(*LIS).getInterval(reg));
     }
     std::uint64_t steps=0U;
@@ -1099,6 +1401,7 @@ bool Assignment::allocate() {
         if (picked.kind==Kind::failed) return false;
         if (picked.kind==Kind::assign) (*Matrix).assign((*LIS).getInterval(reg),picked.reg);
         requeue(made);
+        restore_shrunk();
     }
 }
 
@@ -1130,11 +1433,536 @@ void Assignment::abandon(const llvm::MachineFunction& function,const std::size_t
     }
 }
 
+// ---------------------------------------------------------------------------
+// The second version: bottom-up by loops (docs/registers.md).
+
+bool Assignment::is_through(const Register reg) const {
+    const unsigned at=reg.virtRegIndex();
+    return at<through_.size() && through_[at]!=0U;
+}
+
+unsigned Assignment::owner_of(const Register reg) const {
+    const unsigned at=reg.virtRegIndex();
+    return at<owners_.size()?owners_[at]:unowned;
+}
+
+void Assignment::set_owner(const Register reg,const unsigned tile) {
+    const unsigned at=reg.virtRegIndex();
+    if (at>=owners_.size()) owners_.resize(at+1U,unowned);
+    owners_[at]=tile;
+}
+
+// outer holds inner, or is inner. The root, last, holds every tile.
+bool Assignment::holds_tile(const unsigned outer,const unsigned inner) const {
+    const unsigned root=static_cast<unsigned>(tiles_.size())-1U;
+    if (outer==root) return true;
+    if (inner==root) return false;
+    const Tile& a=tiles_[outer];
+    const Tile& b=tiles_[inner];
+    return a.enter<=b.enter && b.enter<=a.last;
+}
+
+unsigned Assignment::tile_of(const MachineBasicBlock* block) const {
+    const unsigned at=static_cast<unsigned>((*block).getNumber());
+    if (at<block_tile_.size()) return block_tile_[at];
+    return static_cast<unsigned>(tiles_.size())-1U;
+}
+
+bool Assignment::in_tile(const MachineBasicBlock* block,const unsigned tile) const {
+    return holds_tile(tile,tile_of(block));
+}
+
+// A loop is a tile when code can be put on each of its edges: its header is
+// not an EH pad, something enters it, and every exit edge into a block also
+// reached from outside can be split.
+bool Assignment::can_prepare(const llvm::MachineLoop& loop) const {
+    const MachineBasicBlock* header=loop.getHeader();
+    if ((*header).isEHPad()) return false;
+    bool entered=false;
+    for (const MachineBasicBlock* from : (*header).predecessors()) {
+        if (!loop.contains(from)) entered=true;
+    }
+    if (!entered) return false;
+    for (const MachineBasicBlock* block : loop.blocks()) {
+        for (const MachineBasicBlock* exit : (*block).successors()) {
+            if (loop.contains(exit)) continue;
+            bool shared=false;
+            for (const MachineBasicBlock* from : (*exit).predecessors()) {
+                if (!loop.contains(from)) shared=true;
+            }
+            if (shared && !(*block).canSplitCriticalEdge(exit,loops_)) return false;
+        }
+    }
+    return true;
+}
+
+// The tile tree in preorder from MachineLoopInfo's own order, kept
+// innermost first (reverse preorder), with the root last. Loops that cannot
+// be prepared join their parent tile. An explicit stack walks the loop
+// tree, whose depth is the program's.
+bool Assignment::build_tiles() {
+    tiles_.clear();
+    tile_by_loop_.clear();
+    struct Visit {
+        llvm::MachineLoop* loop{};
+        unsigned parent{};
+    };
+    std::vector<llvm::MachineLoop*> preorder{};
+    std::vector<unsigned> parents{};
+    std::vector<Visit> stack{};
+    std::vector<llvm::MachineLoop*> top{};
+    for (llvm::MachineLoop* loop : *loops_) top.push_back(loop);
+    for (std::size_t k=top.size();k>0U;--k) stack.push_back(Visit{top[k-1U],unowned});
+    while (!stack.empty()) {
+        const Visit visit=stack.back();
+        stack.pop_back();
+        unsigned below=visit.parent;
+        if (can_prepare(*visit.loop)) {
+            below=static_cast<unsigned>(preorder.size());
+            preorder.push_back(visit.loop);
+            parents.push_back(visit.parent);
+        } else {
+            ++local_.flattened;
+        }
+        const std::vector<llvm::MachineLoop*>& inner=(*visit.loop).getSubLoops();
+        for (std::size_t k=inner.size();k>0U;--k) stack.push_back(Visit{inner[k-1U],below});
+    }
+    const unsigned count=static_cast<unsigned>(preorder.size());
+    std::vector<unsigned> sizes(count,1U);
+    for (unsigned k=count;k>0U;--k) {
+        const unsigned at=k-1U;
+        if (parents[at]!=unowned) sizes[parents[at]]+=sizes[at];
+    }
+    tiles_.resize(count+1U);
+    for (unsigned at=0U;at<count;++at) {
+        Tile& tile=tiles_[count-1U-at];
+        tile.loop=preorder[at];
+        tile.enter=at;
+        tile.last=at+sizes[at]-1U;
+        tile.parent=parents[at]==unowned?count:count-1U-parents[at];
+        tile_by_loop_[preorder[at]]=count-1U-at;
+    }
+    tiles_[count].loop=nullptr;
+    tiles_[count].parent=count;
+    tiles_[count].enter=0U;
+    tiles_[count].last=count;
+    local_.tiles=count;
+    return true;
+}
+
+// Bound on the classification work (tiles times virtual registers), and
+// values with lane-tracked sub-ranges at a tile's edge, whose full copy
+// would read lanes that are not live. Both decided before anything changes.
+Refusal Assignment::tile_refusal() const {
+    const unsigned count=(*MRI).getNumVirtRegs();
+    const std::uint64_t work=static_cast<std::uint64_t>(tiles_.size())*static_cast<std::uint64_t>(count);
+    if (work>(std::uint64_t{1}<<24U)) return Refusal::size;
+    for (unsigned k=0U;k<count;++k) {
+        const Register reg=Register::index2VirtReg(k);
+        if (!(*LIS).hasInterval(reg)) continue;
+        const LiveInterval& interval=(*LIS).getInterval(reg);
+        if (!interval.hasSubRanges()) continue;
+        for (std::size_t t=0U;t+1U<tiles_.size();++t) {
+            const llvm::MachineLoop& loop=*tiles_[t].loop;
+            if ((*LIS).isLiveInToMBB(interval,loop.getHeader())) return Refusal::lanes;
+            llvm::SmallVector<MachineBasicBlock*,8> exits{};
+            loop.getUniqueExitBlocks(exits);
+            for (const MachineBasicBlock* exit : exits) {
+                if ((*LIS).isLiveInToMBB(interval,exit)) return Refusal::lanes;
+            }
+        }
+    }
+    return Refusal::none;
+}
+
+struct Edge {
+    MachineBasicBlock* from{};
+    MachineBasicBlock* to{};
+};
+
+// Splitting an edge can rewrite the terminators of the block it leaves, and
+// the new block inherits the physical live-ins of the block it reaches. LIS
+// repairs virtual registers there but not the cached ranges of physical
+// register units, so those units are computed again.
+[[nodiscard]] std::vector<unsigned> edge_units(const llvm::TargetRegisterInfo& info,const MachineBasicBlock& from,
+                                               const MachineBasicBlock& to) {
+    std::vector<unsigned> units{};
+    for (const MachineInstr& instruction : from.terminators()) {
+        for (const llvm::MachineOperand& operand : instruction.operands()) {
+            if (!operand.isReg() || !operand.getReg().isPhysical()) continue;
+            for (const llvm::MCRegUnit unit : info.regunits(operand.getReg().asMCReg())) units.push_back(static_cast<unsigned>(unit));
+        }
+    }
+    for (const MachineBasicBlock::RegisterMaskPair& live : to.liveins()) {
+        for (const llvm::MCRegUnit unit : info.regunits(live.PhysReg)) units.push_back(static_cast<unsigned>(unit));
+    }
+    return units;
+}
+
+void recompute_units(llvm::LiveIntervals& intervals,const std::vector<unsigned>& units) {
+    for (const unsigned unit : units) {
+        const llvm::MCRegUnit which=static_cast<llvm::MCRegUnit>(unit);
+        if (!intervals.getCachedRegUnit(which)) continue;
+        intervals.removeRegUnit(which);
+        (void)intervals.getRegUnit(which);
+    }
+}
+
+// Every exit edge into a block also reached from outside the loop, and
+// every entry edge from a block with another successor, is split, so that
+// code on it runs only on that edge. The new block's estimated frequency is
+// the edge's. An entry edge that cannot be split keeps its copies at the
+// end of the block it leaves, which is still outside the loop.
+bool Assignment::prepare_edges() {
+    llvm::MachineDomTreeUpdater updater(dominators_,llvm::MachineDomTreeUpdater::UpdateStrategy::Lazy);
+    for (std::size_t t=0U;t+1U<tiles_.size();++t) {
+        const llvm::MachineLoop& loop=*tiles_[t].loop;
+        std::vector<Edge> edges{};
+        for (MachineBasicBlock* block : loop.blocks()) {
+            for (MachineBasicBlock* exit : (*block).successors()) {
+                if (loop.contains(exit)) continue;
+                bool shared=false;
+                for (const MachineBasicBlock* from : (*exit).predecessors()) {
+                    if (!loop.contains(from)) shared=true;
+                }
+                if (shared) edges.push_back(Edge{block,exit});
+            }
+        }
+        MachineBasicBlock* header=loop.getHeader();
+        std::vector<Edge> entries{};
+        for (MachineBasicBlock* from : (*header).predecessors()) {
+            if (!loop.contains(from) && (*from).succ_size()>1U) entries.push_back(Edge{from,header});
+        }
+        for (const Edge& edge : edges) {
+            const std::vector<unsigned> units=edge_units(*TRI,*edge.from,*edge.to);
+            MachineBasicBlock* made=(*edge.from).SplitCriticalEdge(edge.to,*this,nullptr,&updater);
+            if (!made) return false;
+            recompute_units(*LIS,units);
+            (*frequencies_).onEdgeSplit(*edge.from,*made,*probabilities_);
+            ++local_.edges_split;
+        }
+        for (const Edge& edge : entries) {
+            if (!(*edge.from).canSplitCriticalEdge(edge.to,loops_)) {
+                ++local_.entry_unsplit;
+                continue;
+            }
+            const std::vector<unsigned> units=edge_units(*TRI,*edge.from,*edge.to);
+            MachineBasicBlock* made=(*edge.from).SplitCriticalEdge(edge.to,*this,nullptr,&updater);
+            if (!made) return false;
+            recompute_units(*LIS,units);
+            (*frequencies_).onEdgeSplit(*edge.from,*made,*probabilities_);
+            ++local_.edges_split;
+        }
+    }
+    updater.flush();
+    return true;
+}
+
+void Assignment::map_blocks() {
+    const unsigned root=static_cast<unsigned>(tiles_.size())-1U;
+    block_tile_.assign((*function_).getNumBlockIDs(),root);
+    for (const MachineBasicBlock& block : *function_) {
+        const llvm::MachineLoop* loop=(*loops_).getLoopFor(&block);
+        while (loop && !tile_by_loop_.contains(loop)) loop=(*loop).getParentLoop();
+        if (loop) block_tile_[static_cast<unsigned>(block.getNumber())]=tile_by_loop_.lookup(loop);
+    }
+}
+
+// The register's interval is computed from its instructions. A register
+// left in several pieces becomes one register per piece, each split from
+// the same original, and each owned by the tile given.
+void Assignment::settle(const Register reg,const unsigned tile,llvm::SmallVectorImpl<Register>& made) {
+    LiveInterval& interval=(*LIS).createAndComputeVirtRegInterval(reg);
+    set_owner(reg,tile);
+    made.push_back(reg);
+    // LIS does not report every split into components, only those its
+    // dead values make; splitSeparateComponents checks connectivity itself
+    // and changes nothing when there is one component.
+    const Register original=(*VRM).getOriginal(reg);
+    llvm::SmallVector<LiveInterval*,4> pieces{};
+    (*LIS).splitSeparateComponents(interval,pieces);
+    if (pieces.empty()) return;
+    (*VRM).grow();
+    for (const LiveInterval* piece : pieces) {
+        const Register other=(*piece).reg();
+        (*VRM).setIsSplitFromReg(other,original);
+        set_owner(other,tile);
+        made.push_back(other);
+    }
+}
+
+// The register's operands inside the tile become the piece, those outside
+// the rest; copies join them on the tile's edges where the register lives.
+// used: it has an operand in the tile, so the piece is the tile's; else it
+// is a through-piece, its parent's. The register's own interval stays only
+// if it is the original, which LLVM's spiller reads for rematerialization
+// at every sibling; it has no operands left and is never allocated.
+void Assignment::split_value(const Register reg,const unsigned tile,const bool used,
+                             const llvm::SmallVectorImpl<MachineBasicBlock*>& entering,
+                             const llvm::SmallVectorImpl<MachineBasicBlock*>& exits,
+                             const llvm::SmallVectorImpl<Register>& absorbed) {
+    const Register original=(*VRM).getOriginal(reg);
+    const LiveInterval& old=(*LIS).getInterval(reg);
+    llvm::SmallVector<MachineBasicBlock*,4> into{};
+    for (MachineBasicBlock* from : entering) {
+        if ((*LIS).isLiveOutOfMBB(old,from)) into.push_back(from);
+    }
+    llvm::SmallVector<MachineBasicBlock*,8> out{};
+    for (MachineBasicBlock* exit : exits) {
+        if ((*LIS).isLiveInToMBB(old,exit)) out.push_back(exit);
+    }
+    const Register inner=(*MRI).cloneVirtualRegister(reg);
+    const Register outer=(*MRI).cloneVirtualRegister(reg);
+    (*VRM).grow();
+    (*VRM).setIsSplitFromReg(inner,original);
+    (*VRM).setIsSplitFromReg(outer,original);
+    llvm::SmallVector<llvm::MachineOperand*,16> operands{};
+    for (llvm::MachineOperand& operand : (*MRI).reg_operands(reg)) operands.push_back(&operand);
+    for (llvm::MachineOperand* operand : operands) {
+        const MachineBasicBlock* block=(*(*operand).getParent()).getParent();
+        (*operand).setReg(in_tile(block,tile)?inner:outer);
+    }
+    const llvm::TargetInstrInfo& info=*(*function_).getSubtarget().getInstrInfo();
+    // A value live through the whole tile absorbs the through-pieces its
+    // children made of it: one through-piece, at the outermost loop it is
+    // not used in, so nothing about it runs inside this tile.
+    for (const Register child : absorbed) {
+        if (!(*LIS).hasInterval(child)) continue;
+        llvm::SmallVector<llvm::MachineOperand*,8> uses{};
+        for (llvm::MachineOperand& operand : (*MRI).reg_operands(child)) uses.push_back(&operand);
+        for (llvm::MachineOperand* operand : uses) (*operand).setReg(inner);
+        (*LIS).removeInterval(child);
+        set_owner(child,unowned);
+        through_[child.virtRegIndex()]=0U;
+        ++local_.absorbed;
+    }
+    if (!absorbed.empty()) {
+        llvm::SmallVector<MachineInstr*,8> same{};
+        for (MachineInstr& copy : (*MRI).reg_nodbg_instructions(inner)) {
+            if (copy.isFullCopy() && copy.getOperand(0U).getReg()==copy.getOperand(1U).getReg()) {
+                bool known=false;
+                for (const MachineInstr* other : same) known=known || other==&copy;
+                if (!known) same.push_back(&copy);
+            }
+        }
+        for (MachineInstr* copy : same) {
+            (*LIS).RemoveMachineInstrFromMaps(*copy);
+            (*copy).eraseFromParent();
+        }
+    }
+    for (MachineBasicBlock* from : into) {
+        llvm::MachineInstrBuilder copy=llvm::BuildMI(*from,(*from).getFirstTerminator(),llvm::DebugLoc(),
+                                                     info.get(llvm::TargetOpcode::COPY),inner);
+        copy.addReg(outer);
+        (*LIS).InsertMachineInstrInMaps(*copy.getInstr());
+        ++local_.edge_copies;
+    }
+    for (MachineBasicBlock* exit : out) {
+        const MachineBasicBlock::iterator at=(*exit).SkipPHIsAndLabels((*exit).begin());
+        llvm::MachineInstrBuilder copy=llvm::BuildMI(*exit,at,llvm::DebugLoc(),info.get(llvm::TargetOpcode::COPY),outer);
+        copy.addReg(inner);
+        (*LIS).InsertMachineInstrInMaps(*copy.getInstr());
+        ++local_.edge_copies;
+    }
+    (*MRI).clearKillFlags(inner);
+    (*MRI).clearKillFlags(outer);
+    llvm::SmallVector<Register,8> made{};
+    settle(inner,used?tile:tiles_[tile].parent,made);
+    if (!used) {
+        through_.resize((*MRI).getNumVirtRegs(),0U);
+        for (const Register piece : made) through_[piece.virtRegIndex()]=1U;
+    }
+    settle(outer,unowned,made);
+    (*debug_).splitRegister(reg,made,*LIS);
+    if (reg!=original) (*LIS).removeInterval(reg);
+    if (used) ++local_.pieces;
+    else ++local_.through;
+    if (tracing) {
+        llvm::errs()<<"  "<<(used?"piece":"through")<<' '<<llvm::printReg(reg,TRI)<<" in "
+                    <<printMBBReference(*(*tiles_[tile].loop).getHeader())<<':';
+        for (const Register piece : made) llvm::errs()<<' '<<llvm::printReg(piece,TRI);
+        llvm::errs()<<" entry "<<into.size()<<" exit "<<out.size()<<'\n';
+    }
+}
+
+// Every register no tile owns yet, against one tile, on the intervals as
+// they stand: local to it, used in it and crossing its edge (a piece), or
+// live through it unused (a through-piece). Registers made here are not
+// classified again for this tile.
+void Assignment::make_pieces(const unsigned tile) {
+    const llvm::MachineLoop& loop=*tiles_[tile].loop;
+    MachineBasicBlock* header=loop.getHeader();
+    llvm::SmallVector<MachineBasicBlock*,4> entering{};
+    for (MachineBasicBlock* from : (*header).predecessors()) {
+        if (!loop.contains(from)) entering.push_back(from);
+    }
+    llvm::SmallVector<MachineBasicBlock*,8> exits{};
+    loop.getUniqueExitBlocks(exits);
+    const unsigned count=(*MRI).getNumVirtRegs();
+    for (unsigned k=0U;k<count;++k) {
+        const Register reg=Register::index2VirtReg(k);
+        if (owner_of(reg)!=unowned) continue;
+        if ((*MRI).reg_nodbg_empty(reg) || !(*LIS).hasInterval(reg)) continue;
+        const LiveInterval& interval=(*LIS).getInterval(reg);
+        bool crossing=(*LIS).isLiveInToMBB(interval,header);
+        for (const MachineBasicBlock* exit : exits) {
+            if ((*LIS).isLiveInToMBB(interval,exit)) crossing=true;
+        }
+        bool inside=false;
+        bool outside=false;
+        bool used=false;
+        llvm::SmallVector<Register,4> absorbed{};
+        for (const llvm::MachineOperand& operand : (*MRI).reg_nodbg_operands(reg)) {
+            const MachineInstr& instruction=*operand.getParent();
+            if (!in_tile(instruction.getParent(),tile)) {
+                outside=true;
+                continue;
+            }
+            inside=true;
+            // A copy to or from a child's through-piece is not a use: the
+            // value only passes through the child.
+            if (instruction.isFullCopy()) {
+                const Register a=instruction.getOperand(0U).getReg();
+                const Register b=instruction.getOperand(1U).getReg();
+                const Register other=a==reg?b:a;
+                if (other.isVirtual() && is_through(other) && owner_of(other)==tile) {
+                    bool known=false;
+                    for (const Register seen : absorbed) known=known || seen==other;
+                    if (!known) absorbed.push_back(other);
+                    continue;
+                }
+            }
+            used=true;
+        }
+        if (!crossing) {
+            if (inside && !outside) set_owner(reg,tile);
+            continue;
+        }
+        if (!used && !(*LIS).isLiveInToMBB(interval,header)) continue;
+        if (used) absorbed.clear();
+        split_value(reg,tile,used,entering,exits,absorbed);
+    }
+}
+
+// What a solved tile passes up, for the counts and the trace: the pieces it
+// needs in registers at entry and at exit, the register units its own and
+// its descendants' values hold inside it, and its spill and reload
+// instructions, weighted by estimated visits.
+void Assignment::summarize(const unsigned tile) {
+    const llvm::MachineLoop& loop=*tiles_[tile].loop;
+    llvm::SmallVector<MachineBasicBlock*,8> exits{};
+    loop.getUniqueExitBlocks(exits);
+    std::vector<bool> units((*TRI).getNumRegUnits(),false);
+    std::uint64_t entry=0U;
+    std::uint64_t exit_count=0U;
+    const unsigned count=(*MRI).getNumVirtRegs();
+    for (unsigned k=0U;k<count;++k) {
+        const Register reg=Register::index2VirtReg(k);
+        const unsigned owner_tile=owner_of(reg);
+        if (owner_tile==unowned || !holds_tile(tile,owner_tile)) continue;
+        if (!(*LIS).hasInterval(reg) || (*MRI).reg_nodbg_empty(reg)) continue;
+        const LiveInterval& interval=(*LIS).getInterval(reg);
+        if (owner_tile==tile && (*LIS).isLiveInToMBB(interval,loop.getHeader())) ++entry;
+        if (owner_tile==tile) {
+            for (const MachineBasicBlock* exit : exits) {
+                if ((*LIS).isLiveInToMBB(interval,exit)) ++exit_count;
+            }
+        }
+        if (!(*VRM).hasPhys(reg)) continue;
+        for (const llvm::MCRegUnit unit : (*TRI).regunits((*VRM).getPhys(reg))) units[static_cast<unsigned>(unit)]=true;
+    }
+    std::uint64_t held=0U;
+    for (const bool taken : units) {
+        if (taken) ++held;
+    }
+    const llvm::TargetInstrInfo& info=*(*function_).getSubtarget().getInstrInfo();
+    const llvm::MachineFrameInfo& frame=(*function_).getFrameInfo();
+    std::uint64_t spills=0U;
+    std::uint64_t reloads=0U;
+    for (const MachineBasicBlock* block : loop.blocks()) {
+        const std::uint64_t weight=visits(block);
+        for (const MachineInstr& instruction : *block) {
+            int slot=0;
+            if (info.isLoadFromStackSlot(instruction,slot) && frame.isSpillSlotObjectIndex(slot))
+                reloads=saturating_sum(reloads,weight);
+            else if (info.isStoreToStackSlot(instruction,slot) && frame.isSpillSlotObjectIndex(slot))
+                spills=saturating_sum(spills,weight);
+        }
+    }
+    local_.held+=held;
+    local_.tile_spills=saturating_sum(local_.tile_spills,spills);
+    local_.tile_reloads=saturating_sum(local_.tile_reloads,reloads);
+    totals.entry_needs+=entry;
+    totals.exit_needs+=exit_count;
+    if (tracing) {
+        llvm::errs()<<"STX-TILE "<<printMBBReference(*loop.getHeader())<<" depth "<<loop.getLoopDepth()<<" entry "<<entry
+                    <<" exit "<<exit_count<<" held "<<held<<" spills "<<spills<<" reloads "<<reloads<<" (1/256 visits)\n";
+    }
+}
+
+// A spill-slot access to a register owned by a tile outside the block's
+// tile would be a parent's code inside a solved child. It must not happen.
+void Assignment::check_inside() {
+    const llvm::TargetInstrInfo& info=*(*function_).getSubtarget().getInstrInfo();
+    const llvm::MachineFrameInfo& frame=(*function_).getFrameInfo();
+    for (const MachineBasicBlock& block : *function_) {
+        const unsigned here=tile_of(&block);
+        for (const MachineInstr& instruction : block) {
+            int slot=0;
+            Register reg=info.isLoadFromStackSlot(instruction,slot);
+            if (!reg || !frame.isSpillSlotObjectIndex(slot)) reg=info.isStoreToStackSlot(instruction,slot);
+            if (!reg || !reg.isVirtual() || !frame.isSpillSlotObjectIndex(slot)) continue;
+            const unsigned owner_tile=owner_of(reg);
+            if (owner_tile==unowned || owner_tile==here || !holds_tile(owner_tile,here)) continue;
+            ++local_.inside;
+            if (counting()) {
+                llvm::errs()<<"STX-LOOPS-INSIDE "<<(*function_).getName()<<' '<<printMBBReference(block)<<' '
+                            <<llvm::printReg(reg,TRI)<<'\n';
+            }
+        }
+    }
+}
+
+void Assignment::line_counts(const llvm::MachineFunction& function,const bool lanes) const {
+    if (!counting()) return;
+    const Local& l=local_;
+    llvm::errs()<<"STX-LOOPS "<<function.getName()<<" tiles "<<l.tiles<<" flattened "<<l.flattened<<" edges "<<l.edges_split
+                <<" entry_unsplit "<<l.entry_unsplit<<" pieces "<<l.pieces<<" through "<<l.through<<" copies "<<l.edge_copies
+                <<" inside "<<l.inside<<" left_lanes "<<(lanes?1:0)<<" held "<<l.held<<" tile_spills "<<l.tile_spills
+                <<" tile_reloads "<<l.tile_reloads<<'\n';
+}
+
+void add_local(const Local& l) {
+    totals.tiles+=l.tiles;
+    totals.flattened+=l.flattened;
+    totals.edges_split+=l.edges_split;
+    totals.entry_unsplit+=l.entry_unsplit;
+    totals.pieces+=l.pieces;
+    totals.through+=l.through;
+    totals.edge_copies+=l.edge_copies;
+    totals.inside+=l.inside;
+    totals.held+=l.held;
+    totals.tile_spills=saturating_sum(totals.tile_spills,l.tile_spills);
+    totals.tile_reloads=saturating_sum(totals.tile_reloads,l.tile_reloads);
+    totals.absorbed+=l.absorbed;
+}
+
+bool Assignment::allocate_tile(const unsigned tile) {
+    current_=tile;
+    if (tracing) {
+        if (tiles_[tile].loop) llvm::errs()<<"tile "<<printMBBReference(*(*tiles_[tile].loop).getHeader())<<'\n';
+        else llvm::errs()<<"tile root\n";
+    }
+    return allocate();
+}
+
 bool Assignment::runOnMachineFunction(llvm::MachineFunction& function) {
     function_=&function;
     owner.registers=&function.getRegInfo();
     owner.handled=false;
     owner.abandoned=false;
+    owner.loops=by_loops();
+    local_=Local{};
     tracing=!traced().empty() && function.getName()==llvm::StringRef(traced().data(),traced().size());
     ++totals.functions;
     llvm::VirtRegMap& map=getAnalysis<llvm::VirtRegMapWrapperLegacy>().getVRM();
@@ -1149,16 +1977,58 @@ bool Assignment::runOnMachineFunction(llvm::MachineFunction& function) {
 
     llvm::SlotIndexes& indexes=getAnalysis<llvm::SlotIndexesWrapperPass>().getSI();
     loops_=&getAnalysis<llvm::MachineLoopInfoWrapperPass>().getLI();
+    if (by_loops()) {
+        // Tiles, and the functions they cannot take, before anything
+        // changes.
+        (void)build_tiles();
+        const Refusal against=tile_refusal();
+        if (against==Refusal::size) ++totals.left_size;
+        if (against==Refusal::lanes) ++totals.left_lanes;
+        if (against!=Refusal::none) {
+            line_counts(function,against==Refusal::lanes);
+            releaseMemory();
+            return false;
+        }
+        probabilities_=&getAnalysis<llvm::MachineBranchProbabilityInfoWrapperPass>().getMBPI();
+    }
     frequencies_=&getAnalysis<llvm::MachineBlockFrequencyInfoWrapperPass>().getMBFI();
     debug_=&getAnalysis<llvm::LiveDebugVariablesWrapperLegacy>().getLDV();
     llvm::LiveStacks& stacks=getAnalysis<llvm::LiveStacksWrapperLegacy>().getLS();
     llvm::MachineDominatorTree& dominators=getAnalysis<llvm::MachineDominatorTreeWrapperPass>().getDomTree();
+    dominators_=&dominators;
     indexes.packIndexes();
 
     const std::uint64_t merged_before=totals.merged;
     merge_copies(function);
     const std::uint64_t merged=totals.merged-merged_before;
     if (verifying()) function.verify(LIS,&indexes,"After Priroda merged copies",&llvm::errs());
+    const std::size_t before=instructions(function);
+
+    if (by_loops()) {
+        owner.handled=true;
+        if (!prepare_edges()) {
+            // An edge judged splittable was not: greedy allocates the
+            // function as it now stands.
+            ++totals.abandoned;
+            owner.handled=false;
+            owner.abandoned=true;
+            add_local(local_);
+            line_counts(function,false);
+            releaseMemory();
+            return true;
+        }
+        map_blocks();
+        owners_.assign((*MRI).getNumVirtRegs(),unowned);
+        for (std::size_t t=0U;t+1U<tiles_.size();++t) make_pieces(static_cast<unsigned>(t));
+        const unsigned root=static_cast<unsigned>(tiles_.size())-1U;
+        const unsigned count=(*MRI).getNumVirtRegs();
+        for (unsigned k=0U;k<count;++k) {
+            const Register reg=Register::index2VirtReg(k);
+            if (owner_of(reg)==unowned && !(*MRI).reg_nodbg_empty(reg)) set_owner(reg,root);
+        }
+        if (verifying()) function.verify(LIS,&indexes,"After Priroda made the pieces",&llvm::errs());
+        if (tracing) function.print(llvm::errs(),&indexes);
+    }
 
     aux_=std::make_unique<llvm::VirtRegAuxInfo>(function,*LIS,*VRM,*loops_,*frequencies_);
     (*aux_).calculateSpillWeightsAndHints();
@@ -1170,11 +2040,24 @@ bool Assignment::runOnMachineFunction(llvm::MachineFunction& function) {
     stages_.assign((*MRI).getNumVirtRegs(),Stage::fresh);
     homes_.assign((*MRI).getNumVirtRegs(),nullptr);
     depths_.assign((*MRI).getNumVirtRegs(),0U);
-    const std::size_t before=instructions(function);
 
     owner.handled=true;
-    const bool done=allocate();
+    bool done=true;
+    if (by_loops()) {
+        for (std::size_t t=0U;t<tiles_.size() && done;++t) done=allocate_tile(static_cast<unsigned>(t));
+    } else {
+        done=allocate();
+    }
     postOptimization();
+    restore_shrunk();
+    if (by_loops() && done) {
+        check_inside();
+        for (std::size_t t=0U;t+1U<tiles_.size();++t) summarize(static_cast<unsigned>(t));
+    }
+    if (by_loops()) {
+        add_local(local_);
+        line_counts(function,false);
+    }
     if (done) {
         ++totals.handled;
     } else {
@@ -1195,7 +2078,15 @@ bool Assignment::doFinalization(llvm::Module&) {
                     <<" abandoned_added "<<t.abandoned_added<<" abandoned_merged "<<t.abandoned_merged<<" taken "<<t.taken
                     <<" preferred "<<t.preferred<<" merged "<<t.merged<<" refused_value "<<t.refused_value
                     <<" refused_class "<<t.refused_class<<" refused_lanes "<<t.refused_lanes<<" evicted "<<t.evicted
-                    <<" moved "<<t.moved<<" split "<<t.split<<" spilled "<<t.spilled<<" recolored "<<t.recolored<<" carved "<<t.carved<<" regions "<<t.regions<<" overran "<<t.overran<<'\n';
+                    <<" moved "<<t.moved<<" split "<<t.split<<" spilled "<<t.spilled<<" recolored "<<t.recolored<<" carved "<<t.carved<<" regions "<<t.regions<<" overran "<<t.overran;
+        if (by_loops()) {
+            llvm::errs()<<" left_lanes "<<t.left_lanes<<" tiles "<<t.tiles<<" flattened "<<t.flattened<<" edges "<<t.edges_split
+                        <<" entry_unsplit "<<t.entry_unsplit<<" pieces "<<t.pieces<<" through "<<t.through
+                        <<" edge_copies "<<t.edge_copies<<" inside "<<t.inside<<" held "<<t.held<<" entry_needs "
+                        <<t.entry_needs<<" exit_needs "<<t.exit_needs<<" tile_spills "<<t.tile_spills<<" tile_reloads "
+                        <<t.tile_reloads<<" memory "<<t.memory<<" absorbed "<<t.absorbed;
+        }
+        llvm::errs()<<'\n';
     }
     totals=Totals{};
     return false;
@@ -1332,7 +2223,7 @@ bool Report::runOnMachineFunction(llvm::MachineFunction& function) {
     }
     const bool mine=owner.registers==&registers;
     const char* who="greedy";
-    if (mine && owner.handled) who="own";
+    if (mine && owner.handled) who=owner.loops?"loops":"own";
     if (mine && owner.abandoned) who="abandoned";
     std::string text{};
     llvm::raw_string_ostream line(text);
@@ -1363,8 +2254,7 @@ const Registration registration{};
 } // namespace
 
 bool assigns_registers(const llvm::TargetMachine& machine) {
-    static const bool wanted=asked();
-    return wanted && machine.getTargetTriple().isAArch64();
+    return mode()!=Mode::off && machine.getTargetTriple().isAArch64();
 }
 
 llvm::FunctionPass* create_assignment() {
