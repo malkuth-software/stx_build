@@ -1,6 +1,7 @@
 // The gate alone, over graphs drawn at random. Each property holds for
 // every window, so a defect in one shape shows up without a test for it.
 #include "gate.hpp"
+#include "study.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -328,7 +329,8 @@ void random_windows(const Source source) {
     check(record.windows==60000U && record.improved+record.equal+record.rejected==record.windows,"partition");
     check(spanning>1000U,"windows with branches never won");
     check(record.improved && record.equal && record.rejected,"a verdict was never reached");
-    check(record.relieved && record.restored,
+    // A finish can rise for fewer evictions only where evictions are priced.
+    check(record.relieved && (record.restored || !study().evictions),
           "a reason was never reached");
     check(record.committed.minimum<=record.before.minimum+record.restored_cost.minimum &&
           record.committed.padded<=record.before.padded+record.restored_cost.padded,

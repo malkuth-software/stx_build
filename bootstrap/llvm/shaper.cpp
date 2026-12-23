@@ -47,6 +47,13 @@ struct Toll {
     // These are counts and can be compared with what a run retires.
     Cost run_instructions{};
     Cost run_evictions{};
+    // The parts of run_evictions: values live across each call beyond what
+    // a callee preserves, summed over the calls of a block, and values
+    // beyond the budget at the block's peak. widest takes the largest call
+    // of a block in place of the sum.
+    Cost run_calls{};
+    Cost run_peaks{};
+    Cost run_widest{};
 };
 
 struct Report {
@@ -215,7 +222,9 @@ void deliver(const Report& report) {
        <<"},\"after\":{\"instructions\":"<<report.after.instructions
        <<",\"saves\":"<<report.after.evictions<<",\"reloads\":"<<report.after.evictions<<"}}"
        <<",\"toll_run\":{\"before\":{\"instructions\":"<<report.before.run_instructions
-       <<",\"saves\":"<<report.before.run_evictions<<"},\"after\":{\"instructions\":"
+       <<",\"saves\":"<<report.before.run_evictions<<",\"calls\":"<<report.before.run_calls
+       <<",\"peaks\":"<<report.before.run_peaks<<",\"widest\":"<<report.before.run_widest
+       <<"},\"after\":{\"instructions\":"
        <<report.after.run_instructions<<",\"saves\":"<<report.after.run_evictions<<"}}"
        <<",\"sink\":";
     print(out,report.sinking);
@@ -454,6 +463,7 @@ struct Engine {
         for (const BasicBlock& block : body) {
             Cost count=0U;
             Cost lost=0U;
+            Cost widest=0U;
             stx_priroda::Pressure peak{};
             Index position=0U;
             lives.scan(block);
@@ -461,12 +471,16 @@ struct Engine {
                 const stx_priroda::Pressure live=lives.before(position);
                 peak.integer=std::max(peak.integer,live.integer);
                 peak.vector=std::max(peak.vector,live.vector);
-                lost+=across(op,position,lives,folds);
+                const Cost evicted=across(op,position,lives,folds);
+                lost+=evicted;
+                widest=std::max(widest,evicted);
                 count+=static_cast<Cost>(emits(op,folds));
                 ++position;
             }
-            lost+=std::max(peak.integer,limits.integer_values)-limits.integer_values;
-            lost+=std::max(peak.vector,limits.vector_values)-limits.vector_values;
+            const Cost calls=lost;
+            const Cost beyond=Cost{std::max(peak.integer,limits.integer_values)-limits.integer_values}+
+                              (std::max(peak.vector,limits.vector_values)-limits.vector_values);
+            lost+=beyond;
             const Visits visit=visits_of(block,frequencies);
             Index unused=0U;
             add(total.instructions,scale(count*256U,visit),unused);
@@ -475,6 +489,9 @@ struct Engine {
             if (!runs) continue;
             add(total.run_instructions,many(count,*runs),unused);
             add(total.run_evictions,many(lost,*runs),unused);
+            add(total.run_calls,many(calls,*runs),unused);
+            add(total.run_peaks,many(beyond,*runs),unused);
+            add(total.run_widest,many(widest+beyond,*runs),unused);
         }
     }
 

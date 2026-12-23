@@ -16,6 +16,12 @@ struct Study {
     // pass, so the two can be measured apart. Only means something beside
     // "raise".
     bool sink_raised{};
+    // "evictions": a value that finds no register costs a save and a
+    // reload in the price. Off by default: the count, taken from IR or
+    // machine liveness before allocation, does not track the spills and
+    // reloads really in the finished code (bootstrap/study/price.py), and
+    // charging it did not reduce them. The reports still count it.
+    bool evictions{};
 };
 [[nodiscard]] const Study& study();
 

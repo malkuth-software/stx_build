@@ -55,7 +55,7 @@ Two further costs go up from a finished callee. The static cost counts each call
 
 ## The line
 
-Orders are priced as one sequential line of work. Each instruction takes its own tick, and a wait counts only where nothing useful covers it. How much really runs at once is the processor's business and no part of the price. This is a named budget of the engine, `arm64_line` or `x86_64_line`, in stx_priroda since 6e2af3f; the compiler links f6ce4f5, where rule 2 charges evictions on these budgets. Its register counts are those a function can allocate on every chip of the platform, because values that only pass through a window are counted too. The published budgets are unchanged, and `STX_STUDY=two-starts` prices with them.
+Orders are priced as one sequential line of work. Each instruction takes its own tick, and a wait counts only where nothing useful covers it. How much really runs at once is the processor's business and no part of the price. This is a named budget of the engine, `arm64_line` or `x86_64_line`, in stx_priroda since 6e2af3f; the compiler links f6ce4f5, where the engine's rule 2 charges evictions on these budgets. Its register counts are those a function can allocate on every chip of the platform, because values that only pass through a window are counted too. The published budgets are unchanged, and `STX_STUDY=two-starts` prices with them.
 
 ## Work and registers
 
@@ -64,6 +64,8 @@ An IR operation that normally becomes part of the instruction reading it, such a
 The gate counts the instructions run up to each exit. An order that runs more on any of them is refused, and one that runs fewer at the same price wins. `work_x256` holds the counts of all exits by estimated visits, in 1/256ths.
 
 [Liveness](llvm/lives.hpp) is computed for the function, so values that only pass through a window occupy registers in it. The machine stage reads LLVM's live intervals for the same purpose. A value beyond the allocatable registers, or live across a call beyond the registers every callee preserves, is one eviction: a save and a reload, two ticks at least and six at most. Which values are really spilled, where, or whether they are recomputed instead, is the allocator's decision and is not predicted. `saves_x256` holds the count by visits, and the reloads are as many.
+
+Evictions are counted but not priced unless `STX_STUDY=evictions` asks. Held against the spills and reloads the register allocator really made in the same programs (its own remarks, weighted by the same profile), the count does not track them: from IR it is mostly values beyond the budget at a block's peak, charged at every visit of the block, and over eight programs it came to between 0.9 and 60 times the spills and reloads really run. For the engine's order test it was 8.06 billion saves, where the code spilled 25 million times and reloaded 165 million times while retiring 5.57 billion instructions; for the gate test 66.1 billion, against 0.22 and 0.88 billion. Taking each block's largest call in place of the sum over its calls changes it by at most 6%. Pricing evictions in the gate did not reduce the real spills and reloads either; see [the study](study/price.py) and results/study-2026-12-23.json. This departs from rules 2 and 12 of DESIGN.md as written.
 
 `toll_x256` counts the finished functions again, from the code and not from the moves: instructions, saves and reloads for one entry to every function.
 

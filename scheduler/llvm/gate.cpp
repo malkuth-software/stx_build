@@ -489,6 +489,7 @@ Price Planner::total() {
     if (on_line(limits)) {
         lost+=Tick{excess(peak.integer,limits.integer_values)}+excess(peak.vector,limits.vector_values);
     }
+    if (!study().evictions) lost=0U;
     return Price{exits_.back().finish,peak,exits_.back().work,lost,returns_};
 }
 

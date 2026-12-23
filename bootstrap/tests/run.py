@@ -452,7 +452,9 @@ def main(a):
     ir=bench.program('ir',[made[tests/'ir.cpp'],*engine,*[made[f] for f in boot]],True)
     program=bench.program('machine',[made[tests/'machine.cpp'],made[bridge],*engine,*[made[f] for f in boot]],True)
     print(run([network]).decode(),end='')
+    # Once as built, and once with evictions priced, which only a study asks.
     print(run([gate]).decode(),end='')
+    print(run([gate],env=dict(os.environ,STX_STUDY='evictions')).decode(),end='')
     (bench.work/'empty.bin').write_bytes(struct.pack('<QQQ',0x535458424f4f5401,1,80)+bytes(56))
     for module,reference in (('kernel.ll','check.cpp'),):
         name=Path(module).stem

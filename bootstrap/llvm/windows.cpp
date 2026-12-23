@@ -100,7 +100,7 @@ stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout&
         if (kind!=Kind::fixed && kind!=Kind::call) continue;
         const Index first=left;
         const Index length=i-left;
-        total.evictions+=across(*items[i].instruction,i,lives,folds);
+        if (stx_gate::study().evictions) total.evictions+=across(*items[i].instruction,i,lives,folds);
         left=i+1U;
         const std::span<Op> window=items.subspan(first,length);
         const Cost names=binder_.reads(window,folds);
