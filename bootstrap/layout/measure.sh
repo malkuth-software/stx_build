@@ -1,6 +1,6 @@
 #!/bin/zsh
 # measure.sh ROOT LAB NAME ROUNDS SEED COMPILER... : wait until no lock and no foreign compile for
-# 180 s, take ROOT's measure lock atomically, run judge.py over ROOT/bins/COMPILER/clang-23, release.
+# LAYOUT_QUIET seconds (180), take the measure lock atomically, run judge.py over ROOT/bins/COMPILER/clang-23, release.
 R=$1; L=$2; N=$3; K=$4; E=$5; shift 5
 LOCK=${LAYOUT_LOCK:?set LAYOUT_LOCK to the shared measure lock}
 export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin PYTHONDONTWRITEBYTECODE=1 TMPDIR=$R/tmp LAYOUT_ROOT=$R LAYOUT_LAB=$L
@@ -8,7 +8,7 @@ cd $R
 foreign() { ps -axo command | grep -E "ninja|clang|ld64" | grep -v grep | grep -v "$R" | grep -v /opt/homebrew/ | grep -v "^(" | grep -q .; }
 while true; do
   quiet=0
-  while [ $quiet -lt 180 ]; do
+  while [ $quiet -lt ${LAYOUT_QUIET:-180} ]; do
     if [ -e $LOCK ] || foreign; then quiet=0; echo "$(date) waiting: lock=$([ -e $LOCK ] && cat $LOCK)" >> logs/wait.log; else quiet=$((quiet+15)); fi
     sleep 15
   done
