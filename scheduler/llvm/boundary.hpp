@@ -45,6 +45,8 @@ struct Outcome {
     unsigned open_signals{};
     unsigned strays{};
     bool priced{};
+    // The plan won, but LLVM's hazards made it impossible part of the way.
+    bool abandoned{};
     // The picks as made would not have been accepted against the incoming
     // order. Only a strayed region can end up here.
     bool broke_rule{};

@@ -203,7 +203,7 @@ struct State {
     const bool log{mode==Mode::observe || mode==Mode::audit};
     const bool guide{mode==Mode::live || mode==Mode::audit};
     Dag* owner{};
-    stx_gate::Planner planner{stx_gate::Source::picker};
+    stx_gate::Planner planner{stx_gate::Source::planner};
     stx_gate::Decision decision{};
     std::vector<Position> positions{};
     // The order to follow, each site's place in it, and the picks made.
@@ -211,6 +211,9 @@ struct State {
     std::vector<Count> rank{};
     std::vector<Count> picked{};
     Count next{};
+    // LLVM would not release the plan's next instruction. What is left
+    // follows the incoming order.
+    bool abandoned{};
     RegisterStream registers{};
     Input input{Input::opaque};
     Totals count{};
@@ -396,6 +399,22 @@ void choose_route(const Count n) {
     for (Count k=0U;k<n;++k) state.rank[state.route[k]]=k;
     state.picked.clear();
     state.next=0U;
+    state.abandoned=false;
+}
+
+void abandon_plan() {
+    state.abandoned=true;
+    for (Count k=0U;k<state.route.size();++k) {
+        state.route[k]=k;
+        state.rank[k]=k;
+    }
+    state.next=0U;
+}
+
+[[nodiscard]] SUnit& upcoming(Dag& dag) {
+    while (state.next<state.route.size() && dag.SUnits[state.route[state.next]].isScheduled) ++state.next;
+    if (state.next==state.route.size()) llvm::report_fatal_error("ready queue outlived its region");
+    return dag.SUnits[state.route[state.next]];
 }
 
 // LLVM withholds a released instruction while its own cycle model sees a
@@ -417,11 +436,14 @@ void choose_route(const Count n) {
 }
 
 [[nodiscard]] SUnit* select(Dag& dag,llvm::SchedBoundary& top) {
-    while (state.next<state.route.size() && dag.SUnits[state.route[state.next]].isScheduled) ++state.next;
-    if (state.next==state.route.size()) llvm::report_fatal_error("ready queue outlived its region");
-    SUnit& wanted=dag.SUnits[state.route[state.next]];
-    SUnit* best=&wanted;
-    if (!await(top,wanted)) {
+    SUnit* best=&upcoming(dag);
+    bool released=await(top,*best);
+    if (!released && !state.abandoned && state.decision.verdict==stx_gate::Verdict::improved) {
+        abandon_plan();
+        best=&upcoming(dag);
+        released=await(top,*best);
+    }
+    if (!released) {
         ++state.count.strays;
         best=*top.Available.begin();
         for (SUnit* su : top.Available) {
@@ -498,8 +520,8 @@ void Region::finish() {
         Outcome outcome{state.decision,won?state.decision.proposed:state.decision.before,
                         static_cast<unsigned>(owner_.SUnits.size()),state.count.picks,state.count.choices,
                         state.count.changed_first,state.count.signals,state.count.open_signals,
-                        state.count.strays,priced,false};
-        if (priced && state.count.strays && complete) {
+                        state.count.strays,priced,state.abandoned,false};
+        if (priced && (state.count.strays || state.abandoned) && complete) {
             outcome.final=state.planner.price(state.picked);
             const bool arm=owner_.MF.getTarget().getTargetTriple().isAArch64();
             const Budget limits=budget(arm?Architecture::arm64:Architecture::x86_64);

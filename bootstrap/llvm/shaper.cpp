@@ -34,6 +34,7 @@ using llvm::Instruction;
 struct Strays {
     Cost regions{};
     Cost picks{};
+    Cost abandoned{};
     Cost broke_rule{};
 };
 
@@ -184,7 +185,7 @@ void deliver(const Report& report) {
     print(out,report.machine);
     print(out,"final",report.final);
     out<<",\"strayed_regions\":"<<report.strays.regions<<",\"strayed_picks\":"<<report.strays.picks
-       <<",\"strayed_broke_rule\":"<<report.strays.broke_rule<<"}}\n";
+       <<",\"abandoned_plans\":"<<report.strays.abandoned<<",\"strayed_broke_rule\":"<<report.strays.broke_rule<<"}}\n";
     out.close();
     if (out.has_error()) llvm::report_fatal_error("cannot finish bootstrap counters");
 }
@@ -696,6 +697,7 @@ void report(const Outcome& outcome) noexcept {
     report.stable+=static_cast<Cost>(!outcome.priced);
     report.strays.regions+=static_cast<Cost>(outcome.strays!=0U);
     report.strays.picks+=outcome.strays;
+    report.strays.abandoned+=static_cast<Cost>(outcome.abandoned);
     if (!outcome.priced) return;
     const stx_priroda::dispatch::Dates& made=outcome.final.finish;
     const stx_priroda::dispatch::Dates& old=outcome.decision.before.finish;
