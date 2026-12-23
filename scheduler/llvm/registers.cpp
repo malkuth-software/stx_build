@@ -89,6 +89,18 @@ enum class Mode { off, own, loops };
 [[nodiscard]] bool by_loops() {
     return mode()==Mode::loops;
 }
+// Study switch: STX_REGISTERS_ORDER=line keeps line order inside a tile.
+[[nodiscard]] bool read_by_weight() {
+    const char* raw=std::getenv("STX_REGISTERS_ORDER");
+    const std::string_view order(raw?raw:"");
+    if (order.empty() || order=="weight") return true;
+    if (order=="line") return false;
+    llvm::report_fatal_error("unknown STX_REGISTERS_ORDER: weight or line");
+}
+bool by_weight() {
+    static const bool chosen=by_loops() && read_by_weight();
+    return chosen;
+}
 
 [[nodiscard]] bool flag(const char* name) {
     const char* raw=std::getenv(name);
@@ -250,10 +262,15 @@ struct Waiting {
     SlotIndex start{};
     unsigned reg{};
     bool empty{};
+    // By loops: LLVM's spill weight, uses weighted by frequency over size.
+    float weight{};
 };
+[[nodiscard]] bool by_weight();
 struct Later {
     [[nodiscard]] bool operator()(const Waiting& a,const Waiting& b) const {
         if (a.empty!=b.empty) return b.empty;
+        // By loops, inside a tile the heaviest value is taken first.
+        if (by_weight() && !a.empty && a.weight!=b.weight) return a.weight<b.weight;
         if (!a.empty && a.start!=b.start) return b.start<a.start;
         return a.reg>b.reg;
     }
@@ -599,6 +616,7 @@ void Assignment::enqueueImpl(const LiveInterval* const interval) {
     entry.reg=value.reg().id();
     entry.empty=value.empty();
     if (!entry.empty) entry.start=value.beginIndex();
+    entry.weight=value.weight();
     queue_.push(entry);
 }
 
@@ -1332,7 +1350,13 @@ Picked Assignment::choose(const LiveInterval& value,llvm::SmallVectorImpl<Regist
         llvm::errs()<<" stage "<<static_cast<unsigned>(stage(reg))<<'\n';
     }
     if (have && (!value.isSpillable() || sooner(chosen.price,own))) {
-        for (const Register other : chosen.blocking) give_up(other,made,chosen.reg,point);
+        for (const Register other : chosen.blocking) {
+            // Spilling one value in the way can erase another as its
+            // snippet, or move it: only a value still holding a register
+            // gives it up.
+            if (!(*LIS).hasInterval(other) || (*MRI).reg_nodbg_empty(other) || !(*VRM).hasPhys(other)) continue;
+            give_up(other,made,chosen.reg,point);
+        }
         (*Matrix).invalidateVirtRegs();
         if ((*Matrix).checkInterference(value,chosen.reg)!=LiveRegMatrix::IK_Free)
             llvm::report_fatal_error("a register given up is still taken");
