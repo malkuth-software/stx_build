@@ -224,12 +224,17 @@ struct RegisterStream {
     void settle(const Dag& dag,bool priced);
 };
 
+// A route that breaks an edge stops the compiler.
+[[noreturn]] void illegal_route(const char* reason) {
+    llvm::report_fatal_error(reason);
+}
+
 struct State {
     const Mode mode{configuration()};
     const bool log{mode==Mode::observe || mode==Mode::audit};
     const bool guide{mode==Mode::live || mode==Mode::audit};
     Dag* owner{};
-    stx_gate::Planner planner{stx_gate::Source::planner};
+    stx_gate::Planner planner{stx_gate::Source::planner,illegal_route};
     stx_gate::Decision decision{};
     std::vector<Position> positions{};
     // Looked up by address and never iterated.

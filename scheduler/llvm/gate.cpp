@@ -1,6 +1,7 @@
 #include "gate.hpp"
 #include "study.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 
@@ -190,6 +191,30 @@ void Record::note(const Decision& decision) noexcept {
     ++restored;
     accumulate(restored_cost,Dates{std::max(next.minimum,old.minimum)-old.minimum,
                                    std::max(next.padded,old.padded)-old.padded});
+}
+
+void refuse_by_throwing(const char* reason) {
+    throw IllegalRoute(reason);
+}
+
+void Planner::check(const std::span<const Count> order) {
+    const std::size_t n=nodes_.size();
+    const char* broken=nullptr;
+    if (order.size()!=n) broken="route has the wrong length";
+    places_.assign(n,absent);
+    for (std::size_t k=0U;k<order.size() && !broken;++k) {
+        const Count site=order[k];
+        if (site>=n || places_[site]!=absent) broken="route is not a permutation of the window";
+        else places_[site]=static_cast<Count>(k);
+    }
+    for (std::size_t from=0U;from<n && !broken;++from) {
+        for (Count j=nodes_[from].head;j!=absent && !broken;j=edges_[j].next) {
+            if (places_[from]>=places_[edges_[j].target]) broken="route breaks a dependence";
+        }
+    }
+    if (!broken) return;
+    refusal_(broken);
+    std::abort();
 }
 
 void Record::note_single(const Dates cost) noexcept {
@@ -714,6 +739,7 @@ Decision Planner::settle() {
         exits_=best_exits_;
         result.movement=against(result.before,before_,best);
         route_=best_;
+        check(route_);
         return result;
     }
     for (Count k=0U;k<route_.size();++k) route_[k]=k;

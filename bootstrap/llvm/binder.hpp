@@ -8,6 +8,7 @@
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/Support/ErrorHandling.h>
 
 namespace stx_boot {
 using stx_priroda::Site;
@@ -15,6 +16,11 @@ using stx_priroda::Bank;
 using stx_priroda::dispatch::Lane;
 using stx_priroda::dispatch::Service;
 using stx_priroda::dispatch::Version;
+// A route that breaks an edge the planner was given stops the compiler.
+[[noreturn]] inline void illegal_route(const char* reason) {
+    llvm::report_fatal_error(reason);
+}
+
 // The bootstrap shapes Arm64 only.
 [[nodiscard]] inline stx_priroda::Architecture target() {
     return stx_gate::pricing(stx_priroda::Architecture::arm64);

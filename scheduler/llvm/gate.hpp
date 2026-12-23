@@ -2,6 +2,7 @@
 #include <stx_priroda/order.hpp>
 #include <stx_priroda/residency.hpp>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 // The one place where an order is priced, proposed and judged. The IR
@@ -157,13 +158,24 @@ enum class Source : std::uint8_t {
     planner  // The engine's search over the whole window.
 };
 
+// What a planner does with a route that breaks an edge it was given. It
+// must not return: the compiler stops, as LLVM's report_fatal_error does.
+// If it returns anyway the process aborts.
+using Refusal=void (*)(const char* reason);
+// The default: throws IllegalRoute.
+void refuse_by_throwing(const char* reason);
+class IllegalRoute final : public std::logic_error {
+public:
+    explicit IllegalRoute(const char* reason) : std::logic_error(reason) {}
+};
+
 // Workspace for one window at a time, reused across windows. Describe in
 // this order: begin, the service of every row, then values and edges.
 // settle() closes the description.
 // The route it leaves is the proposal only if the proposal improved.
 class Planner final {
 public:
-    explicit Planner(Source source) : source_(source) {}
+    explicit Planner(Source source,Refusal refusal=refuse_by_throwing) : source_(source),refusal_(refusal) {}
     // operands bounds the number of reads and values together.
     void begin(Architecture target,Count sites,Count operands);
     // Values that pass through the window and are not named in it. They
@@ -207,7 +219,12 @@ public:
     // Numbers count up from zero.
     void line(Site site,Count number);
 
+    // Before it returns an improved verdict, the kept route is checked
+    // against every edge given by require(), whoever proposed it.
     [[nodiscard]] Decision settle();
+    // That check: a permutation of the sites in which every edge points
+    // forward. Linear in sites and edges. Calls the refusal otherwise.
+    void check(std::span<const Count> order);
     // Only the incoming order, for a cost that is not being rearranged.
     [[nodiscard]] Price present();
     // Any complete legal order of the window last described.
@@ -269,6 +286,9 @@ private:
         Count used{};
     };
     const Source source_;
+    const Refusal refusal_;
+    // Each site's place in the route being checked.
+    std::vector<Count> places_{};
     std::vector<Name> names_{};
     std::vector<Count> results_{};
     std::vector<stx_priroda::stalls::Edge> reads_{};

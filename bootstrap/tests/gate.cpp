@@ -383,8 +383,62 @@ void ties() {
 }
 } // namespace
 
+// A route that breaks an edge never reaches the caller. The refusal here
+// throws so the test can see it; the compiler's stops the compiler.
+struct Refused final : std::runtime_error {
+    explicit Refused(const char* reason) : std::runtime_error(reason) {}
+};
+void record_refusal(const char* reason) {
+    throw Refused(reason);
+}
+
+[[nodiscard]] bool refused(Planner& planner,const std::span<const Count> route) {
+    try {
+        planner.check(route);
+    } catch (const Refused&) {
+        return true;
+    }
+    return false;
+}
+
+void bad_routes() {
+    for (const Source source : {Source::picker,Source::planner}) {
+        Planner planner(source,record_refusal);
+        planner.begin(machine,4U,8U);
+        check(planner.require(Site{0U},Site{1U},true),"edge 0 1");
+        check(planner.require(Site{1U},Site{3U},false),"edge 1 3");
+        check(planner.require(Site{0U},Site{2U},true),"edge 0 2");
+        const std::array<Count,4> incoming{0U,1U,2U,3U};
+        const std::array<Count,4> legal_move{0U,2U,1U,3U};
+        const std::array<Count,4> reversed{1U,0U,2U,3U};
+        const std::array<Count,4> ordering_only{0U,3U,2U,1U};
+        const std::array<Count,4> repeated{0U,1U,1U,3U};
+        const std::array<Count,4> outside{0U,1U,2U,4U};
+        const std::array<Count,3> short_route{0U,1U,2U};
+        check(!refused(planner,incoming),"incoming order refused");
+        check(!refused(planner,legal_move),"legal order refused");
+        check(refused(planner,reversed),"reversed completion edge accepted");
+        check(refused(planner,ordering_only),"reversed ordering edge accepted");
+        check(refused(planner,repeated),"repeated site accepted");
+        check(refused(planner,outside),"site outside the window accepted");
+        check(refused(planner,short_route),"short route accepted");
+    }
+    Planner planner(Source::picker);
+    planner.begin(machine,2U,4U);
+    check(planner.require(Site{0U},Site{1U},true),"edge 0 1");
+    const std::array<Count,2> reversed{1U,0U};
+    bool thrown=false;
+    try {
+        planner.check(reversed);
+    } catch (const IllegalRoute&) {
+        thrown=true;
+    }
+    check(thrown,"the default refusal did not throw");
+}
+
 int main() {
     try {
+        bad_routes();
         sequence();
         ties();
         for (const Architecture budget : {Architecture::arm64,Architecture::arm64_line}) {

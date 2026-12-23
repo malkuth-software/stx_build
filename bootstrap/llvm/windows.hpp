@@ -68,7 +68,7 @@ private:
     Binder binder_{};
     Weaver weaver_{};
     std::vector<Weaver::Item> woven_{};
-    stx_gate::Planner planner_{stx_gate::Source::planner};
+    stx_gate::Planner planner_{stx_gate::Source::planner,illegal_route};
     bool held_{};
 
     void partition(std::span<Op> block,Index operands,Phase phase);
