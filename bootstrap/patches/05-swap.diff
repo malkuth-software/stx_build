@@ -1,0 +1,58 @@
+[ADT] SmallVector: read sizes and buffers once in swap
+
+The element swaps and copies may alias Size and BeginX, so both were
+re-read throughout. Read both sizes before the reserves and both buffers
+after them.
+
+Against LLVM 23.1.7 (stx-analysis-01a2968f/secondsrc). See RESULTS.md for the measurement.
+
+--- a/llvm/include/llvm/ADT/SmallVector.h
++++ b/llvm/include/llvm/ADT/SmallVector.h
+@@ -1015,27 +1015,32 @@
+     std::swap(this->Capacity, RHS.Capacity);
+     return;
+   }
+-  this->reserve(RHS.size());
+-  RHS.reserve(this->size());
++  // Read each size once: reserving and swapping elements do not change them.
++  const size_t LHSSize = this->size();
++  const size_t RHSSize = RHS.size();
++  this->reserve(RHSSize);
++  RHS.reserve(LHSSize);
++  // Read each buffer once, after the reserves that may move it.
++  T *const LHSBegin = this->begin();
++  T *const RHSBegin = RHS.begin();
+ 
+   // Swap the shared elements.
+-  size_t NumShared = this->size();
+-  if (NumShared > RHS.size()) NumShared = RHS.size();
++  const size_t NumShared = std::min(LHSSize, RHSSize);
+   for (size_type i = 0; i != NumShared; ++i)
+-    std::swap((*this)[i], RHS[i]);
++    std::swap(LHSBegin[i], RHSBegin[i]);
+ 
+   // Copy over the extra elts.
+-  if (this->size() > RHS.size()) {
+-    size_t EltDiff = this->size() - RHS.size();
+-    this->uninitialized_copy(this->begin()+NumShared, this->end(), RHS.end());
+-    RHS.set_size(RHS.size() + EltDiff);
+-    this->destroy_range(this->begin()+NumShared, this->end());
++  if (LHSSize > RHSSize) {
++    this->uninitialized_copy(LHSBegin + NumShared, LHSBegin + LHSSize,
++                             RHSBegin + RHSSize);
++    RHS.set_size(LHSSize);
++    this->destroy_range(LHSBegin + NumShared, LHSBegin + LHSSize);
+     this->set_size(NumShared);
+-  } else if (RHS.size() > this->size()) {
+-    size_t EltDiff = RHS.size() - this->size();
+-    this->uninitialized_copy(RHS.begin()+NumShared, RHS.end(), this->end());
+-    this->set_size(this->size() + EltDiff);
+-    this->destroy_range(RHS.begin()+NumShared, RHS.end());
++  } else if (RHSSize > LHSSize) {
++    this->uninitialized_copy(RHSBegin + NumShared, RHSBegin + RHSSize,
++                             LHSBegin + LHSSize);
++    this->set_size(RHSSize);
++    this->destroy_range(RHSBegin + NumShared, RHSBegin + RHSSize);
+     RHS.set_size(NumShared);
+   }
+ }

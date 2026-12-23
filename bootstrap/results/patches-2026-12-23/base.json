@@ -1,0 +1,151 @@
+{
+ "build_seconds": 363.8,
+ "compilers": [
+  "$SEEDCC/bin/clang",
+  "$SEEDCC/bin/clang++"
+ ],
+ "diffs": [
+  {
+   "diff": "01-pushback.diff",
+   "files": [
+    "llvm/include/llvm/ADT/SmallVector.h"
+   ],
+   "offsets": [],
+   "sha256": "2a4f8284f477d65a087eaee284eba8ab87cea02cda51777e918cb9921edfc6d6"
+  },
+  {
+   "diff": "02-builtinid.diff",
+   "files": [
+    "clang/lib/AST/Decl.cpp"
+   ],
+   "offsets": [],
+   "sha256": "a99465dc0b0888e32bd430a9029c0ebc06fced98977a02aca0df49c8f0320ad6"
+  },
+  {
+   "diff": "03-append.diff",
+   "files": [
+    "llvm/include/llvm/ADT/SmallVector.h"
+   ],
+   "offsets": [
+    "Hunk #1 succeeded at 704 (offset 1 line).",
+    "Hunk #2 succeeded at 719 (offset 1 line)."
+   ],
+   "sha256": "72d603b66d211344bfb5da26b80d17c691bfbd9ab1c9d0281004db887335b28f"
+  },
+  {
+   "diff": "04-emplace.diff",
+   "files": [
+    "llvm/include/llvm/ADT/SmallVector.h"
+   ],
+   "offsets": [
+    "Hunk #2 succeeded at 982 (offset 4 lines)."
+   ],
+   "sha256": "f3a84ed2537985f7821ab1c41ad759cf4af9d4fa22cb39fe573ee075cdce2dd5"
+  },
+  {
+   "diff": "05-swap.diff",
+   "files": [
+    "llvm/include/llvm/ADT/SmallVector.h"
+   ],
+   "offsets": [
+    "Hunk #1 succeeded at 1025 (offset 10 lines)."
+   ],
+   "sha256": "5e7c77f49db7dc0259c0295aaf39586d97a57131c7a98dbbfba5dfd9f740c049"
+  },
+  {
+   "diff": "06-annotation.diff",
+   "files": [
+    "clang/include/clang/Basic/TokenKinds.h",
+    "clang/lib/Basic/TokenKinds.cpp"
+   ],
+   "offsets": [],
+   "sha256": "bb987b1f6b8c4dc1d7631e4cc98cd0e69cf3bc4ffda348fe6ee97afe14d46e67"
+  },
+  {
+   "diff": "07-profile.diff",
+   "files": [
+    "clang/lib/AST/TemplateBase.cpp",
+    "clang/lib/AST/Type.cpp"
+   ],
+   "offsets": [],
+   "sha256": "a1fde1f6283238b95ad4a6753767f5277f904299935fd40f3d21e1eed92bad4a"
+  }
+ ],
+ "files": {
+  "clang/include/clang/Basic/TokenKinds.h": {
+   "after": "1c9ec54e0cdb8cb7c9fb0bf561ede41b3ee0ca2943eb7b1ade7d6436da4aa029",
+   "before": "0f9471d28e8c4bbcdc254c3a6c8ea2f2e479937ae443c112d0ffce750bb2be29"
+  },
+  "clang/lib/AST/Decl.cpp": {
+   "after": "d185b0460424a995ca588e3e2cd4612e157be94515ed26646b1b946d13140928",
+   "before": "d122cffb190e893cf0fede40c38cc75a96c04f81f8b5a66837c009cb975e2b76"
+  },
+  "clang/lib/AST/TemplateBase.cpp": {
+   "after": "075880423d9db7a8d0485bc0d6c015406232d5383546fff39f98b95508c057cd",
+   "before": "c09ee4996a0909d4d20b509a02d426825d75f9028af0d279d2db751889779324"
+  },
+  "clang/lib/AST/Type.cpp": {
+   "after": "9e665a3eaf4ed31a20c7a819273d74889ae9a5fbe43e3dfc145556dd220358e7",
+   "before": "6b3bbd7767841e89e949b9e7916d03cd50f70c47e73df33a409472368e8419bb"
+  },
+  "clang/lib/Basic/TokenKinds.cpp": {
+   "after": "a936b0f50e539e5e7bd22680f7d1c16166a2fb7cfc33957412026e0ce25a5de3",
+   "before": "d5ae1cce14ed695226598fbbb827293d6defd1a904c33157bf60465eacd25c27"
+  },
+  "llvm/include/llvm/ADT/SmallVector.h": {
+   "after": "6f99455f3ce4c8a66aca21eb17edca1051e1e76f13424a2847bfed2d83c73b51",
+   "before": "1d1c263994f04cbb3130822d1ca22f4ae432eb3194eefce6f73fca00db3db144"
+  }
+ },
+ "options": [
+  "-DCMAKE_BUILD_TYPE=Release",
+  "-DLLVM_ENABLE_PROJECTS=clang;lld",
+  "-DLLVM_TARGETS_TO_BUILD=AArch64;X86",
+  "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG",
+  "-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG",
+  "-DLLVM_ENABLE_ASSERTIONS=OFF",
+  "-DLLVM_INCLUDE_BENCHMARKS=OFF",
+  "-DLLVM_INCLUDE_EXAMPLES=OFF",
+  "-DLLVM_ENABLE_LIBXML2=OFF",
+  "-DLLVM_ENABLE_ZSTD=OFF",
+  "-DLLVM_ENABLE_ZLIB=OFF",
+  "-DLLVM_PARALLEL_LINK_JOBS=1",
+  "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+  "-DLLVM_ENABLE_WERROR=OFF",
+  "-DCLANG_ENABLE_STATIC_ANALYZER=ON",
+  "-DLLVM_ENABLE_BINDINGS=OFF",
+  "-DLLVM_CCACHE_BUILD=OFF"
+ ],
+ "products": {
+  "bin/FileCheck": "f991d33b2593f167fae77654fcdd8559c56a8e3a61f126c88c72101636bb69e8",
+  "bin/apinotes-test": "b9d723062dac1e7702032078ffbf7c6d44ddacd7a6099349b66c4b4938aeecf3",
+  "bin/c-index-test": "f6cef86725a5a5223f84c838b4cc8987e13ebd6b53d8505efbb2ca173f86390b",
+  "bin/clang-23": "c98839be5715b8c730be89301c003aced7832305c86dd2a1230335d7d4d5bede",
+  "bin/clang-diff": "203b4d37e7471b850b8dbb4f22bf4d0ca985b0ac7482a4300769f16517393ab8",
+  "bin/clang-tblgen": "5323bd7f9c2d2652caa54a212d5311440b9e42e4e8409100e1c9e468c508a840",
+  "bin/count": "28119607a9c26d0483d88d99d832205e510bbdda65137b3582b16dcf9d262b9b",
+  "bin/llvm-config": "7f80fc1ec08578dc734fe85f528f14281260f2d3f5d21240905bee62a97789c3",
+  "bin/llvm-min-tblgen": "70fd6d9738acad866b6fa9295096d8646f0d144bb898a0bb2552b05671e2ae66",
+  "bin/llvm-tblgen": "3ce5b7803cb968b351547a6120760673a73c3ae4874af4f70c3df58ee89a1f4f",
+  "bin/not": "3552c327121ed96e2d742062c013080057345b2174acc1a943c5c0c9d48cead6",
+  "bin/split-file": "fc93314fbff6806c1b69397b5a51b8ffeb04116ba0ed7aa8ff8ceda20a61940a"
+ },
+ "seed": "$STOCK",
+ "source": "$SRC",
+ "targets": [
+  "bin/FileCheck",
+  "bin/apinotes-test",
+  "bin/c-index-test",
+  "bin/clang",
+  "bin/clang-23",
+  "bin/clang-diff",
+  "bin/clang-tblgen",
+  "bin/count",
+  "bin/llvm-config",
+  "bin/llvm-min-tblgen",
+  "bin/llvm-tblgen",
+  "bin/not",
+  "bin/split-file",
+  "clang-resource-headers"
+ ]
+}

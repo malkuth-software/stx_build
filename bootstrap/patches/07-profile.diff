@@ -1,0 +1,49 @@
+[AST] Profile: read the exception kind and argument kind once
+
+FunctionProtoType::Profile read epi.ExceptionSpec.Type up to five times
+between pushes into ID; TemplateArgument::Profile read getKind() twice
+around one. Neither object is part of ID.
+
+Against LLVM 23.1.7 (stx-analysis-01a2968f/secondsrc). See RESULTS.md for the measurement.
+
+--- a/clang/lib/AST/TemplateBase.cpp
++++ b/clang/lib/AST/TemplateBase.cpp
+@@ -390,8 +390,10 @@
+ 
+ void TemplateArgument::Profile(llvm::FoldingSetNodeID &ID,
+                                const ASTContext &Context) const {
+-  ID.AddInteger(getKind());
+-  switch (getKind()) {
++  // This argument is not part of ID: read its kind once.
++  const ArgKind Kind = getKind();
++  ID.AddInteger(Kind);
++  switch (Kind) {
+   case Null:
+     break;
+ 
+--- a/clang/lib/AST/Type.cpp
++++ b/clang/lib/AST/Type.cpp
+@@ -4049,16 +4049,17 @@
+   assert(!(unsigned(epi.Variadic) & ~1) && !(unsigned(epi.RefQualifier) & ~3) &&
+          !(unsigned(epi.ExceptionSpec.Type) & ~15) &&
+          "Values larger than expected.");
+-  ID.AddInteger(unsigned(epi.Variadic) + (epi.RefQualifier << 1) +
+-                (epi.ExceptionSpec.Type << 3));
++  // epi is not part of ID, so adding to ID leaves it unchanged: read the
++  // exception specification kind once.
++  const ExceptionSpecificationType EST = epi.ExceptionSpec.Type;
++  ID.AddInteger(unsigned(epi.Variadic) + (epi.RefQualifier << 1) + (EST << 3));
+   ID.Add(epi.TypeQuals);
+-  if (epi.ExceptionSpec.Type == EST_Dynamic) {
++  if (EST == EST_Dynamic) {
+     for (QualType Ex : epi.ExceptionSpec.Exceptions)
+       ID.AddPointer(Ex.getAsOpaquePtr());
+-  } else if (isComputedNoexcept(epi.ExceptionSpec.Type)) {
++  } else if (isComputedNoexcept(EST)) {
+     epi.ExceptionSpec.NoexceptExpr->Profile(ID, Context, Canonical);
+-  } else if (epi.ExceptionSpec.Type == EST_Uninstantiated ||
+-             epi.ExceptionSpec.Type == EST_Unevaluated) {
++  } else if (EST == EST_Uninstantiated || EST == EST_Unevaluated) {
+     ID.AddPointer(epi.ExceptionSpec.SourceDecl->getCanonicalDecl());
+   }
+   if (epi.ExtParameterInfos) {
