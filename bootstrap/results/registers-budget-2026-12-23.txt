@@ -22,6 +22,13 @@ compile time, wall seconds over the twelve files (the study compiles with stats 
 forced moves (the second version left 64,123 edge copies, each a move unless its two sides shared a register):
   LLVM's order 2,884 forced moves, 1,211.8 visits per entry; d 2,209, 1,126.6.
 
+checks at b1bf86a's source (with the removal of dead raises), on the M4:
+  tests plain and sanitized (ASAN_OPTIONS=detect_container_overflow=0): programs.py, merges.py, loops.py seeds 29 and 31 pass;
+  every version prints what greedy prints. merges: 212 refused for 184 wrong, 117 merged, 60 of 60 functions planned.
+  bounds.py (programs and loop nests, 120 functions): ok 29, plan 46, binding 43, assign 2; lower above plan 0, plain and sanitized.
+  The generated programs are under more pressure than Clang's code: most of their functions go to greedy.
+  without switches the private compiler gives stock bytes on all twelve; off+budget and d+budget: two runs identical on all twelve.
+
 the report of the study run follows. "greedy" in the per-function lists is greedy's cost in the same model: weighted spills and
 reloads, and 2 instructions (512 in 1/256 visits) per callee-saved register written.
 
