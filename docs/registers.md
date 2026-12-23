@@ -1,8 +1,8 @@
 # Priroda assigns the registers on Arm64
 
-The owner, 2026-12-23: "Yes, own registers". Priroda decides which value gets which register, which value gives its register up when none is free, where that value is saved and reloaded, and which copies vanish because both sides share a register. LLVM says what is legal. This page is the design of the first version. It is written before the code.
+The owner, 2026-12-23: "Yes, own registers". Priroda decides which value gets which register, which value gives its register up when none is free, where that value is saved and reloaded, and which copies vanish because both sides share a register. LLVM says what is legal. Each version's design is written before its code.
 
-There are two versions. The first walks the values in line order and gives each value one register over its whole life (`STX_REGISTERS=own`). It lost in loops, and the owner asked for it to be rebuilt bottom-up by loops: "Rebuild bottom-up". The second version (`STX_REGISTERS=loops`) is designed in the next section but one. The first version stays selectable and its design is kept below as history.
+There are three versions. The third holds one register budget across a loop and its children, with saving and reloading as edges of the graph it optimises (`STX_REGISTERS=budget`, designed in the next section, not built). Of the earlier two, the first walks the values in line order and gives each value one register over its whole life (`STX_REGISTERS=own`). It lost in loops, and the owner asked for it to be rebuilt bottom-up by loops: "Rebuild bottom-up". The second (`STX_REGISTERS=loops`) follows the third. The first version stays selectable and its design is kept below as history.
 
 ## Where it plugs in
 
@@ -21,6 +21,98 @@ Greedy keeps its usual position and all its inputs. Its filter (`RegAllocFilterF
 `-regalloc=` is not used. That option replaces greedy with one pass and gives nowhere to send a function back to. It also makes AArch64's `usingDefaultRegAlloc()` false, which drops its A57 floating-point balancing pass, so the pipeline after the allocator would change. The pass is registered with LLVM's pass registry under the name `priroda-regalloc`, so `-print-after`, `-stop-after` and the verifier name it.
 
 The allocator is `scheduler/llvm/registers.cpp`, beside the machine stage, and links into the private Clang with the other components.
+
+## The third version: one budget over two levels (`STX_REGISTERS=budget`)
+
+The owner, 2026-12-23: "compilers dont have perfect forecasting. so we dont really know when to transition behavior or forecast uncertainty." Then: "design it so that it can hold a larger state engine that aware a budget must be shared across two levels, and optimize against that with the lowering and raising as part of the graph."
+
+### Why the second version lost
+
+It took two decisions before looking at what they depend on, and then froze them.
+
+- **A child was bound before its parent was seen.** Each loop was given real registers before the loop around it was solved. Where the parent wanted another register, a copy went on the edge. Copies were 19% above greedy's.
+- **A value's state could change only at a loop's edge or a block's.** Inside a loop a value kept one register throughout, or gave it up whole or block by block. In a loop that makes calls it was stored where greedy keeps it in a register up to the call. Spills were 47% above greedy's.
+
+Neither decision depended on anything uncertain. The loop body, the positions of the calls, and what is live at each instruction are all known before allocation starts. Only how often each block runs is a forecast. This version decides each transition where its facts are available, and prices the forecast as an interval.
+
+### Terms
+
+- **Level.** A tile: a loop from MachineLoopInfo, or the function body. Its children are the loops directly inside it.
+- **Point.** A place between two instructions on Priroda's line, or a loop edge.
+- **Residence.** At each point where a value is live, it is in a register or in memory.
+- **Lowering.** A value leaves its register for memory: a store, or nothing if memory already holds the same value.
+- **Raising.** A value comes back from memory to a register: a reload, or a recomputation from values already in registers, where LLVM's rematerialization test allows it.
+- **Budget.** At each point, the allocatable registers of each bank, less those fixed there (arguments, results, reserved registers). A tuple counts as its width. Across a call only the callee-saved registers in use count.
+- **Price of a register at a point, λ(p).** What one more register at p is worth. This is the continual cost-pressure profile the owner asked for: high where values compete, zero where registers stand empty.
+
+### The graph
+
+Each value has two nodes at every point where it is live, one for each residence. Its edges are:
+
+| Edge | Cost |
+|---|---|
+| register to register, along the line | one unit of the budget at that point |
+| memory to memory, along the line | nothing |
+| lowering: register to memory | one store, weighted by the visits of its place; nothing if memory holds the same value |
+| raising: memory to register | one reload, or the instructions of the recomputation, weighted by visits |
+
+A use needs the register node at its point, and a definition starts in a register. On a loop edge, lowering and raising sit on the edge, which is split as in the second version.
+
+So every place a value can change residence is an edge, and where to save and reload is part of the same optimisation, not a repair made after it. A value can be lowered just before a call inside a loop and raised after it. The second version could not do that. The costs are in the unit the judges count: instructions, weighted by visits.
+
+### One budget held across two levels
+
+The engine holds a tile and its children in full: every value and every point of both levels in one graph, with one budget at each point and one price field λ over both levels. A value the parent keeps across a child takes a unit of the budget at every point inside that child, so it competes there with the child's own values. Nothing is committed in the child before the parent's demand is known.
+
+Deeper levels are not held in full. Each solved pair passes up a curve: for h = 0, 1, … R values the parent keeps through it, the least cost of its interior, together with the lowering and raising it needs at its edges. Since the curve assumes the cheapest state at the edges for the values it uses, it is a lower bound for the grandparent. The design's rule is "a lower bound always, an upper bound sometimes", and here the upper bound is the cost of the plan actually bound.
+
+The order of work:
+
+1. **Up.** In post-order, each tile is solved together with its children in full and its grandchildren as curves. Its own curve then goes up.
+2. **Down.** From the root, each level is solved again with its parent's choice fixed at its edges: the values kept through it, and the residence of each value at each edge. Its residences are then final.
+
+### Solving with prices
+
+With λ fixed, values no longer interact. Each value's best path through its two residences is found in one pass along the line, paying λ(p) for every point it holds a register. λ is raised where the budget is exceeded and lowered where registers stand empty, for a fixed number of steps, in integer arithmetic.
+
+- **Lower bound.** At every λ, the total is a lower bound on the least cost of the model (the Lagrangian dual). It holds always and is reported per function.
+- **Upper bound.** A feasible plan is the last paths repaired in line order. At each point still over budget, the value whose lowering costs least is lowered. That plan's cost is the upper bound.
+- **Stop.** A level stops when the two bounds are closer than the gain being decided.
+- **Determinism.** The number of steps is fixed, and ties are broken by line order, then by value number.
+
+The lower bound also says where greedy is already at the floor of this model. In a function where greedy costs no more than our lower bound, no plan of this model beats it, and the function is named in the report.
+
+### The forecast as an interval
+
+Each block's visits are an interval. One end is LLVM's estimate; the other is the count recorded in the index (`STX_NESTED`) where it has one for that block. Whether the index's block counts map onto machine blocks is checked first. Where the index has no count, the interval is the estimate alone.
+
+The level is solved at both ends. Each plan is priced at both ends, and the plan whose worse cost is smaller is kept. A transition that wins only at one end of the interval is not taken on that evidence.
+
+### Binding real registers
+
+When the residences are fixed, physical registers are given top-down: the root, then each child. A value that stays in a register across a child's edge is one path in the graph, so the binding sees both sides and keeps one register for it. A move goes on the edge only where the child's constraints forbid that register (fixed registers, classes, tuples). Such a move is counted as forced.
+
+LLVM still answers legality: AllocationOrder, LiveRegMatrix, register classes and sub-registers. Where the count fits the budget but no physical register does, λ at that point is raised by one step and the level is solved again. After a fixed number of tries, the function goes to greedy and is counted with its reason.
+
+**Callee-saved registers** are a variable of the root: using m of them costs m saves and restores, weighted by entries to the function, and makes m the budget across every call. The root is solved for each m from 0 to the bank's count, and the least is kept.
+
+### What stays from the second version
+
+These are kept:
+
+- tiles from MachineLoopInfo;
+- critical edges split;
+- the five flattened functions;
+- the same-value merge of copies;
+- sibling spill slots (`setIsSplitFromReg`);
+- the counters `inside`, `flattened`, `entry_unsplit` and `left_lanes`;
+- the tests `programs.py`, `merges.py` and `loops.py`.
+
+### What it must show
+
+1. **Static, twelve files, in LLVM's order and in d order.** Weighted spills, reloads, copies and recomputations together no higher than greedy's. Forced moves against the second version's 64,123 edge copies. Per function: lower bound, plan, the gap between them, and greedy's cost.
+2. **Run time.** Twelve rounds under the lock: d with greedy against d with budget, with the renamed stock for noise.
+3. **Stock bytes without switches, determinism over two runs, and the tests plain and sanitized.**
 
 ## The second version, bottom-up by loops (`STX_REGISTERS=loops`)
 
