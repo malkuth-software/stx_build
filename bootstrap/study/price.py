@@ -7,6 +7,8 @@ W=Path(os.environ['W']); S=Path(os.environ['STOCK']); CC=W/'shaper/clang-23'; OU
 INDEX='/Volumes/Storage/priroda/boot/work/feedback/index.bin'
 SDK=subprocess.check_output(['xcrun','--show-sdk-path'],text=True).strip()
 base=[str(CC),'--driver-mode=g++','-resource-dir',str(S/'lib/clang/23'),'-isysroot',SDK]
+# C sources need the C driver; the C++ one rejects their atomics.
+def driver(f): return [base[0],'--driver-mode=gcc',*base[2:]] if str(f).endswith('.c') else base
 clean={k:v for k,v in os.environ.items() if not k.startswith('STX_')}
 VERS={'stock':{},'all':dict(STX_SHAPING='on',STX_READY='live'),'sinking':dict(STX_SHAPING='sinking'),'windows':dict(STX_SHAPING='windows'),'branches':dict(STX_SHAPING='branches'),'machine':dict(STX_SHAPING='demands',STX_READY='live')}
 C=W/'core'; T=W/'tree'
@@ -49,7 +51,7 @@ def build(name,ver,extra):
     e=dict(clean); 
     if ver in VERS and VERS[ver]: e.update(VERS[ver],STX_NESTED=INDEX,STX_SHAPE_STATS=str(d/'st'))
     def one(a):
-        i,(f,fl)=a; o=d/f'{i}-{f.stem}.o'; run(['nice',*base,*fl,*extra,'-c',f,'-o',o],env=e,cwd=S); return o
+        i,(f,fl)=a; o=d/f'{i}-{f.stem}.o'; run(['nice',*driver(f),*fl,*extra,'-c',f,'-o',o],env=e,cwd=S); return o
     objs=list(pool.map(one,enumerate(P[name][0])))
     gen=[x for x in extra if 'generate' in x]
     run([*(['clang++','-isysroot',SDK,*gen] if gen else base),*objs,'-Wl,-dead_strip','-lz','-lcurses','-o',d/'prog'],env=clean)

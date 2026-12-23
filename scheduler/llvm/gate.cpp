@@ -34,12 +34,10 @@ void accumulate(Dates& total,const Dates cost) noexcept {
 
 enum class Attempt : std::uint8_t { plan, plan_in_time, own_block_first, any_block };
 
-// One instruction to a tick. Only these budgets price work, evictions and
-// returns. The published ones are left as they were.
-[[nodiscard]] bool on_line(const Budget& limits) noexcept {
-    const bool sequential=limits.issue==1U;
-    return sequential;
-}
+// One instruction to a tick: stx_priroda::on_line. Only these budgets
+// price work, evictions and returns. The published ones are left as they
+// were.
+using stx_priroda::on_line;
 
 // The part of a peak that has registers.
 [[nodiscard]] Pressure within(const Pressure& peak,const Budget& limits) noexcept {

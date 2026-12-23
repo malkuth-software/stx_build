@@ -2,7 +2,7 @@
 
 Use an isolated build worker with a few GiB of free scratch space. Keep Clang and all intensive work off the Neo. These commands assume a trusted macOS Arm64 Clang/LLVM 23.1.7 static Ninja build with Apple Arm64 and x86-64 targets, matching development headers, the original source tree, compile database and any PCH files intact. The builder replays compiler and linker commands from that existing build. It downloads nothing. Only the private output directory receives the new compiler. Use matching LLVM tools on PATH.
 
-Start in this directory and point `CORE` to a clean Priroda checkout at c00b064 on its `stalls` branch. Rebuild everything if the engine changes, since its clock is inline. Set `BUILD` to the absolute path to the LLVM build. Python 3.11 or newer, CMake, Ninja and a C++20 compiler are required.
+Start in this directory and point `CORE` to a clean Priroda checkout at 5bfe308 on its `stalls` branch. Rebuild everything if the engine changes, since its clock is inline. Set `BUILD` to the absolute path to the LLVM build. Python 3.11 or newer, CMake, Ninja and a C++20 compiler are required.
 
 ```sh
 export PYTHONDONTWRITEBYTECODE=1
