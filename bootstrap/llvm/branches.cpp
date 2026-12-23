@@ -60,8 +60,9 @@ void Branches::link(llvm::Function& function,const llvm::BlockFrequencyInfo& fre
 }
 
 void Branches::run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,
-                   const Tails& tails,Paths& totals) {
+                   const Tails& tails,Lives& lives,Paths& totals) {
     tails_=&tails;
+    lives_=&lives;
     link(function,proofs.frequencies(function),totals);
     for (BasicBlock& head : function) {
         if (head.isEHPad()) continue;
@@ -85,6 +86,7 @@ void Branches::run(llvm::Function& function,const llvm::DataLayout& layout,Proof
         walk(layout,proofs,totals);
     }
     tails_=nullptr;
+    lives_=nullptr;
 }
 
 // Cuts the path at everything that must keep its place.
@@ -154,13 +156,20 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
             }
         }
         llvm::Function& function=*end.getFunction();
-        binder_.bind(ops_,owner_,proofs.aliases(function),totals.memory,planner_);
+        const BasicBlock& head=*(*ops_.front().instruction).getParent();
+        (*lives_).scan(head);
+        const Index at=static_cast<Index>(
+            std::distance(head.begin(),(*ops_.front().instruction).getIterator()));
+        binder_.bind(ops_,owner_,Setting{*lives_,at,at,true},proofs.aliases(function),totals.memory,planner_);
         control(proofs,totals);
         const stx_gate::Decision decision=planner_.settle();
         const bool won=decision.verdict==stx_gate::Verdict::improved;
         const stx_gate::Price& kept=won?decision.proposed:decision.before;
         const stx_priroda::Budget limits=stx_priroda::budget(target());
         totals.gate.note(decision);
+        Index unused=0U;
+        add(totals.evictions_before,scale(decision.before.evictions*256U,stretches_.front().visits),unused);
+        add(totals.evictions_after,scale(kept.evictions*256U,stretches_.front().visits),unused);
         totals.sites+=n;
         totals.exits+=stretches_.size();
         totals.constrained+=static_cast<Cost>(kept.peak.integer>limits.integer_values ||
@@ -286,6 +295,7 @@ void Branches::weigh(Dates& total,Cost& work,const std::span<const Exit> exits) 
 
 void Branches::commit(const unsigned settled,Paths& totals) {
     ++totals.changed;
+    const Cost risen=totals.risen;
     const std::span<const Index> route=planner_.route();
     Index block=static_cast<Index>(stretches_.size()-1U);
     Instruction* next=stretches_[block].end;
@@ -303,6 +313,10 @@ void Branches::commit(const unsigned settled,Paths& totals) {
         if (home_[site]<block) {
             // Now it runs less often, which breaks no promise it made.
             ++totals.sunk;
+            for (Index k=home_[site];k<block;++k) {
+                static_cast<void>((*lives_).descend(op,*(*stretches_[k].end).getParent(),
+                                                    *(*stretches_[k+1U].end).getParent()));
+            }
             continue;
         }
         // This now runs on paths that never asked for it. LLVM's rule for
@@ -324,5 +338,7 @@ void Branches::commit(const unsigned settled,Paths& totals) {
             if (source!=operand.get()) operand.set(const_cast<llvm::Value*>(source));
         }
     }
+    // Only a study raises work, so this case need not be fast.
+    if (risen!=totals.risen) (*lives_).build(*(*stretches_.front().end).getFunction());
 }
 } // namespace stx_boot

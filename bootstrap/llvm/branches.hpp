@@ -42,6 +42,9 @@ struct Paths {
     Cost exits_shorter{};
     Cost work_before{};
     Cost work_after{};
+    // Saves, each with its reload, at the visits of the first block.
+    Cost evictions_before{};
+    Cost evictions_after{};
     // Work in a later block that stays there, because the ways out above
     // it have no use for it.
     Cost kept_below{};
@@ -66,7 +69,7 @@ struct Paths {
 class Branches final {
 public:
     void run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,
-             const Tails& tails,Paths& totals);
+             const Tails& tails,Lives& lives,Paths& totals);
 private:
     static constexpr std::size_t block_limit=64U;
     static constexpr std::size_t site_limit=4096U;
@@ -86,6 +89,7 @@ private:
     Cost operands_{};
     // Borrowed for the length of one run.
     const Tails* tails_{};
+    Lives* lives_{};
     // Looked up by address and never iterated.
     llvm::DenseMap<const llvm::BasicBlock*,llvm::BasicBlock*> next_{};
     Binder binder_{};

@@ -73,6 +73,8 @@ struct Report {
     Cost bounded_functions{};
     Cost bounded_calls{};
     Cost open_demands{};
+    // Functions too large to count what is live in them.
+    Cost uncounted_lives{};
     Cost stable{};
     Metrics macro{};
     Metrics stall{};
@@ -93,7 +95,10 @@ void print(llvm::raw_ostream& out,const stx_gate::Record& data) {
        <<",\"relieved\":"<<data.relieved<<",\"by_picker\":"<<data.by_picker<<",\"unbounded\":"<<data.unbounded
        <<",\"rejected_lower\":"<<data.rejected_lower<<",\"rejected_upper\":"<<data.rejected_upper
        <<",\"rejected_live\":"<<data.rejected_live
-       <<",\"rejected_work\":"<<data.rejected_work<<",\"less_work\":"<<data.less_work<<",\"restored\":"<<data.restored
+       <<",\"rejected_work\":"<<data.rejected_work<<",\"less_work\":"<<data.less_work
+       <<",\"rejected_evictions\":"<<data.rejected_evictions<<",\"gathered\":"<<data.gathered
+       <<",\"evictions_before\":"<<data.evictions_before<<",\"evictions_committed\":"<<data.evictions_committed
+       <<",\"strides_before\":"<<data.strides_before<<",\"strides_committed\":"<<data.strides_committed<<",\"restored\":"<<data.restored
        <<",\"singles\":"<<data.singles;
     print(out,"restored_cost",data.restored_cost);
     print(out,"before",data.before);
@@ -126,7 +131,8 @@ void print(llvm::raw_ostream& out,const Paths& data) {
     out<<"{\"paths\":"<<data.paths<<",\"blocks\":"<<data.blocks<<",\"passed_over\":"<<data.passed_over
        <<",\"sites\":"<<data.sites<<",\"exits\":"<<data.exits<<",\"exits_earlier\":"<<data.exits_earlier
        <<",\"exits_shorter\":"<<data.exits_shorter<<",\"kept_below\":"<<data.kept_below
-       <<",\"work_x256\":{\"before\":"<<data.work_before<<",\"after\":"<<data.work_after<<"}"
+       <<",\"work_x256\":{\"before\":"<<data.work_before<<",\"after\":"<<data.work_after
+       <<"},\"saves_x256\":{\"before\":"<<data.evictions_before<<",\"after\":"<<data.evictions_after<<"}"
        <<",\"changed\":"<<data.changed<<",\"risen\":"<<data.risen<<",\"risen_loads\":"<<data.risen_loads
        <<",\"settled\":"<<data.settled<<",\"sunk\":"<<data.sunk<<",\"held_loads\":"<<data.held_loads<<",\"held_stores\":"<<data.held_stores
        <<",\"constrained\":"<<data.constrained
@@ -148,7 +154,8 @@ void print(llvm::raw_ostream& out,const Metrics& data) {
        <<",\"changed\":"<<data.changed<<",\"displaced\":"<<data.displaced
        <<",\"across_calls\":"<<data.across_calls<<",\"moved_calls\":"<<data.moved_calls
        <<",\"choices\":"<<data.choices<<",\"constrained\":"<<data.constrained
-       <<",\"capped\":"<<data.capped<<",\"gate\":";
+       <<",\"capped\":"<<data.capped<<",\"saves_x256\":{\"before\":"<<data.evictions_before
+       <<",\"after\":"<<data.evictions_after<<"},\"gate\":";
     print(out,data.gate);
     out<<",\"weighted_x256\":{\"windows\":"<<data.gate.windows;
     print(out,"before",data.weighted.before);
@@ -185,7 +192,7 @@ void deliver(const Report& report) {
        <<",\"guided_regions\":"<<report.guided_regions<<",\"guided_decisions\":"<<report.guided_decisions
        <<",\"open_signals\":"<<report.open_signals
        <<",\"bounded_functions\":"<<report.bounded_functions<<",\"bounded_calls\":"<<report.bounded_calls
-       <<",\"open_demands\":"<<report.open_demands<<",\"stable\":"<<report.stable<<",\"conditions\":"<<report.sinking.branches
+       <<",\"open_demands\":"<<report.open_demands<<",\"uncounted_lives\":"<<report.uncounted_lives<<",\"stable\":"<<report.stable<<",\"conditions\":"<<report.sinking.branches
        <<",\"sunk\":"<<report.sinking.sunk<<",\"sunk_blocks\":"<<report.sinking.blocks
        <<",\"sink\":";
     print(out,report.sinking);
@@ -286,6 +293,7 @@ struct Engine {
     Tails tails{};
     Windows windows{};
     Sinker sinker{};
+    Lives lives{};
     Proofs proofs{};
     Branches paths_beyond{};
 
@@ -556,8 +564,8 @@ struct Engine {
             tails.try_emplace(item.instruction,Tail{whole,segment});
             segment+=static_cast<Index>(stands);
         }
-        static_cast<void>(windows.run(ops,Phase::anchors,aliases,visit,report.macro));
-        const Exposure inner=windows.run(ops,Phase::stalls,aliases,visit,report.stall);
+        static_cast<void>(windows.run(ops,Phase::anchors,aliases,lives,visit,report.macro));
+        const Exposure inner=windows.run(ops,Phase::stalls,aliases,lives,visit,report.stall);
         const Cost elapsed=inner.fast+standing_ticks;
         add(result.local.work,elapsed,result.local.flags);
         add(result.local_time,elapsed,result.local.flags);
@@ -577,7 +585,9 @@ struct Engine {
         const bool skip=body.hasFnAttribute(llvm::Attribute::OptimizeNone) ||
                         body.hasFnAttribute(llvm::Attribute::Naked);
         llvm::AAResults& aliases=proofs.aliases(body);
-        if (!skip && active.sinking) sinker.run(body,layout,proofs,windows,report.sinking);
+        lives.build(body);
+        report.uncounted_lives+=static_cast<Cost>(!lives.known());
+        if (!skip && active.sinking) sinker.run(body,layout,proofs,windows,lives,report.sinking);
         const llvm::BlockFrequencyInfo& frequencies=proofs.frequencies(body);
         const llvm::PostDominatorTree& after=proofs.followers(body);
         paths_in(body);
@@ -591,7 +601,7 @@ struct Engine {
         }
         result.cost=traverse(cfg,passages,stx_priroda::budget(target()).issue);
         report.bounded_functions+=static_cast<Cost>(result.cost.upper.has_value());
-        if (!skip && active.branches) paths_beyond.run(body,layout,proofs,tails,report.paths);
+        if (!skip && active.branches) paths_beyond.run(body,layout,proofs,tails,lives,report.paths);
         proofs.retire(body);
         const Cost now=report.macro.changed+report.stall.changed+report.sinking.sunk+report.paths.changed;
         result.changed=now!=moves;

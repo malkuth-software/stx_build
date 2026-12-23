@@ -19,9 +19,16 @@ void accumulate(Dates& total,const Dates cost) noexcept {
 // The price of an order in the engine's terms. The padded finish already
 // carries the stated delay where there is no upper cost.
 [[nodiscard]] Claim claim(const Price& price,const bool bounded) {
-    const Tick lower=price.finish.minimum;
-    const Bound time=bounded?Bound::within(lower,price.finish.padded-lower):Bound::at_least(lower);
-    return Claim{time,price.peak,price.finish.padded};
+    const Tick lower=price.finish.minimum+price.evictions*eviction.minimum;
+    const Tick upper=price.finish.padded+price.evictions*eviction.padded;
+    const Bound time=bounded?Bound::within(lower,upper-lower):Bound::at_least(lower);
+    return Claim{time,price.peak,upper};
+}
+
+// One exit as a price. Where an evicted value is saved is not known, so
+// every exit is charged for all of them.
+[[nodiscard]] Price at(const Exit& exit,const Dates& finish,const Price& whole) noexcept {
+    return Price{finish,whole.peak,exit.work,whole.evictions,whole.strides};
 }
 
 enum class Attempt : std::uint8_t { plan, own_block_first, any_block };
@@ -70,6 +77,8 @@ Movement compare(const Price& before,const Price& after,const Budget& limits,
     result.live_fell=integers<old_integers || vectors<old_vectors;
     result.work_rose=after.work>before.work;
     result.work_fell=after.work<before.work;
+    result.evictions_rose=after.evictions>before.evictions;
+    result.evictions_fell=after.evictions<before.evictions;
     return result;
 }
 
@@ -77,11 +86,22 @@ Verdict judge(const Price& before,const Price& after,const Budget& limits,const 
               const bool relief) {
     const Claim old=claim(before,bounded);
     const Claim now=claim(after,bounded);
-    const bool later=after.finish.minimum>before.finish.minimum || after.finish.padded>before.finish.padded;
+    const bool later=now.time.lower()>old.time.lower() || now.stretch>old.stretch;
     if (after.work>before.work && !study().raise) return Verdict::rejected;
     if ((later && !relief) || stx_priroda::worsens(old,now,limits)) return Verdict::rejected;
-    const bool better=stx_priroda::improves(old,now,limits) || after.work<before.work;
-    return better?Verdict::improved:Verdict::equal;
+    if (stx_priroda::improves(old,now,limits) || after.work<before.work) return Verdict::improved;
+    // Nothing rose and nothing fell. Only here does the memory order count.
+    const bool nearer=!study().two_starts && after.strides<before.strides;
+    return nearer?Verdict::improved:Verdict::equal;
+}
+
+Tick evicted_by_call(const Architecture machine,const Pressure& across) noexcept {
+    // The registers every callee preserves on each system of the platform.
+    // On Arm64 that is x19 to x28 and the low half of v8 to v15. On x86-64
+    // only the ones Linux and macOS preserve can be counted on.
+    if (machine==Architecture::arm64_line) return excess(across.integer,10U)+excess(across.vector,8U);
+    if (machine==Architecture::x86_64_line) return excess(across.integer,5U)+Tick{across.vector};
+    return 0U;
 }
 
 void append(Price& total,const Price& next) noexcept {
@@ -90,6 +110,8 @@ void append(Price& total,const Price& next) noexcept {
     total.peak.vector=std::max(total.peak.vector,next.peak.vector);
     total.peak.unresolved=std::max(total.peak.unresolved,next.peak.unresolved);
     total.work+=next.work;
+    total.evictions+=next.evictions;
+    total.strides+=next.strides;
 }
 
 Verdict both(const Verdict a,const Verdict b) noexcept {
@@ -107,6 +129,8 @@ void merge(Movement& whole,const Movement& part) noexcept {
     whole.live_fell=whole.live_fell || part.live_fell;
     whole.work_rose=whole.work_rose || part.work_rose;
     whole.work_fell=whole.work_fell || part.work_fell;
+    whole.evictions_rose=whole.evictions_rose || part.evictions_rose;
+    whole.evictions_fell=whole.evictions_fell || part.evictions_fell;
 }
 
 void Record::note(const Decision& decision) noexcept {
@@ -125,6 +149,12 @@ void Record::note(const Decision& decision) noexcept {
     rejected_live+=static_cast<Tick>(lost && moved.live_rose);
     rejected_work+=static_cast<Tick>(lost && moved.work_rose);
     less_work+=static_cast<Tick>(won && moved.work_fell);
+    rejected_evictions+=static_cast<Tick>(lost && moved.evictions_rose);
+    gathered+=static_cast<Tick>(won && decision.gathered);
+    evictions_before+=decision.before.evictions;
+    evictions_committed+=won?decision.proposed.evictions:decision.before.evictions;
+    strides_before+=decision.before.strides;
+    strides_committed+=won?decision.proposed.strides:decision.before.strides;
     Dates old=decision.before.finish;
     Dates next=decision.proposed.finish;
     if (!decision.bounded) {
@@ -157,11 +187,19 @@ void Planner::begin(const Architecture target,const Count sites,const Count oper
     reads_.clear();
     live_in_.clear();
     wants_.clear();
+    operands_=operands;
+    through_=Pressure{};
     described_.reset(target,sites,operands);
     holds_=false;
     homes_=1U;
     bounded_=true;
     started_=false;
+}
+
+void Planner::carried(const Pressure& through) {
+    if (!names_.empty()) throw std::logic_error("values described before those carried");
+    through_=through;
+    described_.reset(target_,static_cast<Count>(nodes_.size()),operands_,through);
 }
 
 bool Planner::require(const Site from,const Site to,const bool completion) {
@@ -302,6 +340,20 @@ void Planner::issue(Ready& clock,const Site site) noexcept {
     ledger_.issue(site,clock.launched());
     const Node& node=nodes_[site.index];
     if (node.drains || node.branches) raise(barrier_,done);
+    if (node.drains) {
+        // The call's own result arrives after it and is not saved by it.
+        Pressure across=ledger_.live();
+        const Count own=results_[site.index];
+        if (own!=absent) {
+            across.integer-=static_cast<Count>(names_[own].bank==Bank::integer);
+            across.vector-=static_cast<Count>(names_[own].bank==Bank::vector);
+        }
+        evicted_+=evicted_by_call(target_,across);
+    }
+    if (node.line!=absent) {
+        strides_+=static_cast<Tick>(line_!=absent && line_!=node.line);
+        line_=node.line;
+    }
     raise(exits_[std::max(node.home,passed_)].finish,done);
     ++exits_[passed_].work;
     passed_+=static_cast<Count>(node.branches);
@@ -325,6 +377,9 @@ void Planner::restart() {
     barrier_=Dates{};
     exits_.assign(homes_,Exit{});
     passed_=0U;
+    evicted_=0U;
+    strides_=0U;
+    line_=absent;
 }
 
 // Closes the order just issued. An exit also waits for all earlier blocks.
@@ -333,7 +388,13 @@ Price Planner::total() {
         raise(exits_[k].finish,exits_[k-1U].finish);
         exits_[k].work+=exits_[k-1U].work;
     }
-    return Price{exits_.back().finish,ledger_.peak(),exits_.back().work};
+    const Pressure peak=ledger_.peak();
+    Tick lost=evicted_;
+    if (!study().two_starts) {
+        const Budget limits=stx_priroda::budget(target_);
+        lost+=Tick{excess(peak.integer,limits.integer_values)}+excess(peak.vector,limits.vector_values);
+    }
+    return Price{exits_.back().finish,peak,exits_.back().work,lost,strides_};
 }
 
 Price Planner::present() {
@@ -487,6 +548,7 @@ void Planner::plan() {
     graph.exits=exits;
     graph.long_delay=stated;
     graph.relief=homes_==1U;
+    graph.through=through_;
     const stx_priroda::stalls::Decision decision=engine().order(graph);
     for (Count k=0U;k<decision.order.size();++k) route_[k]=decision.order[k].index;
 }
@@ -498,10 +560,8 @@ Movement Planner::against(const Price& before,const std::span<const Exit> exits,
     for (std::size_t k=0U;k<exits.size();++k) {
         const Exit& old=exits[k];
         const Exit& now=exits_[k];
-        merge(whole,compare(Price{old.finish,before.peak,old.work},Price{now.finish,after.peak,now.work},
-                            limits,bounded_));
-        merge(whole,compare(Price{old.delivered,before.peak,old.work},Price{now.delivered,after.peak,now.work},
-                            limits,bounded_));
+        merge(whole,compare(at(old,old.finish,before),at(now,now.finish,after),limits,bounded_));
+        merge(whole,compare(at(old,old.delivered,before),at(now,now.delivered,after),limits,bounded_));
     }
     return whole;
 }
@@ -514,12 +574,58 @@ Verdict Planner::weigh(const Price& before,const std::span<const Exit> exits,con
     for (std::size_t k=0U;k<exits.size();++k) {
         const Exit& old=exits[k];
         const Exit& now=exits_[k];
-        whole=both(whole,judge(Price{old.finish,before.peak,old.work},Price{now.finish,after.peak,now.work},
-                               limits,bounded_,relief));
-        whole=both(whole,judge(Price{old.delivered,before.peak,old.work},
-                               Price{now.delivered,after.peak,now.work},limits,bounded_,relief));
+        whole=both(whole,judge(at(old,old.finish,before),at(now,now.finish,after),limits,bounded_,relief));
+        whole=both(whole,judge(at(old,old.delivered,before),at(now,now.delivered,after),limits,bounded_,relief));
     }
     return whole;
+}
+
+// Whether a site may move up over the places from..to of the trial order.
+bool Planner::passes(const Count site,const std::size_t from,const std::size_t to) const noexcept {
+    for (std::size_t k=from;k<to;++k) {
+        const Node& node=nodes_[trial_[k]];
+        if (node.branches || node.drains) return false;
+        for (Count j=node.head;j!=absent;j=edges_[j].next) {
+            if (edges_[j].target==site) return false;
+        }
+    }
+    return true;
+}
+
+bool Planner::gather(Price& best) {
+    constexpr std::size_t reach=16U;
+    constexpr Count attempts=8U;
+    if (study().two_starts || best.strides==0U) return false;
+    trial_=best_;
+    bool found=false;
+    Count tried=0U;
+    for (std::size_t k=0U;k+2U<trial_.size() && tried<attempts;++k) {
+        const Count line=nodes_[trial_[k]].line;
+        if (line==absent) continue;
+        std::size_t next=k+1U;
+        const std::size_t end=std::min(trial_.size(),k+1U+reach);
+        bool left=false;
+        while (next<end && nodes_[trial_[next]].line!=line) {
+            left=left || nodes_[trial_[next]].line!=absent;
+            ++next;
+        }
+        // Nothing to gain unless another line comes in between.
+        if (next>=end || !left || !passes(trial_[next],k+1U,next)) continue;
+        const std::vector<Count>::iterator first=trial_.begin()+static_cast<std::ptrdiff_t>(k+1U);
+        const std::vector<Count>::iterator last=trial_.begin()+static_cast<std::ptrdiff_t>(next);
+        std::rotate(first,last,last+1);
+        ++tried;
+        const Price offered=price(trial_);
+        if (weigh(best,best_exits_,offered)!=Verdict::improved) {
+            std::rotate(first,first+1,last+1);
+            continue;
+        }
+        best=offered;
+        best_=trial_;
+        best_exits_=exits_;
+        found=true;
+    }
+    return found;
 }
 
 Decision Planner::settle() {
@@ -529,6 +635,8 @@ Decision Planner::settle() {
     before_=exits_;
     Price best=result.before;
     best_exits_=before_;
+    best_.resize(nodes_.size());
+    for (Count k=0U;k<best_.size();++k) best_[k]=k;
     // Each attempt must beat the best so far, so a later one never trades
     // one cost for another. The order is priced afresh, whoever made it.
     bool tried=false;
@@ -558,6 +666,10 @@ Decision Planner::settle() {
         best_=route_;
         best_exits_=exits_;
         result.verdict=Verdict::improved;
+    }
+    if (gather(best)) {
+        result.verdict=Verdict::improved;
+        result.gathered=true;
     }
     if (result.verdict==Verdict::improved) {
         result.proposed=best;

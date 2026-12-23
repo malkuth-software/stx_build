@@ -31,7 +31,7 @@ struct Sinking {
 class Sinker final {
 public:
     void run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,Windows& windows,
-             Sinking& totals);
+             Lives& lives,Sinking& totals);
 private:
     // Each separate attempt prices two blocks again.
     static constexpr Index attempt_limit=32U;
@@ -44,6 +44,7 @@ private:
         llvm::Instruction* instruction{};
         llvm::Instruction* next{};
         Index side{};
+        Lives::Step step{};
     };
     std::vector<Side> sides_{};
     std::vector<Move> moves_{};
@@ -55,12 +56,13 @@ private:
     [[nodiscard]] Index reader_side(const llvm::Instruction& op,const llvm::DominatorTree& dominators);
     [[nodiscard]] bool overwritten(const llvm::Instruction& op,llvm::AAResults& aliases) const;
     [[nodiscard]] stx_gate::Decision judge(llvm::BasicBlock& block,const stx_gate::Price& old,
-                                           const llvm::DataLayout& layout,llvm::AAResults& aliases,Windows& windows);
-    void undo(std::size_t keep);
+                                           const llvm::DataLayout& layout,llvm::AAResults& aliases,Windows& windows,
+                                           Lives& lives);
+    void undo(std::size_t keep,Lives& lives);
     // Moves all it can, or prices each move by itself if separately is set.
     // Returns why the rest stayed.
     [[nodiscard]] Sinking walk(llvm::BasicBlock& block,const stx_gate::Price& old,const llvm::DataLayout& layout,Proofs& proofs,
-              Windows& windows,bool separately);
+              Windows& windows,Lives& lives,bool separately);
     void settle(llvm::BasicBlock& block,const llvm::BlockFrequencyInfo& frequencies,Sinking& totals);
 };
 } // namespace stx_boot

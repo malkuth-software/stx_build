@@ -29,7 +29,18 @@ struct Price {
     Dates finish{};
     Pressure peak{};
     Tick work{};
+    // Values that found no register. Each costs a save and a reload.
+    Tick evictions{};
+    // How often an access leaves the line of the access before it, as far
+    // as both are known. Never a statement about what a cache holds.
+    Tick strides{};
 };
+// The most one eviction takes on the line: a save, and a reload that
+// something may wait for. The least is their two places.
+constexpr Dates eviction{2U,6U};
+// Of the values live across a call, how many exceed what the called
+// function has to preserve. The published budgets do not price this.
+[[nodiscard]] Tick evicted_by_call(Architecture machine,const Pressure& across) noexcept;
 // One piece after another, with nothing overlapping.
 void append(Price& total,const Price& next) noexcept;
 
@@ -54,6 +65,8 @@ struct Movement {
     bool live_fell{};
     bool work_rose{};
     bool work_fell{};
+    bool evictions_rose{};
+    bool evictions_fell{};
 };
 
 enum class Verdict : std::uint8_t { improved, equal, rejected };
@@ -67,7 +80,8 @@ enum class Verdict : std::uint8_t { improved, equal, rejected };
 // lets an order that fits the budget replace one that does not even if a
 // time rises. It is refused where a window has several exits, because
 // there one path would pay for another.
-// An order that runs more instructions on some way out is refused whatever
+// Evictions are added to both clocks. With everything else equal, the order
+// that stays longer with one line is better. An order that runs more instructions on some way out is refused whatever
 // it gains, and one that runs fewer at the same price is better. Only a
 // study may lift that.
 [[nodiscard]] Verdict judge(const Price& before,const Price& after,const Budget& limits,
@@ -88,6 +102,8 @@ struct Decision {
     bool bounded{true};
     bool same_order{true};
     bool by_picker{};
+    // The order kept was found by bringing accesses to one line together.
+    bool gathered{};
     Count choices{};
 };
 
@@ -111,6 +127,13 @@ struct Record {
     Tick rejected_work{};
     // Wins where some way out now runs fewer instructions.
     Tick less_work{};
+    Tick rejected_evictions{};
+    Tick gathered{};
+    // Values without a register, and changes of line, over all windows.
+    Tick evictions_before{};
+    Tick evictions_committed{};
+    Tick strides_before{};
+    Tick strides_committed{};
     // Wins that brought live values back within the budget although a time
     // rose, and the ticks they added.
     Tick restored{};
@@ -140,6 +163,9 @@ public:
     explicit Planner(Source source) : source_(source) {}
     // operands bounds the number of reads and values together.
     void begin(Architecture target,Count sites,Count operands);
+    // Values that pass through the window and are not named in it. They
+    // occupy registers all the way. Call it before the first value.
+    void carried(const Pressure& through);
     [[nodiscard]] Service& service(Site site) noexcept { return rows_[site.index].service; }
 
     // Values, in incoming order, each instruction's reads before its
@@ -173,6 +199,9 @@ public:
     // A site with no known upper cost. Its row gives the known part.
     void unbounded(Site site) noexcept;
     void group(Site site,Count cluster) noexcept { nodes_[site.index].cluster=cluster; }
+    // The access touches this line of memory. Lines are numbered by the
+    // caller, and only accesses known to share one share a number.
+    void line(Site site,Count number) noexcept { nodes_[site.index].line=number; }
 
     [[nodiscard]] Decision settle();
     // Only the incoming order, for a cost that is not being rearranged.
@@ -201,6 +230,7 @@ private:
         Count dependencies{};
         Count waiting{};
         Count cluster{absent};
+        Count line{absent};
         Count home{};
         Count wants{absent};
         bool drains{};
@@ -251,8 +281,15 @@ private:
     std::vector<Exit> exits_{};
     std::vector<Exit> before_{};
     std::vector<Exit> best_exits_{};
-    // Branches the order being priced has passed.
+    // Branches the order being priced has passed, the values its calls
+    // evict, its changes of line and the line it was at last.
     Count passed_{};
+    Tick evicted_{};
+    Tick strides_{};
+    Count line_{absent};
+    Count operands_{};
+    Pressure through_{};
+    std::vector<Count> trial_{};
     // described_ is never issued from, so each order starts from the same
     // values. ledger_ is the working copy of the order being priced.
     Residency described_{};
@@ -277,6 +314,9 @@ private:
     void want_last();
 
     void sort_reads();
+    // Tries to move an access up beside the last one to the same line.
+    [[nodiscard]] bool gather(Price& best);
+    [[nodiscard]] bool passes(Count site,std::size_t from,std::size_t to) const noexcept;
     void use(Version value);
     // Asks the engine. Leaves the incoming order if it finds nothing.
     void plan();

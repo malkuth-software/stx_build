@@ -11,13 +11,6 @@ using namespace stx_priroda::dispatch;
 using llvm::Instruction;
 using llvm::Value;
 
-[[nodiscard]] Bank bank(const Value& value) {
-    const llvm::Type& type=*value.getType();
-    if (type.isIntegerTy() || type.isPointerTy()) return Bank::integer;
-    if (type.isVectorTy() || type.isFloatingPointTy()) return Bank::vector;
-    return Bank::unknown;
-}
-
 [[nodiscard]] Service transform(const Instruction& op) {
     switch (op.getOpcode()) {
     case Instruction::Mul:
@@ -146,9 +139,32 @@ bool Binder::escapes(const Value& value) {
 }
 
 void Binder::values(const std::span<const Op> window,const std::span<const Index> owner,
-                    stx_gate::Planner& planner) {
+                    const Setting& setting,stx_gate::Planner& planner) {
     definitions_.clear();
     positions_.clear();
+    const bool counted=setting.lives.known() && !stx_gate::study().two_starts;
+    if (counted) {
+        // Everything live at the start that no operation here reads.
+        stx_priroda::Pressure through=setting.lives.before(setting.first);
+        for (const Op& item : window) positions_.try_emplace(item.instruction,0U);
+        for (const Op& item : window) {
+            for (const llvm::Use& arg : (*item.instruction).operands()) {
+                const Value* value=original(arg.get());
+                if (!llvm::isa<Instruction,llvm::Argument>(value)) continue;
+                const llvm::User* maker=llvm::dyn_cast<llvm::User>(value);
+                if (maker && positions_.contains(maker)) continue;
+                if (!definitions_.try_emplace(value,Identity{absent}).second) continue;
+                const Bank kind=bank(*value);
+                through.integer-=static_cast<Index>(kind==Bank::integer && through.integer);
+                through.vector-=static_cast<Index>(kind==Bank::vector && through.vector);
+                through.unresolved-=static_cast<Index>(kind==Bank::unknown && through.unresolved);
+            }
+        }
+        planner.carried(through);
+        definitions_.clear();
+        positions_.clear();
+    }
+    const bool precise=counted && !setting.several;
     for (Index i=0;i<window.size();++i) {
         const Instruction& op=*window[i].instruction;
         positions_.try_emplace(&op,i);
@@ -162,11 +178,11 @@ void Binder::values(const std::span<const Op> window,const std::span<const Index
         const Index job=owner[i];
         for (const llvm::Use& arg : op.operands()) {
             const Value* value=original(arg.get());
-            if (!llvm::isa<Instruction,llvm::Argument>(value)) continue;
+            if (!llvm::isa<Instruction,llvm::Argument>(value) || bank(*value)==Bank::none) continue;
             llvm::DenseMap<const Value*,Identity>::iterator it=definitions_.find(value);
             if (it==definitions_.end()) {
                 const Version id=planner.incoming(bank(*value));
-                if (escapes(*value)) planner.retain(id);
+                if ((precise?setting.lives.wanted(*value,setting.end):escapes(*value))) planner.retain(id);
                 it=definitions_.try_emplace(value,Identity{absent,id}).first;
             }
             const Identity ref=(*it).second;
@@ -174,7 +190,7 @@ void Binder::values(const std::span<const Op> window,const std::span<const Index
             edge(planner,ref.group,job);
             planner.read(Site{job},ref.value);
         }
-        if (!(*op.getType()).isVoidTy() && escapes(op)) planner.retain(definitions_.lookup(&op).value);
+        if (!(*op.getType()).isVoidTy() && (precise?setting.lives.wanted(op,setting.end):escapes(op))) planner.retain(definitions_.lookup(&op).value);
     }
 }
 
@@ -186,10 +202,25 @@ void Binder::wall(stx_gate::Planner& planner,const Index job,Cost& kept) {
     accesses_.clear();
 }
 
+void Binder::place(const Instruction& access,const Index job,stx_gate::Planner& planner) {
+    // The object's own alignment is not looked up, so this is nearness and
+    // not a cache line. It only decides between equal orders.
+    constexpr unsigned line_bits=6U;
+    const Value* pointer=llvm::getLoadStorePointerOperand(&access);
+    if (!pointer) return;
+    std::int64_t offset=0;
+    const Value* object=llvm::GetPointerBaseWithConstantOffset(pointer,offset,access.getDataLayout());
+    const std::pair<const Value*,std::int64_t> key(object,offset>>line_bits);
+    // Numbered as they come, so no address reaches the result.
+    const Index number=(*lines_.try_emplace(key,static_cast<Index>(lines_.size())).first).second;
+    planner.line(Site{job},number);
+}
+
 // All queries for the window finish here, before anything in it moves.
 void Binder::memory(const std::span<const Op> window,const std::span<const Index> owner,
                     llvm::AAResults& aliases,Memory& totals,stx_gate::Planner& planner) {
     accesses_.clear();
+    lines_.clear();
     llvm::BatchAAResults proofs(aliases);
     Index barrier=absent;
     bool called=false;
@@ -203,6 +234,7 @@ void Binder::memory(const std::span<const Op> window,const std::span<const Index
             totals.kept_limit+=static_cast<Cost>(!called);
         }
         const bool call=item.kind==Kind::call;
+        if (!call) place(*item.instruction,job,planner);
         if (call || accesses_.size()==alias_limit) {
             wall(planner,job,call?totals.kept_call:totals.kept_limit);
             barrier=job;
@@ -229,8 +261,8 @@ void Binder::memory(const std::span<const Op> window,const std::span<const Index
 }
 
 void Binder::bind(const std::span<const Op> window,const std::span<const Index> owner,
-                  llvm::AAResults& aliases,Memory& totals,stx_gate::Planner& planner) {
-    values(window,owner,planner);
+                  const Setting& setting,llvm::AAResults& aliases,Memory& totals,stx_gate::Planner& planner) {
+    values(window,owner,setting,planner);
     memory(window,owner,aliases,totals,planner);
 }
 } // namespace stx_boot

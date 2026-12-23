@@ -26,6 +26,9 @@ struct Metrics {
     Cost choices{};
     Cost constrained{};
     Cost capped{};
+    // Saves, each with its reload, by estimated visits, in 1/256ths.
+    Cost evictions_before{};
+    Cost evictions_after{};
 };
 
 struct Exposure {
@@ -42,11 +45,11 @@ public:
     void hold() noexcept { held_=true; }
     // The list contains one complete block, including its terminator.
     // Each pass repacks only that block, keeping all barriers and SSA.
-    [[nodiscard]] Exposure run(std::span<Op> block,Phase phase,llvm::AAResults& aliases,Visits visits,
-                               Metrics& totals);
+    [[nodiscard]] Exposure run(std::span<Op> block,Phase phase,llvm::AAResults& aliases,Lives& lives,
+                               Visits visits,Metrics& totals);
     // The price of a block as it stands.
     [[nodiscard]] stx_gate::Price measure(llvm::BasicBlock& block,const llvm::DataLayout& layout,
-                                          llvm::AAResults& aliases);
+                                          llvm::AAResults& aliases,Lives& lives);
 private:
     struct Group {
         Index first{};

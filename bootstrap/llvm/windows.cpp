@@ -1,4 +1,5 @@
 #include "windows.hpp"
+#include <llvm/IR/IntrinsicInst.h>
 #include <llvm/Support/ErrorHandling.h>
 #include <algorithm>
 #include <limits>
@@ -15,6 +16,18 @@ void weigh(Dates& total,const Dates& cost,const Visits visits) {
     Index ignored=0U;
     add(total.minimum,scale(cost.minimum*unit,visits),ignored);
     add(total.padded,scale(cost.padded*unit,visits),ignored);
+}
+
+// Values that a call standing at this position evicts.
+[[nodiscard]] Cost across(const Instruction& op,const Index position,const Lives& lives) {
+    if (!llvm::isa<llvm::CallBase>(op) || !emits(op) || !lives.known()) return 0U;
+    if (llvm::isa<llvm::IntrinsicInst>(op) && !op.mayReadOrWriteMemory()) return 0U;
+    stx_priroda::Pressure live=lives.before(position+1U);
+    if (!(*op.getType()).isVoidTy() && lives.wanted(op,position+1U)) {
+        live.integer-=static_cast<Index>(bank(op)==Bank::integer && live.integer);
+        live.vector-=static_cast<Index>(bank(op)==Bank::vector && live.vector);
+    }
+    return stx_gate::evicted_by_call(target(),live);
 }
 
 [[nodiscard]] bool chain(const Op& first,const Op& next) {
@@ -61,7 +74,8 @@ void Windows::partition(const std::span<Op> block,const Index operands,const Pha
 // keep their time, so only the windows between them are priced. Every
 // instruction is counted as work.
 stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout& layout,
-                                 llvm::AAResults& aliases) {
+                                 llvm::AAResults& aliases,Lives& lives) {
+    lives.scan(block);
     scratch_.clear();
     for (Instruction& op : block) scratch_.push_back(describe(op,layout));
     stx_gate::Price total{};
@@ -78,12 +92,13 @@ stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout&
         const Index first=left;
         const Index length=i-left;
         const Cost names=operands;
+        total.evictions+=across(*items[i].instruction,i,lives);
         left=i+1U;
         operands=0U;
         if (!length || !admissible(length,names)) continue;
         const std::span<Op> window=items.subspan(first,length);
         partition(window,static_cast<Index>(names),Phase::stalls);
-        binder_.bind(window,owner_,aliases,unused,planner_);
+        binder_.bind(window,owner_,Setting{lives,first,i,false},aliases,unused,planner_);
         stx_gate::append(total,planner_.present());
     }
     total.work=0U;
@@ -121,13 +136,17 @@ void Windows::commit(const std::span<Op> block,Instruction& end,Metrics& totals)
 }
 
 Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResults& aliases,
-                      const Visits visits,Metrics& totals) {
+                      Lives& lives,const Visits visits,Metrics& totals) {
     Exposure result{};
+    // The outer phase may have moved work across a call, so each phase
+    // takes its positions again.
+    lives.scan(*(*block.front().instruction).getParent());
     Index left=0U;
     for (Index i=0;i<block.size();++i) {
         const Kind kind=block[i].kind;
         if (kind!=Kind::fixed && !(phase==Phase::stalls && kind==Kind::call)) continue;
         classify(*block[i].instruction,totals.memory);
+        const Index first=left;
         const Index length=i-left;
         const std::span<Op> window=block.subspan(left,length);
         left=i+1U;
@@ -153,7 +172,7 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
             continue;
         }
         partition(window,static_cast<Index>(operands),phase);
-        binder_.bind(window,owner_,aliases,totals.memory,planner_);
+        binder_.bind(window,owner_,Setting{lives,first,i,false},aliases,totals.memory,planner_);
         stx_gate::Decision decision{};
         if (held_) {
             decision.before=planner_.present();
@@ -168,12 +187,15 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
         weigh(totals.weighted.before,decision.before.finish,visits);
         weigh(totals.weighted.proposed,decision.proposed.finish,visits);
         weigh(totals.weighted.committed,kept.finish,visits);
+        Index unused=0U;
+        add(totals.evictions_before,scale(decision.before.evictions*256U,visits),unused);
+        add(totals.evictions_after,scale(kept.evictions*256U,visits),unused);
         totals.sites+=length;
         totals.groups+=jobs_.size();
         totals.choices+=decision.choices;
         totals.constrained+=static_cast<Cost>(pressure);
         result.fast+=kept.finish.minimum;
-        result.padded+=kept.finish.padded;
+        result.padded+=kept.finish.padded+kept.evictions*stx_gate::eviction.padded;
         if (won) commit(window,*block[i].instruction,totals);
     }
     return result;

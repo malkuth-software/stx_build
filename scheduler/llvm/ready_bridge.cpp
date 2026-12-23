@@ -1,7 +1,10 @@
 #include "ready_bridge.hpp"
 #include "boundary.hpp"
 #include "study.hpp"
+#include <llvm/ADT/DenseMap.h>
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/CodeGen/LiveIntervals.h>
+#include <llvm/CodeGen/PseudoSourceValue.h>
 #include <llvm/CodeGen/TargetLowering.h>
 #include <llvm/CodeGen/MachineScheduler.h>
 #include <llvm/CodeGen/TargetInstrInfo.h>
@@ -13,6 +16,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <limits>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -77,10 +81,23 @@ struct Owed {
     bool set{};
 };
 
-// Numbers, not addresses, which another function may reuse.
+// Names and numbers, not addresses, which another function may reuse.
 struct Place {
+    std::string name{};
     unsigned function{};
     int block{-1};
+};
+
+// Where the number of live virtual registers changes, over one function in
+// its order of instructions. Scheduling moves an instruction within its
+// region only, so the count at the start of a region stays right.
+struct Turn {
+    llvm::SlotIndex at{};
+    Bank bank{};
+    bool starts{};
+};
+struct Earlier {
+    [[nodiscard]] bool operator()(const Turn& a,const Turn& b) const noexcept { return a.at<b.at; }
 };
 
 struct File {
@@ -118,6 +135,8 @@ struct RegisterStream {
     // Regions of a block are scheduled from its end to its start. By the
     // time one is planned, everything after it in the block has been.
     Place place{};
+    std::vector<Turn> turns{};
+    std::vector<Pressure> live{};
     std::vector<Owed> owed{};
     std::vector<Count> marked{};
     Downstream beyond{};
@@ -136,6 +155,7 @@ struct RegisterStream {
         touched.clear();
         versions=0U;
         const File banks=classes(dag);
+        if (!stx_gate::study().two_starts) planner.carried(passing(dag,banks));
         for (const SUnit& unit : dag.SUnits) {
             const Site site{unit.NodeNum};
             const MachineInstr& mi=*unit.getInstr();
@@ -190,6 +210,11 @@ struct RegisterStream {
         }
     }
 
+    // Counts the live registers of a function once.
+    void survey(const Dag& dag);
+    [[nodiscard]] Pressure at_start(const Dag& dag) const;
+    // Live at the start of the region and not read in it.
+    [[nodiscard]] Pressure passing(const Dag& dag,const File& banks);
     void enter(const Dag& dag);
     void demand(Site site,const Demand& amount);
     // The demand on a value the region leaves behind: from the regions
@@ -207,6 +232,8 @@ struct State {
     stx_gate::Planner planner{stx_gate::Source::planner};
     stx_gate::Decision decision{};
     std::vector<Position> positions{};
+    // Looked up by address and never iterated.
+    llvm::DenseMap<std::pair<const void*,std::int64_t>,Count> lines{};
     // The order to follow, each site's place in it, and the picks made.
     std::vector<Count> route{};
     std::vector<Count> rank{};
@@ -290,12 +317,86 @@ void RegisterStream::demand(const Site site,const Demand& amount) {
     open=true;
 }
 
+void tally(Pressure& live,const Bank bank,const bool add) {
+    Count& slot=bank==Bank::integer?live.integer:bank==Bank::vector?live.vector:live.unresolved;
+    if (add) ++slot;
+    else if (slot) --slot;
+}
+
+void RegisterStream::survey(const Dag& dag) {
+    turns.clear();
+    live.clear();
+    const llvm::LiveIntervals* intervals=dag.getLIS();
+    if (!intervals) return;
+    const File banks=classes(dag);
+    for (Count id=0U;id<dag.MRI.getNumVirtRegs();++id) {
+        const llvm::Register reg=llvm::Register::index2VirtReg(id);
+        if (dag.MRI.reg_nodbg_empty(reg) || !(*intervals).hasInterval(reg)) continue;
+        const Bank bank=identify(dag,banks,reg);
+        for (const llvm::LiveRange::Segment& part : (*intervals).getInterval(reg)) {
+            turns.push_back(Turn{part.start,bank,true});
+            turns.push_back(Turn{part.end,bank,false});
+        }
+    }
+    // Turns at one place are summed before anyone looks, so their order
+    // among themselves does not matter.
+    std::stable_sort(turns.begin(),turns.end(),Earlier{});
+    live.reserve(turns.size());
+    Count integer=0U;
+    Count vector=0U;
+    Count unknown=0U;
+    for (const Turn& turn : turns) {
+        Count& slot=turn.bank==Bank::integer?integer:turn.bank==Bank::vector?vector:unknown;
+        // An end may be listed before a start at the same place. The sum
+        // over the place is right, so let it wrap in between.
+        slot+=turn.starts?1U:std::numeric_limits<Count>::max();
+        live.push_back(Pressure{integer,vector,unknown});
+    }
+}
+
+Pressure RegisterStream::at_start(const Dag& dag) const {
+    const llvm::LiveIntervals* intervals=dag.getLIS();
+    if (!intervals || turns.empty()) return Pressure{};
+    const MachineInstr& first=*dag.SUnits.front().getInstr();
+    const Turn here{(*intervals).getInstructionIndex(first).getBaseIndex(),Bank::none,false};
+    const std::vector<Turn>::const_iterator after=std::upper_bound(turns.begin(),turns.end(),here,Earlier{});
+    if (after==turns.begin()) return Pressure{};
+    return live[static_cast<std::size_t>(after-turns.begin())-1U];
+}
+
+Pressure RegisterStream::passing(const Dag& dag,const File& banks) {
+    Pressure through=at_start(dag);
+    for (const SUnit& unit : dag.SUnits) {
+        const MachineInstr& mi=*unit.getInstr();
+        for (const llvm::MachineOperand& op : mi.operands()) {
+            if (!op.isReg() || !op.readsReg() || !op.getReg().isVirtual()) continue;
+            Local& slot=slots[op.getReg().virtRegIndex()];
+            if (slot.reg) continue;
+            slot.reg=op.getReg();
+            touched.push_back(op.getReg().virtRegIndex());
+            tally(through,identify(dag,banks,op.getReg()),false);
+        }
+        for (const llvm::MachineOperand& op : mi.operands()) {
+            if (!op.isReg() || !op.isDef() || !op.getReg().isVirtual()) continue;
+            Local& slot=slots[op.getReg().virtRegIndex()];
+            if (slot.reg) continue;
+            slot.reg=op.getReg();
+            touched.push_back(op.getReg().virtRegIndex());
+        }
+    }
+    for (const Count id : touched) slots[id]=Local{};
+    touched.clear();
+    return through;
+}
+
 void RegisterStream::enter(const Dag& dag) {
     const llvm::MachineBasicBlock& here=*(*dag.SUnits.front().getInstr()).getParent();
     open=false;
     if (owed.size()<dag.MRI.getNumVirtRegs()) owed.resize(dag.MRI.getNumVirtRegs());
-    const Place now{dag.MF.getFunctionNumber(),here.getNumber()};
-    if (now.function==place.function && now.block==place.block) return;
+    const Place now{dag.MF.getName().str(),dag.MF.getFunctionNumber(),here.getNumber()};
+    const bool same=now.function==place.function && now.name==place.name;
+    if (same && now.block==place.block) return;
+    if (!same || place.block<0) survey(dag);
     place=now;
     beyond=downstream(dag.MF.getFunction(),&here);
     for (const Count id : marked) owed[id]=Owed{};
@@ -347,6 +448,30 @@ void describe_call(const Dag& dag) {
     }
 }
 
+// Numbers the lines that accesses are known to share, in the order they
+// come. The object is an IR value or one of LLVM's own stack and constant
+// places. Its alignment is not looked up, so this is nearness only.
+void describe_lines(const Dag& dag) {
+    constexpr unsigned line_bits=6U;
+    state.lines.clear();
+    for (const SUnit& su : dag.SUnits) {
+        const MachineInstr& mi=*su.getInstr();
+        if (!mi.hasOneMemOperand()) continue;
+        const llvm::MachineMemOperand& memory=**mi.memoperands_begin();
+        std::int64_t offset=memory.getOffset();
+        const void* object=memory.getPseudoValue();
+        if (const llvm::Value* pointer=memory.getValue()) {
+            std::int64_t inner=0;
+            object=llvm::GetPointerBaseWithConstantOffset(pointer,inner,dag.MF.getDataLayout());
+            offset+=inner;
+        }
+        if (!object) continue;
+        const std::pair<const void*,std::int64_t> key(object,offset>>line_bits);
+        const Count number=(*state.lines.try_emplace(key,static_cast<Count>(state.lines.size())).first).second;
+        state.planner.line(Site{su.NodeNum},number);
+    }
+}
+
 // Every strong edge inside the region binds the plan. LLVM's weak edges
 // are its own preferences and are left out.
 [[nodiscard]] Input describe(const Dag& dag,const Architecture arch) {
@@ -381,6 +506,7 @@ void describe_call(const Dag& dag) {
     }
     describe_exit(dag);
     describe_call(dag);
+    describe_lines(dag);
     state.registers.prepare(dag,state.planner,static_cast<Count>(operands));
     return Input::priced;
 }

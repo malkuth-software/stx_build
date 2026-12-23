@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lives.hpp"
 #include "network.hpp"
 #include <gate.hpp>
 #include <study.hpp>
@@ -59,14 +60,25 @@ void classify(const llvm::Instruction& op,Memory& totals);
 // name for that input. Returns the value behind any number of such names.
 [[nodiscard]] const llvm::Value* original(const llvm::Value* value);
 
+// Where a window sits. Values that pass through it and values wanted after
+// it are read from here. The lives have been scanned for the block that the
+// window starts in, and first and end are positions in it. A window that
+// goes on into other blocks takes every outside reader as wanted after it.
+struct Setting {
+    const Lives& lives;
+    Index first{};
+    Index end{};
+    bool several{};
+};
+
 // Gives the planner the values and the memory order of one window. LLVM
 // answers every question about memory before the caller moves anything.
 class Binder final {
 public:
     // owner maps each operation to its planner site. The planner has begun
     // a window with room for every operand and one result per operation.
-    void bind(std::span<const Op> window,std::span<const Index> owner,llvm::AAResults& aliases,
-              Memory& totals,stx_gate::Planner& planner);
+    void bind(std::span<const Op> window,std::span<const Index> owner,const Setting& setting,
+              llvm::AAResults& aliases,Memory& totals,stx_gate::Planner& planner);
     // Whether anything outside the window last bound may read this value,
     // directly or through a single-entry PHI.
     [[nodiscard]] bool escapes(const llvm::Value& value);
@@ -90,9 +102,13 @@ private:
     // Looked up by address and never iterated.
     llvm::DenseMap<const llvm::Value*,Identity> definitions_{};
     llvm::DenseMap<const llvm::User*,Index> positions_{};
+    llvm::DenseMap<std::pair<const llvm::Value*,std::int64_t>,Index> lines_{};
 
     void edge(stx_gate::Planner& planner,Index from,Index to) const;
-    void values(std::span<const Op> window,std::span<const Index> owner,stx_gate::Planner& planner);
+    void values(std::span<const Op> window,std::span<const Index> owner,const Setting& setting,
+                stx_gate::Planner& planner);
+    // Names the line of an access whose object and offset are known.
+    void place(const llvm::Instruction& access,Index job,stx_gate::Planner& planner);
     void wall(stx_gate::Planner& planner,Index job,Cost& kept);
     void memory(std::span<const Op> window,std::span<const Index> owner,llvm::AAResults& aliases,
                 Memory& totals,stx_gate::Planner& planner);
