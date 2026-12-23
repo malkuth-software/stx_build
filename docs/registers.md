@@ -47,16 +47,32 @@ Neither decision depended on anything uncertain. The loop body, the positions of
 
 ### The graph
 
-Each value has two nodes at every point where it is live, one for each residence. Its edges are:
+A value's residence over a function with branches and loops is a labelling of every place it is live, not a path along the line. Where control joins, every incoming edge must agree with the state at the block's entry or pay a transition on that edge, and a loop's back edge closes a cycle. A single pass along the line is exact only on a straight line or a tree, so the graph below is solved as a labelling.
 
-| Edge | Cost |
+**Places.** A value has a node only where something can change:
+
+- each instruction that defines or reads it;
+- each call it is live across;
+- each block entry and exit where it is live;
+- the edges split as in the second version.
+
+Each gap between two consecutive nodes of a block is a place of its own, so a lowering can sit just after one node and a raising just before the next. The gap carries the register cost of the instructions it spans. A cost charged only when both ends of a gap are in a register cannot be cut exactly (it is not submodular). A binary for the gap can.
+
+**Two binaries per place.**
+
+- *In a register.* A use requires it, and a definition sets it.
+- *Memory valid.* Memory holds the value's current definition. A definition clears it. Between definitions it can only turn on, which is a store, and never turns off. Wherever the value is not in a register, memory must be valid, unless LLVM can recompute the value, in which case raising is a recomputation and no store is needed.
+
+| Change between consecutive places | Cost |
 |---|---|
-| register to register, along the line | one unit of the budget at that point |
-| memory to memory, along the line | nothing |
-| lowering: register to memory | one store, weighted by the visits of its place; nothing if memory holds the same value |
-| raising: memory to register | one reload, or the instructions of the recomputation, weighted by visits |
+| register to register | one unit of the budget at each instruction the place spans, priced by λ |
+| leaving the register (lowering) | nothing in itself; it needs memory valid |
+| memory valid turning on (a store) | one store, weighted by the visits of its place |
+| entering the register (raising) | one reload, or the recomputation's instructions, weighted by visits |
 
-A use needs the register node at its point, and a definition starts in a register. On a loop edge, lowering and raising sit on the edge, which is split as in the second version.
+A change between places in one block sits there. On a control-flow edge it sits at the end of the block it leaves, if that block has one successor, or at the top of the block it reaches, if that block has one predecessor. On a critical edge that was not split, nothing may change. Loop edges are split as in the second version.
+
+Every cost above is a term on one binary or on two that is zero when they agree, and every rule is an implication between two binaries. So one value's problem, at fixed prices, is a minimum cut, and the cut is exact.
 
 So every place a value can change residence is an edge, and where to save and reload is part of the same optimisation, not a repair made after it. A value can be lowered just before a call inside a loop and raised after it. The second version could not do that. The costs are in the unit the judges count: instructions, weighted by visits.
 
@@ -66,6 +82,10 @@ The engine holds a tile and its children in full: every value and every point of
 
 Deeper levels are not held in full. Each solved pair passes up a curve: for h = 0, 1, … R values the parent keeps through it, the least cost of its interior, together with the lowering and raising it needs at its edges. Since the curve assumes the cheapest state at the edges for the values it uses, it is a lower bound for the grandparent. The design's rule is "a lower bound always, an upper bound sometimes", and here the upper bound is the cost of the plan actually bound.
 
+- **One curve per bank.** The two banks never share a register, so a pair's interior cost separates by bank: h = 0…31 for general registers, h = 0…32 for floating point. A value kept through a child counts against the budget at every one of the child's places, so it counts against the callee-saved budget at the child's calls.
+- **The curve carries the pair's dual value,** the lower bound, not its repaired plan's cost. Otherwise it would not be a lower bound for the grandparent.
+- **A grandchild in the grandparent's graph.** A value live through the grandchild and unused in it is one place there, priced by a dual μ of that grandchild per unit. The grandchild adds the least of curve(h) − μ·h over h. μ is raised and lowered like λ. A value used in the grandchild stops at its edges with no state imposed, which only weakens the bound. The down pass solves the grandchild again for the h chosen.
+
 The order of work:
 
 1. **Up.** In post-order, each tile is solved together with its children in full and its grandchildren as curves. Its own curve then goes up.
@@ -73,7 +93,7 @@ The order of work:
 
 ### Solving with prices
 
-With λ fixed, values no longer interact. Each value's best path through its two residences is found in one pass along the line, paying λ(p) for every point it holds a register. λ is raised where the budget is exceeded and lowered where registers stand empty, for a fixed number of steps, in integer arithmetic.
+With λ fixed, values no longer interact. Each value's labelling is one minimum cut of its own graph, paying λ(p) for every point it holds a register. λ changes only the register costs, which are the edges from the source. The next step's cut therefore starts from the last step's flow: an edge whose capacity falls below its flow keeps its flow, and the difference is added to its edge to the sink as a constant (Kohli and Torr's dynamic cuts). λ is raised where the budget is exceeded and lowered where registers stand empty, for a fixed number of steps, in integer arithmetic.
 
 - **Lower bound.** At every λ, the total is a lower bound on the least cost of the model (the Lagrangian dual). It holds always and is reported per function.
 - **Upper bound.** A feasible plan is the last paths repaired in line order. At each point still over budget, the value whose lowering costs least is lowered. That plan's cost is the upper bound.
@@ -84,7 +104,9 @@ The lower bound also says where greedy is already at the floor of this model. In
 
 ### The forecast as an interval
 
-Each block's visits are an interval. One end is LLVM's estimate; the other is the count recorded in the index (`STX_NESTED`) where it has one for that block. Whether the index's block counts map onto machine blocks is checked first. Where the index has no count, the interval is the estimate alone.
+Each block's visits are an interval. One end is LLVM's estimate; the other is the count recorded in the index (`STX_NESTED`) where it has one for that block. Where the index has no count, the interval is the estimate alone.
+
+Checked 2026-12-23: the index records no block counts. `index.bin` holds one record per function symbol: work, chain, depth, the count of incoming calls and flags. It is a static call-cost table built from the first round's objects, and its collector stores no execution profile. So every interval is LLVM's estimate alone, and each level is solved once. The two-ended solve stays for when recorded counts exist.
 
 The level is solved at both ends. Each plan is priced at both ends, and the plan whose worse cost is smaller is kept. A transition that wins only at one end of the interval is not taken on that evidence.
 
