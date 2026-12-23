@@ -1,0 +1,19 @@
+{
+ "stock": "$STOCK",
+ "measure": "$REPEATS/tools/measure",
+ "mine": "/priroda/patches/",
+ "compilers": {
+  "stock": {
+   "path": "$STOCK/bin/clang-23"
+  },
+  "twin": {
+   "path": "$WORK/judge/clang-twin"
+  },
+  "base": {
+   "path": "$WORK/base/tree/bin/clang-23"
+  },
+  "dproduct": {
+   "path": "$WORK/judge/clang-d-product"
+  }
+ }
+}
