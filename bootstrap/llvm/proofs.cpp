@@ -29,6 +29,10 @@ struct Aliases {
 };
 } // namespace
 
+Visits visits_of(const llvm::BasicBlock& block,const llvm::BlockFrequencyInfo& frequencies) {
+    return visits(frequencies.getBlockFreq(&block).getFrequency(),frequencies.getEntryFreq().getFrequency());
+}
+
 Proofs::Proofs() {
     manager_.registerPass(Default<llvm::PassInstrumentationAnalysis>{});
     manager_.registerPass(Default<llvm::TargetIRAnalysis>{});

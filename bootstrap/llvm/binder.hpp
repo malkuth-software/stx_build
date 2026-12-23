@@ -47,6 +47,12 @@ struct Memory {
 [[nodiscard]] Op describe(llvm::Instruction& instruction,const llvm::DataLayout& layout);
 [[nodiscard]] bool movable(const llvm::Instruction& instruction);
 void classify(const llvm::Instruction& op,Memory& totals);
+// Whether it stands for an instruction. PHIs and markers do not.
+[[nodiscard]] bool emits(const llvm::Instruction& op);
+// A conditional or plain branch or a switch.
+[[nodiscard]] bool branches(const llvm::Instruction& end);
+// Entered by ordinary control only.
+[[nodiscard]] bool enterable(const llvm::BasicBlock& block);
 [[nodiscard]] bool admissible(Cost length,Cost operands);
 
 // A block with one way in has PHIs with one input. Such a PHI is another

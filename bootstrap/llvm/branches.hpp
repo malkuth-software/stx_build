@@ -37,6 +37,14 @@ struct Paths {
     Cost sites{};
     Cost exits{};
     Cost exits_earlier{};
+    // Exits that now run fewer instructions, and the instructions of all
+    // exits by estimated visits, in 1/256ths.
+    Cost exits_shorter{};
+    Cost work_before{};
+    Cost work_after{};
+    // Work in a later block that stays there, because the ways out above
+    // it have no use for it.
+    Cost kept_below{};
     Cost changed{};
     Cost risen{};
     Cost risen_loads{};
@@ -52,9 +60,9 @@ struct Paths {
 
 // Orders windows that continue through branches. A path follows the most
 // visited successor whose only way in is the block before it, so no block
-// is ever copied. Work may rise above a branch where LLVM says it is safe
-// to run there. Work sinks below one only if nothing on the way out reads
-// it, and a store never does. No exit may get later.
+// is ever copied. Work sinks below a branch if nothing on the way out reads
+// it, and a store never does. It rises above one only in a study, since the
+// way out would then run more. No exit may get later or run more.
 class Branches final {
 public:
     void run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,
@@ -92,7 +100,7 @@ private:
     void deliver(Index site,const llvm::DominatorTree& dominators);
     [[nodiscard]] Index exit_of(const llvm::BasicBlock& reader,Index home,const llvm::DominatorTree& dominators) const;
     [[nodiscard]] bool stays(Index site);
-    void weigh(stx_gate::Dates& total,std::span<const stx_gate::Dates> exits) const;
+    void weigh(stx_gate::Dates& total,Cost& work,std::span<const stx_gate::Exit> exits) const;
     void commit(unsigned settled,Paths& totals);
 };
 } // namespace stx_boot

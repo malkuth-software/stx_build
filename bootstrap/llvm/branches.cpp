@@ -1,6 +1,5 @@
 #include "branches.hpp"
 #include <llvm/Analysis/ValueTracking.h>
-#include <llvm/Config/llvm-config.h>
 #include <llvm/IR/CFG.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/Support/ErrorHandling.h>
@@ -11,24 +10,7 @@ namespace {
 using llvm::BasicBlock;
 using llvm::Instruction;
 using stx_gate::Dates;
-
-[[nodiscard]] bool branches(const Instruction& end) {
-#if LLVM_VERSION_MAJOR >= 23
-    const bool plain=llvm::isa<llvm::CondBrInst,llvm::UncondBrInst,llvm::SwitchInst>(end);
-#else
-    const bool plain=llvm::isa<llvm::BranchInst,llvm::SwitchInst>(end);
-#endif
-    return plain;
-}
-
-[[nodiscard]] bool enterable(const BasicBlock& block) {
-    const bool ordinary=!block.isEHPad() && !block.hasAddressTaken();
-    return ordinary;
-}
-
-[[nodiscard]] Visits visits_of(const BasicBlock& block,const llvm::BlockFrequencyInfo& frequencies) {
-    return visits(frequencies.getBlockFreq(&block).getFrequency(),frequencies.getEntryFreq().getFrequency());
-}
+using stx_gate::Exit;
 
 void count_end(const Instruction& end,Ends& totals) {
     const llvm::IntrinsicInst* builtin=llvm::dyn_cast<llvm::IntrinsicInst>(&end);
@@ -183,13 +165,14 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
         totals.exits+=stretches_.size();
         totals.constrained+=static_cast<Cost>(kept.peak.integer>limits.integer_values ||
                                               kept.peak.vector>limits.vector_values);
-        const std::span<const Dates> before=planner_.exits_before();
-        const std::span<const Dates> after=planner_.exits_kept();
-        weigh(totals.weighted.before,before);
-        weigh(totals.weighted.committed,after);
+        const std::span<const Exit> before=planner_.exits_before();
+        const std::span<const Exit> after=planner_.exits_kept();
+        weigh(totals.weighted.before,totals.work_before,before);
+        weigh(totals.weighted.committed,totals.work_after,after);
         for (std::size_t k=0U;k<before.size();++k) {
-            totals.exits_earlier+=static_cast<Cost>(after[k].minimum<before[k].minimum ||
-                                                    after[k].padded<before[k].padded);
+            totals.exits_earlier+=static_cast<Cost>(after[k].finish.minimum<before[k].finish.minimum ||
+                                                    after[k].finish.padded<before[k].finish.padded);
+            totals.exits_shorter+=static_cast<Cost>(after[k].work<before[k].work);
         }
         if (won) commit(function.getContext().getMDKindID("stx.settled"),totals);
     }
@@ -202,6 +185,11 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
 Index Branches::rise(const Index site,Proofs& proofs,Paths& totals) const {
     const Index home=home_[site];
     const Op& item=ops_[site];
+    // The ways out above do not need it, so it would only add to them.
+    if (home && !stx_gate::study().raise) {
+        ++totals.kept_below;
+        return home;
+    }
     // Arithmetic was only described as such if it is safe anywhere.
     if (item.kind==Kind::arithmetic || !home) return 0U;
     if (item.kind==Kind::store) {
@@ -283,14 +271,16 @@ void Branches::control(Proofs& proofs,Paths& totals) {
 
 // Every execution leaves the window once. Those that leave after a block
 // are the visits it has beyond the next block of the path.
-void Branches::weigh(Dates& total,const std::span<const Dates> exits) const {
+void Branches::weigh(Dates& total,Cost& work,const std::span<const Exit> exits) const {
     constexpr Cost unit=256U;
     Index unused=0U;
     for (std::size_t k=0U;k<exits.size();++k) {
         const Cost here=stretches_[k].visits.parts;
         const Cost onward=k+1U<exits.size()?std::min(here,stretches_[k+1U].visits.parts):0U;
-        add(total.minimum,scale(exits[k].minimum*unit,Visits{here-onward}),unused);
-        add(total.padded,scale(exits[k].padded*unit,Visits{here-onward}),unused);
+        const Visits leaving{here-onward};
+        add(total.minimum,scale(exits[k].finish.minimum*unit,leaving),unused);
+        add(total.padded,scale(exits[k].finish.padded*unit,leaving),unused);
+        add(work,scale(exits[k].work*unit,leaving),unused);
     }
 }
 

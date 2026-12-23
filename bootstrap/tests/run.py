@@ -393,7 +393,7 @@ def main(a):
     bench=Bench(a)
     core=[bench.core/'src'/f for f in ('encoder.cpp','ready.cpp','residency.cpp','bound.cpp','window.cpp','blocks.cpp','reserve.cpp','order.cpp')]
     bridge=ADAPTER/'ready_bridge.cpp'
-    boot=[ROOT/'llvm'/f for f in ('network.cpp','bounds.cpp','proofs.cpp','binder.cpp','windows.cpp','branches.cpp','shaper.cpp')]
+    boot=[ROOT/'llvm'/f for f in ('network.cpp','bounds.cpp','proofs.cpp','binder.cpp','windows.cpp','sinking.cpp','branches.cpp','shaper.cpp')]
     tests=ROOT/'tests'
     made=bench.compile([*core,ADAPTER/'gate.cpp',ADAPTER/'study.cpp',bridge,*boot,*[tests/f for f in ('network.cpp','gate.cpp','ir.cpp','machine.cpp')]])
     engine=[made[f] for f in core]+[made[ADAPTER/'gate.cpp'],made[ADAPTER/'study.cpp']]

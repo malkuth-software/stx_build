@@ -1,6 +1,7 @@
 #include "binder.hpp"
 #include <stx_priroda/dispatch.hpp>
 #include <llvm/Analysis/ValueTracking.h>
+#include <llvm/Config/llvm-config.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/Support/ErrorHandling.h>
 
@@ -65,6 +66,26 @@ void classify(const Instruction& op,Memory& totals) {
     else if (op.isVolatile() || op.isAtomic()) ++totals.fence_ordered;
     else if (llvm::isa<llvm::LoadInst,llvm::StoreInst>(op)) ++totals.fence_unsized;
     else ++totals.fence_effect;
+}
+
+bool emits(const Instruction& op) {
+    if (llvm::isa<llvm::PHINode>(op)) return false;
+    const llvm::IntrinsicInst* builtin=llvm::dyn_cast<llvm::IntrinsicInst>(&op);
+    return !builtin || !(*builtin).isAssumeLikeIntrinsic();
+}
+
+bool branches(const Instruction& end) {
+#if LLVM_VERSION_MAJOR >= 23
+    const bool plain=llvm::isa<llvm::CondBrInst,llvm::UncondBrInst,llvm::SwitchInst>(end);
+#else
+    const bool plain=llvm::isa<llvm::BranchInst,llvm::SwitchInst>(end);
+#endif
+    return plain;
+}
+
+bool enterable(const llvm::BasicBlock& block) {
+    const bool ordinary=!block.isEHPad() && !block.hasAddressTaken();
+    return ordinary;
 }
 
 bool movable(const Instruction& op) {

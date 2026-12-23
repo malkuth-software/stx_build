@@ -1,4 +1,5 @@
 #include "gate.hpp"
+#include "study.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -67,6 +68,8 @@ Movement compare(const Price& before,const Price& after,const Budget& limits,
     result.live_rose=integers>old_integers || vectors>old_vectors ||
                      after.peak.unresolved>before.peak.unresolved;
     result.live_fell=integers<old_integers || vectors<old_vectors;
+    result.work_rose=after.work>before.work;
+    result.work_fell=after.work<before.work;
     return result;
 }
 
@@ -75,8 +78,18 @@ Verdict judge(const Price& before,const Price& after,const Budget& limits,const 
     const Claim old=claim(before,bounded);
     const Claim now=claim(after,bounded);
     const bool later=after.finish.minimum>before.finish.minimum || after.finish.padded>before.finish.padded;
+    if (after.work>before.work && !study().raise) return Verdict::rejected;
     if ((later && !relief) || stx_priroda::worsens(old,now,limits)) return Verdict::rejected;
-    return stx_priroda::improves(old,now,limits)?Verdict::improved:Verdict::equal;
+    const bool better=stx_priroda::improves(old,now,limits) || after.work<before.work;
+    return better?Verdict::improved:Verdict::equal;
+}
+
+void append(Price& total,const Price& next) noexcept {
+    accumulate(total.finish,next.finish);
+    total.peak.integer=std::max(total.peak.integer,next.peak.integer);
+    total.peak.vector=std::max(total.peak.vector,next.peak.vector);
+    total.peak.unresolved=std::max(total.peak.unresolved,next.peak.unresolved);
+    total.work+=next.work;
 }
 
 Verdict both(const Verdict a,const Verdict b) noexcept {
@@ -92,6 +105,8 @@ void merge(Movement& whole,const Movement& part) noexcept {
     whole.lower_fell=whole.lower_fell || part.lower_fell;
     whole.upper_fell=whole.upper_fell || part.upper_fell;
     whole.live_fell=whole.live_fell || part.live_fell;
+    whole.work_rose=whole.work_rose || part.work_rose;
+    whole.work_fell=whole.work_fell || part.work_fell;
 }
 
 void Record::note(const Decision& decision) noexcept {
@@ -108,6 +123,8 @@ void Record::note(const Decision& decision) noexcept {
     rejected_lower+=static_cast<Tick>(lost && moved.lower_rose);
     rejected_upper+=static_cast<Tick>(lost && moved.upper_rose);
     rejected_live+=static_cast<Tick>(lost && moved.live_rose);
+    rejected_work+=static_cast<Tick>(lost && moved.work_rose);
+    less_work+=static_cast<Tick>(won && moved.work_fell);
     Dates old=decision.before.finish;
     Dates next=decision.proposed.finish;
     if (!decision.bounded) {
@@ -285,11 +302,12 @@ void Planner::issue(Ready& clock,const Site site) noexcept {
     ledger_.issue(site,clock.launched());
     const Node& node=nodes_[site.index];
     if (node.drains || node.branches) raise(barrier_,done);
-    raise(exits_[std::max(node.home,passed_)],done);
+    raise(exits_[std::max(node.home,passed_)].finish,done);
+    ++exits_[passed_].work;
     passed_+=static_cast<Count>(node.branches);
     for (Count j=node.wants;j!=absent;j=wants_[j].next) {
         const Want& wanted=wants_[j];
-        raise(delivered_[wanted.exit],Dates{done.minimum+wanted.demand,done.padded+wanted.demand});
+        raise(exits_[wanted.exit].delivered,Dates{done.minimum+wanted.demand,done.padded+wanted.demand});
     }
     for (Count j=node.head;j!=absent;j=edges_[j].next) {
         if (edges_[j].completion) clock.release(Site{edges_[j].target},done);
@@ -305,18 +323,17 @@ void Planner::restart() {
     started_=true;
     ledger_=described_;
     barrier_=Dates{};
-    exits_.assign(homes_,Dates{});
-    delivered_.assign(homes_,Dates{});
+    exits_.assign(homes_,Exit{});
     passed_=0U;
 }
 
 // Closes the order just issued. An exit also waits for all earlier blocks.
 Price Planner::total() {
     for (std::size_t k=1U;k<exits_.size();++k) {
-        exits_[k].minimum=std::max(exits_[k].minimum,exits_[k-1U].minimum);
-        exits_[k].padded=std::max(exits_[k].padded,exits_[k-1U].padded);
+        raise(exits_[k].finish,exits_[k-1U].finish);
+        exits_[k].work+=exits_[k-1U].work;
     }
-    return Price{exits_.back(),ledger_.peak()};
+    return Price{exits_.back().finish,ledger_.peak(),exits_.back().work};
 }
 
 Price Planner::present() {
@@ -475,31 +492,32 @@ void Planner::plan() {
 }
 
 // What moved between the order priced last and another, over every exit.
-Movement Planner::against(const Price& before,const std::span<const Dates> exits,
-                          const std::span<const Dates> delivered,const Price& after) const {
+Movement Planner::against(const Price& before,const std::span<const Exit> exits,const Price& after) const {
     const Budget limits=stx_priroda::budget(target_);
     Movement whole=compare(before,after,limits,bounded_);
-    for (std::size_t k=0U;k+1U<exits.size();++k) {
-        merge(whole,compare(Price{exits[k],before.peak},Price{exits_[k],after.peak},limits,bounded_));
-    }
-    for (std::size_t k=0U;k<delivered.size();++k) {
-        merge(whole,compare(Price{delivered[k],before.peak},Price{delivered_[k],after.peak},limits,bounded_));
+    for (std::size_t k=0U;k<exits.size();++k) {
+        const Exit& old=exits[k];
+        const Exit& now=exits_[k];
+        merge(whole,compare(Price{old.finish,before.peak,old.work},Price{now.finish,after.peak,now.work},
+                            limits,bounded_));
+        merge(whole,compare(Price{old.delivered,before.peak,old.work},Price{now.delivered,after.peak,now.work},
+                            limits,bounded_));
     }
     return whole;
 }
 
 // The same two orders by the rules. No exit may pay for one that improved.
-Verdict Planner::weigh(const Price& before,const std::span<const Dates> exits,
-                          const std::span<const Dates> delivered,const Price& after) const {
+Verdict Planner::weigh(const Price& before,const std::span<const Exit> exits,const Price& after) const {
     const Budget limits=stx_priroda::budget(target_);
     const bool relief=homes_==1U;
     Verdict whole=judge(before,after,limits,bounded_,relief);
-    for (std::size_t k=0U;k+1U<exits.size();++k) {
-        whole=both(whole,judge(Price{exits[k],before.peak},Price{exits_[k],after.peak},limits,bounded_,relief));
-    }
-    for (std::size_t k=0U;k<delivered.size();++k) {
-        whole=both(whole,judge(Price{delivered[k],before.peak},Price{delivered_[k],after.peak},
+    for (std::size_t k=0U;k<exits.size();++k) {
+        const Exit& old=exits[k];
+        const Exit& now=exits_[k];
+        whole=both(whole,judge(Price{old.finish,before.peak,old.work},Price{now.finish,after.peak,now.work},
                                limits,bounded_,relief));
+        whole=both(whole,judge(Price{old.delivered,before.peak,old.work},
+                               Price{now.delivered,after.peak,now.work},limits,bounded_,relief));
     }
     return whole;
 }
@@ -509,8 +527,6 @@ Decision Planner::settle() {
     result.bounded=bounded_;
     result.before=present();
     before_=exits_;
-    delivered_before_=delivered_;
-    best_delivered_=delivered_;
     Price best=result.before;
     best_exits_=before_;
     // Each attempt must beat the best so far, so a later one never trades
@@ -528,10 +544,10 @@ Decision Planner::settle() {
         if (attempt==Attempt::plan) plan();
         else ask(attempt==Attempt::own_block_first,result.choices);
         const Price offered=price(route_);
-        const Verdict verdict=weigh(best,best_exits_,best_delivered_,offered);
+        const Verdict verdict=weigh(best,best_exits_,offered);
         if (!tried) {
             result.proposed=offered;
-            result.movement=against(best,best_exits_,best_delivered_,offered);
+            result.movement=against(best,best_exits_,offered);
             for (Count k=0U;k<route_.size();++k) result.same_order=result.same_order && route_[k]==k;
             result.verdict=verdict;
         }
@@ -541,15 +557,13 @@ Decision Planner::settle() {
         best=offered;
         best_=route_;
         best_exits_=exits_;
-        best_delivered_=delivered_;
         result.verdict=Verdict::improved;
     }
     if (result.verdict==Verdict::improved) {
         result.proposed=best;
         result.same_order=false;
         exits_=best_exits_;
-        delivered_=best_delivered_;
-        result.movement=against(result.before,before_,delivered_before_,best);
+        result.movement=against(result.before,before_,best);
         route_=best_;
         return result;
     }

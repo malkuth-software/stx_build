@@ -24,9 +24,23 @@ constexpr Count absent=0xffffffffU;
 
 // finish.minimum is the lower cost of a window and finish.padded is its
 // upper cost. The peak counts live values in each register bank.
+// Work is the number of instructions run on the way there.
 struct Price {
     Dates finish{};
     Pressure peak{};
+    Tick work{};
+};
+// One piece after another, with nothing overlapping.
+void append(Price& total,const Price& next) noexcept;
+
+// What it costs to leave a window at one of its exits. Delivered is when
+// the latest result wanted there has arrived and the work that still needs
+// it is done. It is judged like the finish, but is no part of the window's
+// own ticks.
+struct Exit {
+    Dates finish{};
+    Dates delivered{};
+    Tick work{};
 };
 
 // What moved relative to the order being replaced, for the report. Live
@@ -38,6 +52,8 @@ struct Movement {
     bool lower_fell{};
     bool upper_fell{};
     bool live_fell{};
+    bool work_rose{};
+    bool work_fell{};
 };
 
 enum class Verdict : std::uint8_t { improved, equal, rejected };
@@ -51,6 +67,9 @@ enum class Verdict : std::uint8_t { improved, equal, rejected };
 // lets an order that fits the budget replace one that does not even if a
 // time rises. It is refused where a window has several exits, because
 // there one path would pay for another.
+// An order that runs more instructions on some way out is refused whatever
+// it gains, and one that runs fewer at the same price is better. Only a
+// study may lift that.
 [[nodiscard]] Verdict judge(const Price& before,const Price& after,const Budget& limits,
                             bool bounded,bool relief);
 // Several exits together: none may be worse, and one has to be better.
@@ -89,6 +108,9 @@ struct Record {
     Tick rejected_lower{};
     Tick rejected_upper{};
     Tick rejected_live{};
+    Tick rejected_work{};
+    // Wins where some way out now runs fewer instructions.
+    Tick less_work{};
     // Wins that brought live values back within the budget although a time
     // rose, and the ticks they added.
     Tick restored{};
@@ -158,13 +180,13 @@ public:
     // Any complete legal order of the window last described.
     [[nodiscard]] Price price(std::span<const Count> order);
     // Costs at each exit: of the incoming order, and of the order kept.
-    [[nodiscard]] std::span<const Dates> exits_before() const & noexcept { return before_; }
-    std::span<const Dates> exits_before() const && =delete;
-    [[nodiscard]] std::span<const Dates> exits_kept() const & noexcept { return best_exits_; }
-    std::span<const Dates> exits_kept() const && =delete;
+    [[nodiscard]] std::span<const Exit> exits_before() const & noexcept { return before_; }
+    std::span<const Exit> exits_before() const && =delete;
+    [[nodiscard]] std::span<const Exit> exits_kept() const & noexcept { return best_exits_; }
+    std::span<const Exit> exits_kept() const && =delete;
     // Costs at each exit of the order priced last.
-    [[nodiscard]] std::span<const Dates> exits() const & noexcept { return exits_; }
-    std::span<const Dates> exits() const && =delete;
+    [[nodiscard]] std::span<const Exit> exits() const & noexcept { return exits_; }
+    std::span<const Exit> exits() const && =delete;
     // From a site's start to the end of everything that waits for it in the
     // window. The padded end includes the demand beyond the window. Valid
     // once settled.
@@ -226,15 +248,9 @@ private:
     std::vector<Count> route_{};
     std::vector<Count> best_{};
     std::vector<Want> wants_{};
-    std::vector<Dates> exits_{};
-    std::vector<Dates> before_{};
-    std::vector<Dates> best_exits_{};
-    // For each exit, when the latest result wanted there has arrived and
-    // the work that still needs it is done. This is judged like an exit
-    // but is no part of the window's own ticks.
-    std::vector<Dates> delivered_{};
-    std::vector<Dates> delivered_before_{};
-    std::vector<Dates> best_delivered_{};
+    std::vector<Exit> exits_{};
+    std::vector<Exit> before_{};
+    std::vector<Exit> best_exits_{};
     // Branches the order being priced has passed.
     Count passed_{};
     // described_ is never issued from, so each order starts from the same
@@ -253,10 +269,10 @@ private:
     void issue(stx_priroda::dispatch::Ready& clock,Site site) noexcept;
     void restart();
     [[nodiscard]] Price total();
-    [[nodiscard]] Movement against(const Price& before,std::span<const Dates> exits,
-                                   std::span<const Dates> delivered,const Price& after) const;
-    [[nodiscard]] Verdict weigh(const Price& before,std::span<const Dates> exits,
-                                std::span<const Dates> delivered,const Price& after) const;
+    [[nodiscard]] Movement against(const Price& before,std::span<const Exit> exits,
+                                   const Price& after) const;
+    [[nodiscard]] Verdict weigh(const Price& before,std::span<const Exit> exits,
+                                const Price& after) const;
     void stand_in();
     void want_last();
 

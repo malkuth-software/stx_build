@@ -1,9 +1,6 @@
 #include "windows.hpp"
-#include <llvm/Config/llvm-config.h>
-#include <llvm/IR/CFG.h>
 #include <llvm/Support/ErrorHandling.h>
 #include <algorithm>
-#include <array>
 #include <limits>
 
 namespace stx_boot {
@@ -12,14 +9,6 @@ using namespace stx_priroda::dispatch;
 using llvm::Instruction;
 using stx_priroda::Budget;
 using stx_priroda::Tick;
-
-void join(stx_gate::Price& total,const stx_gate::Price& next) {
-    total.finish.minimum+=next.finish.minimum;
-    total.finish.padded+=next.finish.padded;
-    total.peak.integer=std::max(total.peak.integer,next.peak.integer);
-    total.peak.vector=std::max(total.peak.vector,next.peak.vector);
-    total.peak.unresolved=std::max(total.peak.unresolved,next.peak.unresolved);
-}
 
 void weigh(Dates& total,const Dates& cost,const Visits visits) {
     constexpr Cost unit=256U;
@@ -35,97 +24,6 @@ void weigh(Dates& total,const Dates& cost,const Visits visits) {
     return private_value;
 }
 } // namespace
-
-// A pure value needed exclusively in one branch may be computed at
-// that branch's entry. Require one incoming edge, no PHI use and no
-// exceptional entry. No operation is introduced on an unobserved path.
-void Windows::delay(llvm::BasicBlock& block) {
-    pure_.clear();
-    delayed_.clear();
-    for (Instruction& op : block) {
-        if (op.hasOneUse() && movable(op)) pure_.push_back(&op);
-    }
-    const llvm::BasicBlock& entry=(*block.getParent()).getEntryBlock();
-    for (std::size_t k=pure_.size();k!=0U;--k) {
-        Instruction& op=*pure_[k-1U];
-        Instruction* user=llvm::dyn_cast<Instruction>(*op.user_begin());
-        if (!user || llvm::isa<llvm::PHINode>(*user)) continue;
-        llvm::BasicBlock* to=(*user).getParent();
-        if (to==&block || to==&entry || (*to).isEHPad() || (*to).hasAddressTaken() ||
-            (*to).getSinglePredecessor()!=&block) continue;
-        const llvm::BasicBlock::iterator at=(*to).getFirstInsertionPt();
-        if (at==(*to).end()) continue;
-        delayed_.push_back(Delayed{&op,op.getNextNode()});
-        op.moveBefore(*to,at);
-    }
-}
-
-// Undo in the opposite order, when each recorded neighbour is back in place.
-void Windows::restore() {
-    for (std::size_t k=delayed_.size();k!=0U;--k) {
-        const Delayed& item=delayed_[k-1U];
-        (*item.instruction).moveBefore((*item.next).getIterator());
-    }
-}
-
-void Windows::sink(llvm::Function& function,const llvm::DataLayout& layout,llvm::AAResults& aliases,
-                   Sinking& totals) {
-    const Budget limits=stx_priroda::budget(target());
-    for (llvm::BasicBlock& block : function) {
-        if (block.isEHPad() || block.hasAddressTaken()) continue;
-#if LLVM_VERSION_MAJOR >= 23
-        const llvm::CondBrInst* br=llvm::dyn_cast<llvm::CondBrInst>(block.getTerminator());
-        if (!br) continue;
-#else
-        const llvm::BranchInst* br=llvm::dyn_cast<llvm::BranchInst>(block.getTerminator());
-        if (!br || (*br).getNumSuccessors()!=2U) continue;
-#endif
-        ++totals.branches;
-        delay(block);
-        if (delayed_.empty()) continue;
-        // The moves are already made. Price the result, take them back to
-        // price the incoming code, and repeat them only if they win.
-        const std::array<llvm::BasicBlock*,2> next{(*br).getSuccessor(0U),(*br).getSuccessor(1U)};
-        std::array<bool,2> touched{};
-        for (const Delayed& item : delayed_) {
-            for (Index side=0U;side<next.size();++side)
-                touched[side]=touched[side] || (*item.instruction).getParent()==next[side];
-        }
-        const stx_gate::Price shorter=measure(block,layout,aliases);
-        std::array<stx_gate::Price,2> longer{};
-        for (Index side=0U;side<next.size();++side) {
-            if (touched[side]) longer[side]=measure(*next[side],layout,aliases);
-        }
-        restore();
-        stx_gate::Decision decision{};
-        decision.same_order=false;
-        decision.before=measure(block,layout,aliases);
-        decision.proposed=shorter;
-        // The path that skips the work sees the first block alone. Each
-        // path that reaches it pays for both blocks, one after the other.
-        decision.movement=stx_gate::compare(decision.before,decision.proposed,limits,true);
-        decision.verdict=stx_gate::judge(decision.before,decision.proposed,limits,true,false);
-        const stx_gate::Price intact=decision.before;
-        for (Index side=0U;side<next.size();++side) {
-            if (!touched[side]) continue;
-            const stx_gate::Price old=measure(*next[side],layout,aliases);
-            stx_gate::Price path=intact;
-            join(path,old);
-            stx_gate::Price changed=shorter;
-            join(changed,longer[side]);
-            stx_gate::merge(decision.movement,stx_gate::compare(path,changed,limits,true));
-            decision.verdict=stx_gate::both(decision.verdict,stx_gate::judge(path,changed,limits,true,false));
-            // The record shows every block involved, each of them once.
-            join(decision.before,old);
-            join(decision.proposed,longer[side]);
-        }
-        totals.gate.note(decision);
-        if (decision.verdict!=stx_gate::Verdict::improved) continue;
-        delay(block);
-        totals.delayed+=delayed_.size();
-        ++totals.blocks;
-    }
-}
 
 void Windows::partition(const std::span<Op> block,const Index operands,const Phase phase) {
     jobs_.clear();
@@ -160,7 +58,8 @@ void Windows::partition(const std::span<Op> block,const Index operands,const Pha
 }
 
 // What the block costs in its present order. Fixed operations and calls
-// are the same before and after, so only the windows between them count.
+// keep their time, so only the windows between them are priced. Every
+// instruction is counted as work.
 stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout& layout,
                                  llvm::AAResults& aliases) {
     scratch_.clear();
@@ -185,8 +84,10 @@ stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout&
         const std::span<Op> window=items.subspan(first,length);
         partition(window,static_cast<Index>(names),Phase::stalls);
         binder_.bind(window,owner_,aliases,unused,planner_);
-        join(total,planner_.present());
+        stx_gate::append(total,planner_.present());
     }
+    total.work=0U;
+    for (const Op& item : items) total.work+=static_cast<Cost>(emits(*item.instruction));
     return total;
 }
 

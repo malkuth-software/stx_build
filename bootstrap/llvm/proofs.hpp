@@ -1,4 +1,5 @@
 #pragma once
+#include "network.hpp"
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/Analysis/BlockFrequencyInfo.h>
 #include <llvm/Analysis/PostDominators.h>
@@ -6,6 +7,8 @@
 #include <llvm/IR/PassManager.h>
 
 namespace stx_boot {
+[[nodiscard]] Visits visits_of(const llvm::BasicBlock& block,const llvm::BlockFrequencyInfo& frequencies);
+
 // LLVM's own function analyses, computed again after its optimization
 // pipeline has finished, because that pipeline's managers are gone by then.
 //

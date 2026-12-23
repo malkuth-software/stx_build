@@ -4,6 +4,7 @@
 #include <ready_bridge.hpp>
 #include "bounds.hpp"
 #include "branches.hpp"
+#include "sinking.hpp"
 #include "windows.hpp"
 #include <llvm/CodeGen/MachineBasicBlock.h>
 #include <llvm/Analysis/PostDominators.h>
@@ -75,7 +76,7 @@ struct Report {
     Cost stable{};
     Metrics macro{};
     Metrics stall{};
-    Sinking branches{};
+    Sinking sinking{};
     Paths paths{};
     stx_gate::Record machine{};
     stx_priroda::dispatch::Dates final{};
@@ -91,7 +92,8 @@ void print(llvm::raw_ostream& out,const stx_gate::Record& data) {
        <<",\"rejected\":"<<data.rejected<<",\"same_order\":"<<data.same_order
        <<",\"relieved\":"<<data.relieved<<",\"by_picker\":"<<data.by_picker<<",\"unbounded\":"<<data.unbounded
        <<",\"rejected_lower\":"<<data.rejected_lower<<",\"rejected_upper\":"<<data.rejected_upper
-       <<",\"rejected_live\":"<<data.rejected_live<<",\"restored\":"<<data.restored
+       <<",\"rejected_live\":"<<data.rejected_live
+       <<",\"rejected_work\":"<<data.rejected_work<<",\"less_work\":"<<data.less_work<<",\"restored\":"<<data.restored
        <<",\"singles\":"<<data.singles;
     print(out,"restored_cost",data.restored_cost);
     print(out,"before",data.before);
@@ -109,10 +111,22 @@ void print(llvm::raw_ostream& out,const Memory& data) {
        <<",\"fence_call\":"<<data.fence_call<<",\"fence_effect\":"<<data.fence_effect<<"}";
 }
 
+void print(llvm::raw_ostream& out,const Sinking& data) {
+    out<<"{\"blocks\":"<<data.blocks<<",\"operations\":"<<data.sunk<<",\"loads\":"<<data.sunk_loads
+       <<",\"renamed\":"<<data.renamed<<",\"held_effect\":"<<data.held_effect
+       <<",\"held_needed\":"<<data.held_needed<<",\"held_memory\":"<<data.held_memory
+       <<",\"held_price\":"<<data.held_price<<",\"held_limit\":"<<data.held_limit
+       <<",\"work_removed_x256\":"<<data.work_removed<<",\"gate\":";
+    print(out,data.gate);
+    out<<"}";
+}
+
 void print(llvm::raw_ostream& out,const Paths& data) {
     const Ends& ends=data.ends;
     out<<"{\"paths\":"<<data.paths<<",\"blocks\":"<<data.blocks<<",\"passed_over\":"<<data.passed_over
        <<",\"sites\":"<<data.sites<<",\"exits\":"<<data.exits<<",\"exits_earlier\":"<<data.exits_earlier
+       <<",\"exits_shorter\":"<<data.exits_shorter<<",\"kept_below\":"<<data.kept_below
+       <<",\"work_x256\":{\"before\":"<<data.work_before<<",\"after\":"<<data.work_after<<"}"
        <<",\"changed\":"<<data.changed<<",\"risen\":"<<data.risen<<",\"risen_loads\":"<<data.risen_loads
        <<",\"settled\":"<<data.settled<<",\"sunk\":"<<data.sunk<<",\"held_loads\":"<<data.held_loads<<",\"held_stores\":"<<data.held_stores
        <<",\"constrained\":"<<data.constrained
@@ -171,10 +185,10 @@ void deliver(const Report& report) {
        <<",\"guided_regions\":"<<report.guided_regions<<",\"guided_decisions\":"<<report.guided_decisions
        <<",\"open_signals\":"<<report.open_signals
        <<",\"bounded_functions\":"<<report.bounded_functions<<",\"bounded_calls\":"<<report.bounded_calls
-       <<",\"open_demands\":"<<report.open_demands<<",\"stable\":"<<report.stable<<",\"conditions\":"<<report.branches.branches
-       <<",\"sunk\":"<<report.branches.delayed<<",\"sunk_blocks\":"<<report.branches.blocks
+       <<",\"open_demands\":"<<report.open_demands<<",\"stable\":"<<report.stable<<",\"conditions\":"<<report.sinking.branches
+       <<",\"sunk\":"<<report.sinking.sunk<<",\"sunk_blocks\":"<<report.sinking.blocks
        <<",\"sink\":";
-    print(out,report.branches.gate);
+    print(out,report.sinking);
     out<<",\"macro\":";
     print(out,report.macro);
     out<<",\"stall\":";
@@ -230,16 +244,18 @@ struct Child {
 struct Stages {
     bool windows{};
     bool branches{};
+    bool sinking{};
 };
 
 [[nodiscard]] std::optional<Stages> stages() {
     const char* setting=std::getenv("STX_SHAPING");
     if (!setting) return std::nullopt;
     const std::string_view name(setting);
-    if (name=="on") return Stages{true,true};
-    if (name=="windows") return Stages{true,false};
-    if (name=="branches") return Stages{false,true};
-    if (name=="demands") return Stages{false,false};
+    if (name=="on") return Stages{true,true,true};
+    if (name=="windows") return Stages{true,false,false};
+    if (name=="branches") return Stages{false,true,false};
+    if (name=="sinking") return Stages{false,false,true};
+    if (name=="demands") return Stages{false,false,false};
     return std::nullopt;
 }
 
@@ -269,6 +285,7 @@ struct Engine {
     // Looked up by address and never iterated.
     Tails tails{};
     Windows windows{};
+    Sinker sinker{};
     Proofs proofs{};
     Branches paths_beyond{};
 
@@ -556,11 +573,11 @@ struct Engine {
         Definition& def=functions[node.id];
         Function& body=*def.body;
         Result result{};
-        const Cost moves=report.macro.changed+report.stall.changed+report.branches.delayed+report.paths.changed;
+        const Cost moves=report.macro.changed+report.stall.changed+report.sinking.sunk+report.paths.changed;
         const bool skip=body.hasFnAttribute(llvm::Attribute::OptimizeNone) ||
                         body.hasFnAttribute(llvm::Attribute::Naked);
         llvm::AAResults& aliases=proofs.aliases(body);
-        if (!skip && active.windows) windows.sink(body,layout,aliases,report.branches);
+        if (!skip && active.sinking) sinker.run(body,layout,proofs,windows,report.sinking);
         const llvm::BlockFrequencyInfo& frequencies=proofs.frequencies(body);
         const llvm::PostDominatorTree& after=proofs.followers(body);
         paths_in(body);
@@ -576,7 +593,7 @@ struct Engine {
         report.bounded_functions+=static_cast<Cost>(result.cost.upper.has_value());
         if (!skip && active.branches) paths_beyond.run(body,layout,proofs,tails,report.paths);
         proofs.retire(body);
-        const Cost now=report.macro.changed+report.stall.changed+report.branches.delayed+report.paths.changed;
+        const Cost now=report.macro.changed+report.stall.changed+report.sinking.sunk+report.paths.changed;
         result.changed=now!=moves;
         report.scheduled+=static_cast<Cost>(result.changed);
         return result;

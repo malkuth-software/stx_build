@@ -28,13 +28,6 @@ struct Metrics {
     Cost capped{};
 };
 
-struct Sinking {
-    stx_gate::Record gate{};
-    Cost branches{};
-    Cost delayed{};
-    Cost blocks{};
-};
-
 struct Exposure {
     Cost fast{};
     Cost padded{};
@@ -51,35 +44,24 @@ public:
     // Each pass repacks only that block, keeping all barriers and SSA.
     [[nodiscard]] Exposure run(std::span<Op> block,Phase phase,llvm::AAResults& aliases,Visits visits,
                                Metrics& totals);
-    // Delay pure work to the only branch that needs it, where the price
-    // of the paths through the two blocks says so.
-    void sink(llvm::Function& function,const llvm::DataLayout& layout,llvm::AAResults& aliases,
-              Sinking& totals);
+    // The price of a block as it stands.
+    [[nodiscard]] stx_gate::Price measure(llvm::BasicBlock& block,const llvm::DataLayout& layout,
+                                          llvm::AAResults& aliases);
 private:
     struct Group {
         Index first{};
         Index last{};
         Index calls{};
     };
-    struct Delayed {
-        llvm::Instruction* instruction{};
-        llvm::Instruction* next{};
-    };
     std::vector<Index> owner_{};
     std::vector<Group> jobs_{};
     std::vector<Op> sorted_{};
     std::vector<Op> scratch_{};
-    std::vector<llvm::Instruction*> pure_{};
-    std::vector<Delayed> delayed_{};
     Binder binder_{};
     stx_gate::Planner planner_{stx_gate::Source::planner};
     bool held_{};
 
     void partition(std::span<Op> block,Index operands,Phase phase);
     void commit(std::span<Op> block,llvm::Instruction& end,Metrics& totals);
-    [[nodiscard]] stx_gate::Price measure(llvm::BasicBlock& block,const llvm::DataLayout& layout,
-                                           llvm::AAResults& aliases);
-    void delay(llvm::BasicBlock& block);
-    void restore();
 };
 } // namespace stx_boot
