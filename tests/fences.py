@@ -272,6 +272,46 @@ end:
         self.assertEqual(result['releases']['branches']['today_accounting_incoming_order'],
                          result['releases']['today']['today_accounting_incoming_order'])
 
+    def test_joining_visits_keep_their_trace(self):
+        # Half the visits reach the merge another way. They still run on into
+        # the hot arm below it, so both groups gain what test_branch gains.
+        text='''define i32 @f(i32 %x, i32 %y) {
+entry:
+  %e = icmp eq i32 %y, 0
+  br i1 %e, label %left, label %right
+left:
+  br label %end
+right:
+  br label %end
+end:
+  %c = icmp eq i32 %x, 0
+  br i1 %c, label %cold, label %hot
+hot:
+  %a = mul i32 %x, %x
+  %b = mul i32 %a, %x
+  %s = add i32 %b, 1
+  ret i32 %s
+cold:
+  ret i32 0
+}'''
+        result=study(text,[(0,0,10),(0,1,5),(0,2,5),(0,3,10),(0,4,10)])
+        for release,expected in (('branches',[[5,5],[10,5,5,5]]),('branches_without_copies',[[10,5],[10,10]])):
+            flows=[row['flow'] for row in result['traces'] if row['release']==release]
+            self.assertEqual(sorted(flows,key=len),expected)
+            row=result['releases'][release]
+            self.assertEqual(row['today_accounting_incoming_order'],result['releases']['today']['today_accounting_incoming_order'])
+
+    def test_long_chain(self):
+        # A trace stops at 32 blocks and the rest starts another. No visit is lost.
+        body=''.join(f'b{k}:\n  %c{k} = icmp eq i32 %x, {k}\n  br i1 %c{k}, label %out, label %b{k+1}\n' for k in range(1,70))
+        text='define i32 @f(i32 %x) {\n  br label %b1\n'+body+'b70:\n  ret i32 1\nout:\n  ret i32 0\n}'
+        result=study(text,[(0,k,100-k) for k in range(71)]+[(0,71,30)])
+        for row in result['releases'].values():
+            self.assertEqual(row['today_accounting_incoming_order'],
+                             result['releases']['today']['today_accounting_incoming_order'])
+        lengths=[len(row['blocks']) for row in result['traces'] if row['release']=='branches']
+        self.assertEqual(sorted(lengths),[7,32,32])
+
     def test_registers(self):
         # Eight values are live. The second load needs a ninth until the first
         # is consumed, so it waits: 24. Without a limit it starts at 1: 17.

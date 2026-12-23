@@ -25,6 +25,7 @@
 #include <fstream>
 #include <limits>
 #include <queue>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -369,6 +370,40 @@ struct Shape {
     std::unordered_map<const BasicBlock*,Tick> visits{};
 };
 
+// Splits a chain's visits into traces. The first takes what is certain to run
+// on from the chain's start. Visits that joined later start a trace where they
+// joined. Every visit of every block lands in exactly one trace.
+void divide(const Trace& chain,const Shape& shape,std::vector<Trace>& result) {
+    std::vector<Tick> counts(chain.flow);
+    std::vector<Tick> edges(chain.along);
+    for (std::size_t first=0U;first<counts.size();++first) {
+        while (counts[first]!=0U) {
+            Trace trace{};
+            Tick flow=counts[first];
+            std::size_t items=0U;
+            for (std::size_t k=first;k<counts.size() && flow!=0U;++k) {
+                items+=(*shape.blocks[chain.blocks[k]]).size();
+                if (k!=first) {
+                    // These visits use up the edge even if the trace is full.
+                    edges[k-1U]-=flow;
+                    if (trace.blocks.size()>=trace_blocks || items>trace_items) break;
+                    trace.along.push_back(chain.along[k-1U]);
+                }
+                trace.blocks.push_back(chain.blocks[k]);
+                trace.flow.push_back(flow);
+                const Tick before=counts[k];
+                counts[k]-=flow;
+                if (k+1U==counts.size()) break;
+                // Of this block's visits, at least this many came along the
+                // trace and also went on along it.
+                const Tick through=flow+edges[k];
+                flow=through-std::min(through,before);
+            }
+            result.push_back(std::move(trace));
+        }
+    }
+}
+
 // Two blocks join when each is the other's most visited neighbour along a
 // forward edge. Ties go to the lower block number.
 [[nodiscard]] std::vector<Trace> traces(const Function& function,const Shape& shape,const bool copies) {
@@ -406,32 +441,17 @@ struct Shape {
     for (std::size_t k=0U;k<count;++k) {
         if (shape.counts[k]==0U) continue;
         if (previous[k]!=none && next[previous[k]]==k) continue;
-        Trace trace{};
+        Trace chain{};
         Index at=static_cast<Index>(k);
-        Tick flow=shape.counts[k];
-        std::size_t items=0U;
-        while (at!=none) {
-            const std::size_t more=(*shape.blocks[at]).size();
-            if (!trace.blocks.empty() && (trace.blocks.size()>=trace_blocks || items+more>trace_items || flow==0U)) {
-                // The rest starts a trace of its own.
-                result.push_back(trace);
-                trace=Trace{};
-                flow=shape.counts[at];
-                items=0U;
-            }
-            trace.blocks.push_back(at);
-            trace.flow.push_back(flow);
-            items+=more;
+        while (true) {
+            chain.blocks.push_back(at);
+            chain.flow.push_back(shape.counts[at]);
             const Index to=next[at];
             if (to==none || previous[to]!=at) break;
-            // Of this block's visits, at least this many came along the trace
-            // and went on along it.
-            trace.along.push_back(out[at]);
-            const Tick through=flow+out[at];
-            flow=through-std::min(through,shape.counts[at]);
+            chain.along.push_back(out[at]);
             at=to;
         }
-        result.push_back(std::move(trace));
+        divide(chain,shape,result);
     }
     return result;
 }
@@ -793,6 +813,7 @@ void study_function(const Function& function,const std::map<Index,Tick>& counts,
         if (study.detail) show_block(function,k,blocks[k],study);
         Singles(function,blocks[k],study).run();
     }
+    std::set<Index> linked{};
     for (const bool copies : {true,false}) {
         for (const Trace& trace : traces(function,shape,copies)) {
             const bool several=trace.blocks.size()>1U;
@@ -803,14 +824,14 @@ void study_function(const Function& function,const std::map<Index,Tick>& counts,
             speculate(unit,analyses);
             for (std::size_t r=0U;r<releases.size();++r) {
                 if (!releases[r].branches || releases[r].without_copies==copies) continue;
-                if (several) study_trace(trace,unit,blocks,r,study);
-                for (std::size_t k=0U;k<trace.blocks.size();++k) {
-                    const Index at=trace.blocks[k];
-                    const Tick rest=several ? shape.counts[at]-trace.flow[k] : shape.counts[at];
-                    if (rest==0U) continue;
-                    record(study.totals[r],blocks[at].by_release[r],rest,rest);
-                    windows(blocks[at].unit,build(blocks[at].unit,releases[r],study.architecture),rest,study.totals[r]);
+                if (several) {
+                    study_trace(trace,unit,blocks,r,study);
+                    continue;
                 }
+                const Block& alone=blocks[trace.blocks.front()];
+                const Tick visits=trace.flow.front();
+                record(study.totals[r],alone.by_release[r],visits,visits);
+                windows(alone.unit,build(alone.unit,releases[r],study.architecture),visits,study.totals[r]);
             }
             if (!copies) continue;
             repeated_loads(function,trace,unit,analyses,blocks,study);
@@ -818,7 +839,8 @@ void study_function(const Function& function,const std::map<Index,Tick>& counts,
                 accumulate(study.traced,trace.flow[k]);
                 if (k!=0U && (*shape.blocks[trace.blocks[k]]).getSinglePredecessor()==nullptr)
                     accumulate(study.duplicated,trace.flow[k]);
-                if (k+1U<trace.blocks.size()) one_branch(function,trace,k,callees,analyses,blocks,study);
+                if (k+1U<trace.blocks.size() && linked.insert(trace.blocks[k]).second)
+                    one_branch(function,trace,k,callees,analyses,blocks,study);
             }
         }
     }
