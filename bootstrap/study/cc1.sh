@@ -1,0 +1,1 @@
+nice clang++ -std=c++20 -fsyntax-only -Wall -Wextra -Wshadow -Wconversion -pedantic -fno-rtti -DNDEBUG -ferror-limit=8 -Itree/bootstrap/llvm -Itree/scheduler/llvm -Icore/include -Icore/src -isystem /opt/homebrew/opt/llvm@23/include $1 2>&1 | grep -A4 "error:\|warning:"

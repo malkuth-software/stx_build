@@ -43,6 +43,10 @@ struct Strays {
 struct Toll {
     Cost instructions{};
     Cost evictions{};
+    // The same over a whole recorded run, for code built with a profile.
+    // These are counts and can be compared with what a run retires.
+    Cost run_instructions{};
+    Cost run_evictions{};
 };
 
 struct Report {
@@ -209,6 +213,9 @@ void deliver(const Report& report) {
        <<",\"saves\":"<<report.before.evictions<<",\"reloads\":"<<report.before.evictions
        <<"},\"after\":{\"instructions\":"<<report.after.instructions
        <<",\"saves\":"<<report.after.evictions<<",\"reloads\":"<<report.after.evictions<<"}}"
+       <<",\"toll_run\":{\"before\":{\"instructions\":"<<report.before.run_instructions
+       <<",\"saves\":"<<report.before.run_evictions<<"},\"after\":{\"instructions\":"
+       <<report.after.run_instructions<<",\"saves\":"<<report.after.run_evictions<<"}}"
        <<",\"sink\":";
     print(out,report.sinking);
     out<<",\"macro\":";
@@ -254,6 +261,12 @@ struct Child {
     // From entry to return, over whichever path control takes.
     Bound cost{};
 };
+
+// A count times a cost, stopping at the largest number.
+[[nodiscard]] Cost many(const Cost cost,const Cost times) noexcept {
+    constexpr Cost most=std::numeric_limits<Cost>::max();
+    return times && cost>most/times?most:cost*times;
+}
 
 [[nodiscard]] llvm::Metadata* number(llvm::LLVMContext& context,const std::optional<Cost> value) {
     if (!value) return nullptr;
@@ -450,6 +463,10 @@ struct Engine {
             Index unused=0U;
             add(total.instructions,scale(count*256U,visit),unused);
             add(total.evictions,scale(lost*256U,visit),unused);
+            const std::optional<std::uint64_t> runs=frequencies.getBlockProfileCount(&block);
+            if (!runs) continue;
+            add(total.run_instructions,many(count,*runs),unused);
+            add(total.run_evictions,many(lost,*runs),unused);
         }
     }
 
