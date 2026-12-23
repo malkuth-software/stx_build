@@ -270,10 +270,10 @@ struct State {
     std::vector<Access> accesses{};
     Input input{Input::opaque};
     Totals count{};
-    // The region follows the route. Under the study llvm-unless-won a
-    // region whose plan did not win is LLVM's to order instead.
+    // The region follows the route. A region whose plan did not win is
+    // LLVM's to order, unless the study keep-incoming keeps it as it came.
     bool follows{};
-    const bool keeps_llvm{stx_gate::study().llvm_unless_won};
+    const bool keeps_llvm{!stx_gate::study().keep_incoming};
 };
 
 thread_local State state{};
@@ -665,8 +665,9 @@ void describe_weak(const Dag& dag,const std::span<const Position> table) {
     llvm::errs()<<text;
 }
 
-// A region without a price keeps its incoming order. So does a region
-// whose plan does not beat that order.
+// A region without a price, or whose plan does not beat its incoming
+// order, is LLVM's to order (keep-incoming keeps the incoming order). The
+// route is then the incoming order, for the price and the study logs.
 void choose_route(const Count n) {
     state.decision=stx_gate::Decision{};
     state.route.resize(n);

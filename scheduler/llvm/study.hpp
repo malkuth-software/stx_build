@@ -22,12 +22,12 @@ struct Study {
     // reloads really in the finished code (bootstrap/study/price.py), and
     // charging it did not reduce them. The reports still count it.
     bool evictions{};
-    // "llvm-unless-won": a machine region whose plan does not win is
-    // scheduled by LLVM's own strategy, register pressure included, as with
-    // the stage off, in place of keeping the incoming order. Separates what
-    // the winning plans cost from what the regions kept in incoming order
-    // lose.
-    bool llvm_unless_won{};
+    // "keep-incoming": a machine region whose plan does not win keeps the
+    // order it came in with, as before 2026-12-23. By default LLVM's own
+    // strategy orders it, register pressure included, as with the stage
+    // off: rule 1's "unchanged" is what LLVM would have done. The name
+    // "llvm-unless-won" is still accepted and asks for that default.
+    bool keep_incoming{};
 };
 [[nodiscard]] const Study& study();
 
