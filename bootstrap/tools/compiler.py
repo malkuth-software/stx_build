@@ -87,7 +87,7 @@ def build(a):
         libs[lib]=archive
         print('hook',original.name,flush=True)
     linked=[]
-    for file in (a.adapter/'llvm/ready_bridge.cpp',a.adapter/'llvm/gate.cpp',src/'network.cpp',src/'bounds.cpp',src/'proofs.cpp',src/'binder.cpp',src/'windows.cpp',src/'branches.cpp',src/'shaper.cpp'):
+    for file in (a.adapter/'llvm/ready_bridge.cpp',a.adapter/'llvm/gate.cpp',a.adapter/'llvm/study.cpp',src/'network.cpp',src/'bounds.cpp',src/'proofs.cpp',src/'binder.cpp',src/'windows.cpp',src/'branches.cpp',src/'shaper.cpp'):
         flags=list(common)
         obj=work/(file.stem+'.o')
         flags[flags.index(source)]=str(file)

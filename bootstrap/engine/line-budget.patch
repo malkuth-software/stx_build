@@ -1,0 +1,54 @@
+diff --git a/include/stx_priroda/encoder.hpp b/include/stx_priroda/encoder.hpp
+index 53f631b..09a0935 100644
+--- a/include/stx_priroda/encoder.hpp
++++ b/include/stx_priroda/encoder.hpp
+@@ -12,7 +12,13 @@ constexpr Count maximum_sites = 4000000U;
+ constexpr Count maximum_operands = 16000000U;
+ constexpr Tick maximum_charge = 1000000000000ULL;
+ 
+-enum class Architecture : std::uint8_t { arm64, x86_64 };
++// The first two are the published budgets: two or four starts in a tick and
++// the few registers one window may count on. The line budgets price work
++// instead. Every instruction takes its own tick, how much runs at once is
++// left to the processor, and the registers are all that a function can
++// allocate on every chip of the platform. They fit a caller that counts
++// the values passing through a window as well as those it mentions.
++enum class Architecture : std::uint8_t { arm64, x86_64, arm64_line, x86_64_line };
+ enum class Bank : std::uint8_t { none, integer, vector, unknown };
+ enum class Kind : std::uint8_t {
+     compute, multiply, divide, load, store, decision, branch, marker,
+diff --git a/src/encoder.cpp b/src/encoder.cpp
+index 123146f..03b2155 100644
+--- a/src/encoder.cpp
++++ b/src/encoder.cpp
+@@ -274,6 +274,10 @@ Budget budget(const Architecture architecture) {
+     switch (architecture) {
+     case Architecture::arm64: return Budget{8,8,2,1};
+     case Architecture::x86_64: return Budget{6,4,4,2};
++    // Of 31 integer registers the platform, frame and link registers are
++    // spoken for. On x86-64 it is the stack and frame pointers of 16.
++    case Architecture::arm64_line: return Budget{28,32,1,1};
++    case Architecture::x86_64_line: return Budget{14,16,1,1};
+     default: throw std::invalid_argument("unknown architecture");
+     }
+ }
+@@ -419,6 +423,9 @@ void Encoder::encode_times(const Tape& tape, const Budget machine) {
+         if (machine.issue == 2U) {
+             piece.cost = forward<2,1>(tape,area,temp,original);
+             backward<2,1>(tape,area,temp,original);
++        } else if (machine.issue == 1U) {
++            piece.cost = forward<1,1>(tape,area,temp,original);
++            backward<1,1>(tape,area,temp,original);
+         } else {
+             piece.cost = forward<4,2>(tape,area,temp,original);
+             backward<4,2>(tape,area,temp,original);
+@@ -468,6 +475,9 @@ void Encoder::encode_times(const Tape& tape, const Budget machine) {
+         if (machine.issue == 2U) {
+             a.joined = forward<2,1>(tape,joined,temp,output);
+             backward<2,1>(tape,joined,temp,output);
++        } else if (machine.issue == 1U) {
++            a.joined = forward<1,1>(tape,joined,temp,output);
++            backward<1,1>(tape,joined,temp,output);
+         } else {
+             a.joined = forward<4,2>(tape,joined,temp,output);
+             backward<4,2>(tape,joined,temp,output);

@@ -490,7 +490,7 @@ struct Engine {
         Cost slots=0U;
         services.clear();
         constexpr Cost width_limit=std::numeric_limits<Cost>::max()/16U;
-        const Cost width=stx_priroda::budget(target).issue;
+        const Cost width=stx_priroda::budget(target()).issue;
         for (Instruction& op : block) {
             Op item=local?describe(op,layout):Op{&op};
             const std::optional<Child> child=attach(op,item,result,component,visit);
@@ -572,7 +572,7 @@ struct Engine {
             for (std::size_t j=group.size();j!=0U;--j)
                 order(group[j-1U].id,result,component,layout,skip,aliases,frequencies,after);
         }
-        result.cost=traverse(cfg,passages,stx_priroda::budget(target).issue);
+        result.cost=traverse(cfg,passages,stx_priroda::budget(target()).issue);
         report.bounded_functions+=static_cast<Cost>(result.cost.upper.has_value());
         if (!skip && active.branches) paths_beyond.run(body,layout,proofs,tails,report.paths);
         proofs.retire(body);

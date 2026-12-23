@@ -2,6 +2,7 @@
 
 #include "network.hpp"
 #include <gate.hpp>
+#include <study.hpp>
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/IR/DataLayout.h>
@@ -13,7 +14,10 @@ using stx_priroda::Bank;
 using stx_priroda::dispatch::Lane;
 using stx_priroda::dispatch::Service;
 using stx_priroda::dispatch::Version;
-constexpr stx_priroda::Architecture target=stx_priroda::Architecture::arm64;
+// The bootstrap shapes Arm64 only.
+[[nodiscard]] inline stx_priroda::Architecture target() {
+    return stx_gate::pricing(stx_priroda::Architecture::arm64);
+}
 
 enum class Kind { fixed, arithmetic, load, store, call, branch };
 struct Op {

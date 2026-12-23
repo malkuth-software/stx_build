@@ -1,5 +1,6 @@
 #include "ready_bridge.hpp"
 #include "boundary.hpp"
+#include "study.hpp"
 #include <llvm/CodeGen/LiveIntervals.h>
 #include <llvm/CodeGen/TargetLowering.h>
 #include <llvm/CodeGen/MachineScheduler.h>
@@ -464,7 +465,7 @@ Region::Region(Dag& dag) : owner_(dag) {
     if (dag.SUnits.size()>maximum_sites) return;
     const llvm::Triple& target=dag.MF.getTarget().getTargetTriple();
     if (!target.isAArch64() && target.getArch()!=llvm::Triple::x86_64) return;
-    const Architecture arch=target.isAArch64()?Architecture::arm64:Architecture::x86_64;
+    const Architecture arch=stx_gate::pricing(target.isAArch64()?Architecture::arm64:Architecture::x86_64);
     // An allocation failure ends the compilation. Falling back to another
     // order would let the state of the host choose the output.
     state.count=Totals{};
@@ -524,7 +525,7 @@ void Region::finish() {
         if (priced && (state.count.strays || state.abandoned) && complete) {
             outcome.final=state.planner.price(state.picked);
             const bool arm=owner_.MF.getTarget().getTargetTriple().isAArch64();
-            const Budget limits=budget(arm?Architecture::arm64:Architecture::x86_64);
+            const Budget limits=budget(stx_gate::pricing(arm?Architecture::arm64:Architecture::x86_64));
             outcome.broke_rule=stx_gate::judge(state.decision.before,outcome.final,limits,true,true)==
                                stx_gate::Verdict::rejected;
         }

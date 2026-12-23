@@ -70,7 +70,7 @@ void Windows::restore() {
 
 void Windows::sink(llvm::Function& function,const llvm::DataLayout& layout,llvm::AAResults& aliases,
                    Sinking& totals) {
-    const Budget limits=stx_priroda::budget(target);
+    const Budget limits=stx_priroda::budget(target());
     for (llvm::BasicBlock& block : function) {
         if (block.isEHPad() || block.hasAddressTaken()) continue;
 #if LLVM_VERSION_MAJOR >= 23
@@ -132,7 +132,9 @@ void Windows::partition(const std::span<Op> block,const Index operands,const Pha
     owner_.resize(block.size());
     Index calls=0U;
     for (Index k=0U;k<block.size();++k) {
-        if (k && phase==Phase::anchors && chain(block[k-1U],block[k])) {
+        // On the line a run of work takes as many places as it has
+        // operations, so it is never one site there.
+        if (k && phase==Phase::anchors && stx_gate::study().two_starts && chain(block[k-1U],block[k])) {
             jobs_.back().last=k+1U;
         } else {
             jobs_.push_back(Group{k,k+1U,calls});
@@ -140,7 +142,7 @@ void Windows::partition(const std::span<Op> block,const Index operands,const Pha
         owner_[k]=static_cast<Index>(jobs_.size()-1U);
         calls+=static_cast<Index>(block[k].kind==Kind::call);
     }
-    planner_.begin(target,static_cast<Index>(jobs_.size()),operands+static_cast<Index>(block.size()));
+    planner_.begin(target(),static_cast<Index>(jobs_.size()),operands+static_cast<Index>(block.size()));
     for (Index j=0U;j<jobs_.size();++j) {
         const Group& group=jobs_[j];
         Service combined=block[group.first].service;
@@ -258,7 +260,7 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
         } else decision=planner_.settle();
         const bool won=decision.verdict==stx_gate::Verdict::improved;
         const stx_gate::Price& kept=won?decision.proposed:decision.before;
-        const Budget limits=stx_priroda::budget(target);
+        const Budget limits=stx_priroda::budget(target());
         const bool pressure=kept.peak.integer>limits.integer_values ||
                             kept.peak.vector>limits.vector_values;
         totals.gate.note(decision);

@@ -395,8 +395,8 @@ def main(a):
     bridge=ADAPTER/'ready_bridge.cpp'
     boot=[ROOT/'llvm'/f for f in ('network.cpp','bounds.cpp','proofs.cpp','binder.cpp','windows.cpp','branches.cpp','shaper.cpp')]
     tests=ROOT/'tests'
-    made=bench.compile([*core,ADAPTER/'gate.cpp',bridge,*boot,*[tests/f for f in ('network.cpp','gate.cpp','ir.cpp','machine.cpp')]])
-    engine=[made[f] for f in core]+[made[ADAPTER/'gate.cpp']]
+    made=bench.compile([*core,ADAPTER/'gate.cpp',ADAPTER/'study.cpp',bridge,*boot,*[tests/f for f in ('network.cpp','gate.cpp','ir.cpp','machine.cpp')]])
+    engine=[made[f] for f in core]+[made[ADAPTER/'gate.cpp'],made[ADAPTER/'study.cpp']]
     network=bench.program('network',[made[tests/'network.cpp'],made[boot[0]],made[boot[1]]],False)
     gate=bench.program('gate',[made[tests/'gate.cpp'],*engine],False)
     ir=bench.program('ir',[made[tests/'ir.cpp'],*engine,*[made[f] for f in boot]],True)

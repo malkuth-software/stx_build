@@ -55,6 +55,10 @@ Blocks are solved from the exits back, so a value's demand is the real remaining
 
 Two further costs go up from a finished callee. The static cost counts each call site once and is the only one that says whether a cost is bounded. The expected cost multiplies every site by the estimated visits of its block per entry to the function, from [LLVM's block frequencies](llvm/proofs.hpp), in 16-bit fixed point so that every host agrees. It weights the report (`nested_expected` beside `nested_static`, and each phase's `weighted_x256`, in 1/256ths of a tick). It never permits a move. The cross-object index has no frequencies, so an external callee is charged its static cost.
 
+## The line
+
+Orders are priced as one sequential line of work. Each instruction takes its own tick, and a wait counts only where nothing useful covers it. How much really runs at once is the processor's business and no part of the price. This is a named budget of the engine, `arm64_line` or `x86_64_line`, added by [a small patch](engine/line-budget.patch) to stx_priroda c00b064. Its register counts are those a function can allocate on every chip of the platform, because values that only pass through a window are counted too. The published budgets are unchanged, and `STX_STUDY=two-starts` prices with them.
+
 ## Studying one stage
 
 `STX_SHAPING=on` lets every IR stage move work. `windows` and `branches` let only that one, and `demands` none. Prices and demands are taken in every case. `STX_READY=live` turns the machine stage on, and leaving it out turns it off.

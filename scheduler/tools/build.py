@@ -114,7 +114,7 @@ def build(a):
     adapters=[]
     sanitizer=['-fsanitize=address,undefined','-fno-sanitize-recover=all',
                '-fno-omit-frame-pointer'] if a.sanitize_adapter else []
-    for name in ('ready_bridge','gate','detached'):
+    for name in ('ready_bridge','gate','study','detached'):
         adapter=out/(name+'.o')
         line=independent_flags(flags)
         line[line.index(str(source))]=str(ROOT/'llvm'/(name+'.cpp'))

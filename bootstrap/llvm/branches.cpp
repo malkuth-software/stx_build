@@ -159,7 +159,7 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
         stretches_.push_back(Stretch{&end,first,n,visited});
         owner_.resize(n);
         home_.resize(n);
-        planner_.begin(target,n,static_cast<Index>(operands_)+n);
+        planner_.begin(target(),n,static_cast<Index>(operands_)+n);
         // Each stretch but the last has at least its branch. Work may sink
         // into the last one even if it holds nothing yet.
         planner_.blocks(static_cast<Index>(stretches_.size()));
@@ -177,7 +177,7 @@ void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths&
         const stx_gate::Decision decision=planner_.settle();
         const bool won=decision.verdict==stx_gate::Verdict::improved;
         const stx_gate::Price& kept=won?decision.proposed:decision.before;
-        const stx_priroda::Budget limits=stx_priroda::budget(target);
+        const stx_priroda::Budget limits=stx_priroda::budget(target());
         totals.gate.note(decision);
         totals.sites+=n;
         totals.exits+=stretches_.size();
