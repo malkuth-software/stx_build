@@ -3,6 +3,7 @@
 #include <boundary.hpp>
 #include "bounds.hpp"
 #include "branches.hpp"
+#include "requests.hpp"
 #include "sinking.hpp"
 #include "windows.hpp"
 #include <llvm/CodeGen/MachineBasicBlock.h>
@@ -102,6 +103,7 @@ struct Report {
     Metrics stall{};
     Sinking sinking{};
     Paths paths{};
+    Requests requests{};
     stx_gate::Record machine{};
     stx_priroda::dispatch::Dates final{};
     Strays strays{};
@@ -235,6 +237,8 @@ void deliver(const Report& report) {
     print(out,report.stall);
     out<<",\"branches\":";
     print(out,report.paths);
+    out<<",\"requests\":";
+    print(out,report.requests);
     out<<",\"machine\":{\"gate\":";
     print(out,report.machine);
     print(out,"final",report.final);
@@ -312,6 +316,26 @@ struct Stages {
     return std::nullopt;
 }
 
+// STX_REQUESTS: study measures where each load's address is known and how
+// far it could go up; on moves each load that can go up across a block or a
+// call (docs/requests.md). With study, or with on and STX_REQUESTS_TABLE
+// set, one line per load goes to a table beside the counters.
+enum class Asking { off, study, on };
+
+[[nodiscard]] Asking asking() {
+    const char* raw=std::getenv("STX_REQUESTS");
+    const std::string_view name(raw?raw:"");
+    if (name.empty() || name=="off") return Asking::off;
+    if (name=="study") return Asking::study;
+    if (name=="on") return Asking::on;
+    llvm::report_fatal_error("unknown STX_REQUESTS: study or on");
+}
+
+[[nodiscard]] bool tabled(const Asking mode) {
+    const char* raw=std::getenv("STX_REQUESTS_TABLE");
+    return mode==Asking::study || (mode==Asking::on && raw && *raw);
+}
+
 struct Engine {
     explicit Engine(const Stages chosen) : active(chosen) {
         if (!active.windows) windows.hold();
@@ -343,6 +367,33 @@ struct Engine {
     std::optional<Proofs> proofs{};
     Folds folds{};
     Branches paths_beyond{};
+    const Asking requesting{asking()};
+    Requester requester{};
+    std::unique_ptr<llvm::raw_fd_ostream> table{};
+
+    [[nodiscard]] llvm::raw_ostream* requests_table() {
+        if (!tabled(requesting)) return nullptr;
+        if (table) return table.get();
+        const char* directory=std::getenv("STX_SHAPE_STATS");
+        if (!directory) llvm::report_fatal_error("missing bootstrap measurement directory");
+        const std::string pattern=std::string(directory)+"/requests-%%%%%%%%%%%%%%%%.tsv";
+        llvm::SmallString<256> target{};
+        int fd=-1;
+        if (llvm::sys::fs::createUniqueFile(pattern,fd,target)) llvm::report_fatal_error("cannot create request table");
+        table=std::make_unique<llvm::raw_fd_ostream>(fd,true);
+        return table.get();
+    }
+
+    // The upper cost of a callee solved before this function, if known.
+    [[nodiscard]] std::optional<Cost> upper_of(const llvm::CallBase& call,const Index parent) const {
+        const Function* target=call.getCalledFunction();
+        if (!target) return std::nullopt;
+        const llvm::DenseMap<const Function*,Unit>::const_iterator found=identifiers.find(target);
+        if (found==identifiers.end()) return std::nullopt;
+        const Unit id=(*found).second;
+        if (network.component(id)<=parent) return std::nullopt;
+        return functions[id.id].cost.upper;
+    }
 
     void load() {
         const char* path=std::getenv("STX_NESTED");
@@ -681,6 +732,11 @@ struct Engine {
         lives.build(body,folds);
         take_toll(body,(*proofs).frequencies(body),report.before);
         report.uncounted_lives+=static_cast<Cost>(!lives.known());
+        if (!skip && requesting!=Asking::off) {
+            const auto bound=[this,component](const llvm::CallBase& call) { return upper_of(call,component); };
+            requester.run(body,*proofs,lives,folds,bound,requesting==Asking::on,requests_table(),report.requests);
+            if (requesting==Asking::on) lives.build(body,folds);
+        }
         if (!skip && active.sinking) sinker.run(body,layout,*proofs,windows,lives,folds,report.sinking);
         const llvm::BlockFrequencyInfo& frequencies=(*proofs).frequencies(body);
         const llvm::PostDominatorTree& after=(*proofs).followers(body);

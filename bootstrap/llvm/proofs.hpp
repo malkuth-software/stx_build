@@ -8,6 +8,7 @@
 #include <llvm/IR/PassManager.h>
 
 namespace llvm {
+class LoopInfo;
 class TargetMachine;
 }
 
@@ -42,6 +43,7 @@ public:
     [[nodiscard]] const llvm::BlockFrequencyInfo& frequencies(llvm::Function& function);
     [[nodiscard]] const llvm::DominatorTree& dominators(llvm::Function& function);
     [[nodiscard]] const llvm::PostDominatorTree& followers(llvm::Function& function);
+    [[nodiscard]] const llvm::LoopInfo& loops(llvm::Function& function);
     [[nodiscard]] const llvm::TargetTransformInfo& costs(llvm::Function& function);
     void retire(llvm::Function& function);
 private:

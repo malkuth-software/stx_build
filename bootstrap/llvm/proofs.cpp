@@ -79,6 +79,10 @@ const llvm::PostDominatorTree& Proofs::followers(llvm::Function& function) {
     return manager_.getResult<llvm::PostDominatorTreeAnalysis>(function);
 }
 
+const llvm::LoopInfo& Proofs::loops(llvm::Function& function) {
+    return manager_.getResult<llvm::LoopAnalysis>(function);
+}
+
 const llvm::TargetTransformInfo& Proofs::costs(llvm::Function& function) {
     return manager_.getResult<llvm::TargetIRAnalysis>(function);
 }
