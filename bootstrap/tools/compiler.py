@@ -61,6 +61,16 @@ def own_registers(text):
     return text
 
 
+def checked_order(order):
+    """An ld64 order file whose digest matches FILE.sha256 beside it."""
+    import hashlib
+    order=order.resolve(strict=True)
+    want=Path(str(order)+'.sha256').read_text().split()[0]
+    with order.open('rb') as f:
+        if hashlib.file_digest(f,'sha256').hexdigest()!=want: raise ValueError('order file does not match its digest')
+    return order
+
+
 def sanitizer(a):
     # Only the private components are instrumented; LLVM's own code is not.
     if not a.sanitize: return []
@@ -145,6 +155,9 @@ def build(a):
     # Include the existing live dispatcher and the same two stock budgets.
     at=min(link.index(str(value)) for value in libs.values())
     link[at:at]=[*linked,a.libraries/'libstx_priroda_stalls.a',a.libraries/'libstx_priroda_dispatch.a',a.libraries/'libstx_priroda.a']
+    # An input build configured with an order file (base.py --order-file) already passes it here.
+    if a.order_file is not None and not any(w.startswith('-Wl,-order_file,') for w in link):
+        link.insert(link.index('-o'),'-Wl,-order_file,'+str(checked_order(a.order_file)))
     invoke([*link,*sanitizer(a),*runtime(a)],stock,work/'link.log')
     subprocess.run([work/'clang-23','--version'],check=True)
     if a.llc: build_llc(a,db,libs,common,source)
@@ -209,4 +222,5 @@ if __name__=='__main__':
     p.add_argument('--llc',action='store_true',help='also link an llc with the same hooks')
     p.add_argument('--sanitize',action='store_true',help='address and undefined-behaviour sanitizers in the private components')
     p.add_argument('--sanitizer-resources',type=Path,help='a Clang 23 resource directory with the sanitizer runtimes')
+    p.add_argument('--order-file',type=Path,help='an ld64 order file for the private clang-23 when the input build has none')
     build(p.parse_args())
