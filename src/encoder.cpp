@@ -274,6 +274,10 @@ Budget budget(const Architecture architecture) {
     switch (architecture) {
     case Architecture::arm64: return Budget{8,8,2,1};
     case Architecture::x86_64: return Budget{6,4,4,2};
+    // Of 31 integer registers the platform, frame and link registers are
+    // spoken for. On x86-64 it is the stack and frame pointers of 16.
+    case Architecture::arm64_line: return Budget{28,32,1,1};
+    case Architecture::x86_64_line: return Budget{14,16,1,1};
     default: throw std::invalid_argument("unknown architecture");
     }
 }
@@ -419,6 +423,9 @@ void Encoder::encode_times(const Tape& tape, const Budget machine) {
         if (machine.issue == 2U) {
             piece.cost = forward<2,1>(tape,area,temp,original);
             backward<2,1>(tape,area,temp,original);
+        } else if (machine.issue == 1U) {
+            piece.cost = forward<1,1>(tape,area,temp,original);
+            backward<1,1>(tape,area,temp,original);
         } else {
             piece.cost = forward<4,2>(tape,area,temp,original);
             backward<4,2>(tape,area,temp,original);
@@ -468,6 +475,9 @@ void Encoder::encode_times(const Tape& tape, const Budget machine) {
         if (machine.issue == 2U) {
             a.joined = forward<2,1>(tape,joined,temp,output);
             backward<2,1>(tape,joined,temp,output);
+        } else if (machine.issue == 1U) {
+            a.joined = forward<1,1>(tape,joined,temp,output);
+            backward<1,1>(tape,joined,temp,output);
         } else {
             a.joined = forward<4,2>(tape,joined,temp,output);
             backward<4,2>(tape,joined,temp,output);

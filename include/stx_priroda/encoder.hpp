@@ -12,7 +12,13 @@ constexpr Count maximum_sites = 4000000U;
 constexpr Count maximum_operands = 16000000U;
 constexpr Tick maximum_charge = 1000000000000ULL;
 
-enum class Architecture : std::uint8_t { arm64, x86_64 };
+// The first two are the published budgets: two or four starts in a tick and
+// the few registers one window may count on. The line budgets price work
+// instead. Every instruction takes its own tick, how much runs at once is
+// left to the processor, and the registers are all that a function can
+// allocate on every chip of the platform. They fit a caller that counts
+// the values passing through a window as well as those it mentions.
+enum class Architecture : std::uint8_t { arm64, x86_64, arm64_line, x86_64_line };
 enum class Bank : std::uint8_t { none, integer, vector, unknown };
 enum class Kind : std::uint8_t {
     compute, multiply, divide, load, store, decision, branch, marker,
