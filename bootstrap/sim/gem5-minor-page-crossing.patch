@@ -1,0 +1,84 @@
+diff --git a/src/cpu/minor/lsq.cc b/src/cpu/minor/lsq.cc
+index 4b31b26..ba5d6c5 100644
+--- a/src/cpu/minor/lsq.cc
++++ b/src/cpu/minor/lsq.cc
+@@ -142,6 +142,24 @@ LSQ::LSQRequest::containsAddrRangeOf(
+ LSQ::AddrRangeCoverage
+ LSQ::LSQRequest::containsAddrRangeOf(LSQRequestPtr other_request)
+ {
++    /* A request that crosses a page has fragments whose physical addresses
++     * need not be contiguous, while its own physical address is that of
++     * the first fragment only.  Compare such requests fragment by fragment
++     * and never forward from or to them: any overlap is partial, which
++     * makes the load wait for the store to complete. */
++    if (crossesPage() || other_request->crossesPage()) {
++        for (const RequestPtr &mine : pieces()) {
++            for (const RequestPtr &theirs : other_request->pieces()) {
++                if (mine->hasPaddr() && theirs->hasPaddr() &&
++                    containsAddrRangeOf(mine->getPaddr(), mine->getSize(),
++                    theirs->getPaddr(), theirs->getSize()) !=
++                    NoAddrRangeCoverage)
++                    return PartialAddrRangeCoverage;
++            }
++        }
++        return NoAddrRangeCoverage;
++    }
++
+     AddrRangeCoverage ret = containsAddrRangeOf(
+         request->getPaddr(), request->getSize(),
+         other_request->request->getPaddr(), other_request->request->getSize());
+@@ -154,6 +172,28 @@ LSQ::LSQRequest::containsAddrRangeOf(LSQRequestPtr other_request)
+ }
+ 
+ 
++std::vector<RequestPtr>
++LSQ::LSQRequest::pieces() const
++{
++    return {request};
++}
++
++std::vector<RequestPtr>
++LSQ::SplitDataRequest::pieces() const
++{
++    return fragmentRequests;
++}
++
++/* 4KiB is the smallest page of every ISA here.  Treating a crossing inside
++ * a larger page the same way is safe. */
++bool
++LSQ::LSQRequest::crossesPage() const
++{
++    const Addr first = request->getVaddr();
++    const Addr last = first + request->getSize() - 1;
++    return (first >> 12) != (last >> 12);
++}
++
+ bool
+ LSQ::LSQRequest::isBarrier()
+ {
+diff --git a/src/cpu/minor/lsq.hh b/src/cpu/minor/lsq.hh
+index e30a615..018a815 100644
+--- a/src/cpu/minor/lsq.hh
++++ b/src/cpu/minor/lsq.hh
+@@ -228,6 +228,12 @@ class LSQ : public Named
+          *  of other_request? */
+         AddrRangeCoverage containsAddrRangeOf(LSQRequest *other_request);
+ 
++        /** Parts of this request that are each physically contiguous */
++        virtual std::vector<RequestPtr> pieces() const;
++
++        /** Can the parts lie on unrelated physical pages? */
++        bool crossesPage() const;
++
+         /** Start the address translation process for this request.  This
+          *  will issue a translation request to the TLB. */
+         virtual void startAddrTranslation() = 0;
+@@ -423,6 +429,8 @@ class LSQ : public Named
+                     ThreadContext *tc, BaseMMU::Mode mode);
+ 
+       public:
++        std::vector<RequestPtr> pieces() const override;
++
+         SplitDataRequest(LSQ &port_, MinorDynInstPtr inst_,
+             bool isLoad_, PacketDataPtr data_ = NULL,
+             uint64_t *res_ = NULL);
