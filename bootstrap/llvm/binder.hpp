@@ -1,0 +1,87 @@
+#pragma once
+
+#include "network.hpp"
+#include <gate.hpp>
+#include <llvm/ADT/DenseMap.h>
+#include <llvm/Analysis/AliasAnalysis.h>
+#include <llvm/IR/DataLayout.h>
+#include <llvm/IR/Instructions.h>
+
+namespace stx_boot {
+using stx_priroda::Site;
+using stx_priroda::Bank;
+using stx_priroda::dispatch::Lane;
+using stx_priroda::dispatch::Service;
+using stx_priroda::dispatch::Version;
+constexpr stx_priroda::Architecture target=stx_priroda::Architecture::arm64;
+
+enum class Kind { fixed, arithmetic, load, store, call, branch };
+struct Op {
+    llvm::Instruction* instruction{};
+    Kind kind{};
+    Service service{};
+    Index hint{};
+    bool bounded{true};
+};
+
+// Pairs of memory accesses in one window, at least one of them a write.
+// Each pair is cleared by a NoAlias proof or kept for one stated reason.
+// Accesses that are volatile, atomic, ordered or of unknown size never
+// reach a pair. They end the window, and are counted as fences.
+struct Memory {
+    Cost cleared{};
+    Cost cleared_by_type{};
+    Cost kept_may{};
+    Cost kept_must{};
+    Cost kept_call{};
+    Cost kept_limit{};
+    Cost fence_ordered{};
+    Cost fence_unsized{};
+    Cost fence_call{};
+    Cost fence_effect{};
+};
+
+[[nodiscard]] Op describe(llvm::Instruction& instruction,const llvm::DataLayout& layout);
+[[nodiscard]] bool movable(const llvm::Instruction& instruction);
+void classify(const llvm::Instruction& op,Memory& totals);
+[[nodiscard]] bool admissible(Cost length,Cost operands);
+
+// A block with one way in has PHIs with one input. Such a PHI is another
+// name for that input. Returns the value behind any number of such names.
+[[nodiscard]] const llvm::Value* original(const llvm::Value* value);
+
+// Gives the planner the values and the memory order of one window. LLVM
+// answers every question about memory before the caller moves anything.
+class Binder final {
+public:
+    // owner maps each operation to its planner site.
+    void bind(std::span<const Op> window,std::span<const Index> owner,Index sites,Index operands,
+              llvm::AAResults& aliases,Memory& totals,stx_gate::Planner& planner);
+private:
+    // Pairs grow with the square of the accesses between two barriers.
+    // Past this many, the next access becomes a barrier itself.
+    static constexpr std::size_t alias_limit=128U;
+    struct Access {
+        llvm::MemoryLocation where{};
+        Index job{};
+        bool writes{};
+    };
+    struct Identity {
+        Index group{};
+        Version value{};
+    };
+    std::vector<Access> accesses_{};
+    std::vector<const llvm::Value*> names_{};
+    // Looked up by address and never iterated.
+    llvm::DenseMap<const llvm::Value*,Identity> definitions_{};
+    llvm::DenseMap<const llvm::User*,Index> positions_{};
+
+    void edge(stx_gate::Planner& planner,Index from,Index to) const;
+    [[nodiscard]] bool escapes(const llvm::Value& value);
+    void values(std::span<const Op> window,std::span<const Index> owner,Index sites,Index operands,
+                stx_gate::Planner& planner);
+    void wall(stx_gate::Planner& planner,Index job,Cost& kept);
+    void memory(std::span<const Op> window,std::span<const Index> owner,llvm::AAResults& aliases,
+                Memory& totals,stx_gate::Planner& planner);
+};
+} // namespace stx_boot

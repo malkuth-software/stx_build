@@ -35,6 +35,9 @@ struct Graph {
     std::vector<Arc> arcs{};
     std::vector<bool> calls{};
     std::vector<bool> exported{};
+    std::vector<bool> branches{};
+    std::vector<Count> homes{};
+    Count blocks{1U};
     bool bounded{true};
 };
 
@@ -57,6 +60,26 @@ struct Graph {
         }
     }
     graph.bounded=random.below(5U)!=0U;
+    graph.branches.assign(n,false);
+    graph.homes.assign(n,0U);
+    if (calls || random.below(2U)) return graph;
+    // Cut the window into blocks. Each but the last ends in a branch, and
+    // each site may rise as far as a proof drawn here allows.
+    std::vector<Count> ends{};
+    for (Count k=0U;k<n;++k) {
+        graph.homes[k]=static_cast<Count>(ends.size());
+        if (k+1U==n || random.below(7U)) {
+            const Count top=ends.empty()?0U:random.below(graph.homes[k]+1U);
+            if (top) graph.arcs.push_back(Arc{Site{ends[top-1U]},Site{k},true});
+            continue;
+        }
+        graph.branches[k]=true;
+        graph.services[k]=Service{};
+        const Count first=ends.empty()?0U:ends.back();
+        for (Count j=first;j<k;++j) graph.arcs.push_back(Arc{Site{j},Site{k},j==first && !ends.empty()});
+        ends.push_back(k);
+    }
+    graph.blocks=static_cast<Count>(ends.size())+1U;
     return graph;
 }
 
@@ -65,11 +88,13 @@ void describe(Planner& planner,const Graph& graph,const std::span<const Arc> arc
     const Count n=static_cast<Count>(graph.services.size());
     planner.begin(Architecture::arm64,n);
     Residency& ledger=planner.values();
-    ledger.reset(Architecture::arm64,n,static_cast<Count>(arcs.size())+n);
+    ledger.reset(Architecture::arm64,n,static_cast<Count>(arcs.size())+2U*n);
     std::vector<Version> values{};
     for (Count k=0U;k<n;++k) {
         planner.service(Site{k})=graph.services[k];
         if (graph.calls[k]) planner.drain(Site{k});
+        if (graph.branches[k]) planner.branch(Site{k});
+        planner.home(Site{k},graph.homes[k]);
         values.push_back(ledger.define(Site{k},k%5U==0U?Bank::vector:Bank::integer));
     }
     for (Count k=0U;k<n;++k) {
@@ -79,7 +104,7 @@ void describe(Planner& planner,const Graph& graph,const std::span<const Arc> arc
         if (graph.exported[k]) ledger.retain(values[k]);
     }
     for (const Arc& arc : arcs) check(planner.require(arc.from,arc.to,arc.completion),"refused edge");
-    if (!graph.bounded) planner.unbounded();
+    if (!graph.bounded) planner.unbounded(Site{0U});
 }
 
 [[nodiscard]] bool same(const Price& a,const Price& b) {
@@ -94,8 +119,57 @@ void describe(Planner& planner,const Graph& graph,const std::span<const Arc> arc
     return excess;
 }
 
+// The clock written out again from its definition: starts never go back,
+// each tick has so many slots, a branch holds what follows it, and a call
+// waits for everything and holds everything. Returns the cost at each exit.
+[[nodiscard]] std::vector<Tick> replay(const Graph& graph,const std::span<const Count> order,const bool padded) {
+    const Budget limits=stx_priroda::budget(Architecture::arm64);
+    std::vector<Tick> done(order.size(),0U);
+    std::vector<Tick> exits(graph.blocks,0U);
+    Tick now=0U;
+    Tick held=0U;
+    Tick last=0U;
+    Count issued=0U;
+    Count memory=0U;
+    Count products=0U;
+    for (const Count k : order) {
+        const Service& service=graph.services[k];
+        Tick start=std::max(now,held);
+        if (graph.calls[k]) start=std::max(start,last);
+        for (const Arc& arc : graph.arcs) {
+            if (arc.to.index==k && arc.completion) start=std::max(start,done[arc.from.index]);
+        }
+        const bool full=issued==limits.issue || (service.lane==Lane::memory && memory==limits.memory) ||
+                        (service.lane==Lane::product && products==1U);
+        if (start==now && full) ++start;
+        if (start!=now) {
+            issued=0U;
+            memory=0U;
+            products=0U;
+        }
+        now=start;
+        ++issued;
+        memory+=static_cast<Count>(service.lane==Lane::memory);
+        products+=static_cast<Count>(service.lane==Lane::product);
+        done[k]=start+service.minimum+(padded?service.padding:0U);
+        last=std::max(last,done[k]);
+        if (graph.calls[k] || graph.branches[k]) held=std::max(held,done[k]);
+        for (Count exit=graph.homes[k];exit<graph.blocks;++exit) exits[exit]=std::max(exits[exit],done[k]);
+    }
+    return exits;
+}
+
+void clocks(const Graph& graph,const std::span<const Count> order,const std::span<const Dates> exits) {
+    const std::vector<Tick> lower=replay(graph,order,false);
+    const std::vector<Tick> upper=replay(graph,order,true);
+    check(exits.size()==lower.size(),"exit count");
+    for (std::size_t k=0U;k<exits.size();++k)
+        check(exits[k].minimum==lower[k] && exits[k].padded==upper[k],"clock differs from its definition");
+}
+
 // Rules 1 and 2, written out again without using the gate's own helpers.
 void obeys(const Graph& graph,const Decision& decision) {
+    if (graph.blocks!=1U) return;
     const Budget limits=stx_priroda::budget(Architecture::arm64);
     const Price& old=decision.before;
     const Price& next=decision.proposed;
@@ -103,6 +177,11 @@ void obeys(const Graph& graph,const Decision& decision) {
     const Count old_v=over(old.peak.vector,limits.vector_values);
     const Count new_i=over(next.peak.integer,limits.integer_values);
     const Count new_v=over(next.peak.vector,limits.vector_values);
+    // Fitting beats not fitting. Otherwise no cost may rise.
+    if ((old_i || old_v) && !new_i && !new_v) {
+        check(decision.verdict==Verdict::improved,"order that fits was refused");
+        return;
+    }
     const bool worse=next.finish.minimum>old.finish.minimum || next.finish.padded>old.finish.padded ||
                      new_i>old_i || new_v>old_v;
     const bool better=next.finish.minimum<old.finish.minimum ||
@@ -125,6 +204,8 @@ void random_windows() {
     Random random{20261222U};
     Planner planner{};
     Record record{};
+    Count spanning=0U;
+    const Budget limits=stx_priroda::budget(Architecture::arm64);
     for (Count trial=0U;trial<60000U;++trial) {
         const Count n=2U+random.below(trial%16U==0U?90U:18U);
         const Graph graph=draw(random,n,trial%3U==0U);
@@ -137,6 +218,26 @@ void random_windows() {
         for (Count k=0U;k<n;++k) still=still && route[k]==k;
         check(decision.verdict==Verdict::improved || still,"moved without a win");
         check(!decision.same_order || decision.verdict==Verdict::equal,"incoming order beats itself");
+        // The stated delay is the first site's, at most 13 ticks for each
+        // register, and the replay has to use the same one.
+        Graph stated=graph;
+        stated.services[0U]=planner.service(Site{0U});
+        check(graph.bounded || stated.services[0U].padding>=limits.integer_values,"no stated delay");
+        clocks(stated,route,planner.exits_kept());
+        std::vector<Count> identity(n);
+        for (Count k=0U;k<n;++k) identity[k]=k;
+        clocks(stated,identity,planner.exits_before());
+        // No exit pays for another, on either clock.
+        bool earlier=false;
+        for (std::size_t k=0U;k<graph.blocks;++k) {
+            const Dates old=planner.exits_before()[k];
+            const Dates kept=planner.exits_kept()[k];
+            check((graph.blocks==1U && decision.movement.restored) ||
+                  (kept.minimum<=old.minimum && kept.padded<=old.padded),"an exit got later");
+            earlier=earlier || kept.minimum<old.minimum || kept.padded<old.padded;
+        }
+        check(earlier || decision.verdict!=Verdict::improved || decision.movement.live_fell,"win without a gain");
+        spanning+=static_cast<Count>(graph.blocks>1U && decision.verdict==Verdict::improved);
         // The committed route costs exactly what the record says it does.
         const Price kept=decision.verdict==Verdict::improved?decision.proposed:decision.before;
         check(same(planner.price(route),kept),"committed price differs");
@@ -151,10 +252,12 @@ void random_windows() {
         check(same(again.before,decision.before) && same(again.proposed,decision.proposed),"unstable price");
     }
     check(record.windows==60000U && record.improved+record.equal+record.rejected==record.windows,"partition");
+    check(spanning>1000U,"windows with branches never won");
     check(record.improved && record.equal && record.rejected,"a verdict was never reached");
-    check(record.rejected_lower && record.rejected_upper && record.rejected_live && record.relieved,
+    check(record.rejected_lower && record.rejected_upper && record.rejected_live && record.relieved && record.restored,
           "a reason was never reached");
-    check(record.committed.minimum<=record.before.minimum && record.committed.padded<=record.before.padded,
+    check(record.committed.minimum<=record.before.minimum+record.restored_cost.minimum &&
+          record.committed.padded<=record.before.padded+record.restored_cost.padded,
           "total rose");
     std::printf("windows %llu improved %llu equal %llu rejected %llu same %llu\n",
                 static_cast<unsigned long long>(record.windows),static_cast<unsigned long long>(record.improved),
@@ -174,6 +277,8 @@ void sequence() {
         graph.services={Service{},Service{Lane::ordinary,duration,0U,0U},Service{Lane::product,12U,0U,0U}};
         graph.calls={false,true,false};
         graph.exported={true,true,true};
+        graph.branches={false,false,false};
+        graph.homes={0U,0U,0U};
         Planner planner{};
         describe(planner,graph,graph.arcs);
         const std::vector<Count> hidden{1U,2U,0U};
@@ -189,6 +294,8 @@ void ties() {
         graph.services.push_back(Service{});
         graph.calls.push_back(false);
         graph.exported.push_back(false);
+        graph.branches.push_back(false);
+        graph.homes.push_back(0U);
     }
     Planner planner{};
     describe(planner,graph,graph.arcs);

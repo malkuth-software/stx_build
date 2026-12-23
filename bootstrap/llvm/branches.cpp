@@ -1,0 +1,279 @@
+#include "branches.hpp"
+#include <llvm/Analysis/ValueTracking.h>
+#include <llvm/Config/llvm-config.h>
+#include <llvm/IR/CFG.h>
+#include <llvm/IR/IntrinsicInst.h>
+#include <llvm/Support/ErrorHandling.h>
+#include <algorithm>
+
+namespace stx_boot {
+namespace {
+using llvm::BasicBlock;
+using llvm::Instruction;
+using stx_gate::Dates;
+
+[[nodiscard]] bool branches(const Instruction& end) {
+#if LLVM_VERSION_MAJOR >= 23
+    const bool plain=llvm::isa<llvm::CondBrInst,llvm::UncondBrInst,llvm::SwitchInst>(end);
+#else
+    const bool plain=llvm::isa<llvm::BranchInst,llvm::SwitchInst>(end);
+#endif
+    return plain;
+}
+
+[[nodiscard]] bool enterable(const BasicBlock& block) {
+    const bool ordinary=!block.isEHPad() && !block.hasAddressTaken();
+    return ordinary;
+}
+
+[[nodiscard]] Visits visits_of(const BasicBlock& block,const llvm::BlockFrequencyInfo& frequencies) {
+    return visits(frequencies.getBlockFreq(&block).getFrequency(),frequencies.getEntryFreq().getFrequency());
+}
+
+void count_end(const Instruction& end,Ends& totals) {
+    const llvm::IntrinsicInst* builtin=llvm::dyn_cast<llvm::IntrinsicInst>(&end);
+    if (builtin && ((*builtin).isAssumeLikeIntrinsic() || (*builtin).isLifetimeStartOrEnd())) ++totals.marker;
+    else if (llvm::isa<llvm::CallBase>(end) && !builtin) ++totals.call;
+    else if (end.isVolatile() || end.isAtomic()) ++totals.ordered;
+    else if (builtin && end.mayReadOrWriteMemory()) ++totals.effect;
+    else ++totals.opaque;
+}
+
+// The path stopped at this block's terminator.
+void count_stop(const BasicBlock& block,const bool full,Ends& totals) {
+    const Instruction& end=*block.getTerminator();
+    if (end.getNumSuccessors()==0U) ++totals.leaves;
+    else if (!branches(end)) ++totals.jump;
+    else if (full) ++totals.limit;
+    else {
+        bool joins=false;
+        for (const BasicBlock* to : llvm::successors(&block)) joins=joins || enterable(*to);
+        totals.join+=static_cast<Cost>(joins);
+        totals.handler+=static_cast<Cost>(!joins);
+    }
+}
+} // namespace
+
+void Branches::link(llvm::Function& function,const llvm::BlockFrequencyInfo& frequencies,Paths& totals) {
+    next_.clear();
+    for (BasicBlock& block : function) {
+        Instruction& end=*block.getTerminator();
+        if (block.isEHPad() || !branches(end)) continue;
+        BasicBlock* chosen=nullptr;
+        Cost most=0U;
+        Cost open=0U;
+        for (BasicBlock* to : llvm::successors(&block)) {
+            if (!enterable(*to) || (*to).getSinglePredecessor()!=&block) continue;
+            ++open;
+            const Cost visited=visits_of(*to,frequencies).parts;
+            // An equal estimate keeps the earlier successor.
+            if (chosen && visited<=most) continue;
+            chosen=to;
+            most=visited;
+        }
+        if (!chosen) continue;
+        next_.try_emplace(&block,chosen);
+        totals.passed_over+=open-1U;
+    }
+}
+
+void Branches::run(llvm::Function& function,const llvm::DataLayout& layout,Proofs& proofs,Paths& totals) {
+    link(function,proofs.frequencies(function),totals);
+    for (BasicBlock& head : function) {
+        if (head.isEHPad()) continue;
+        // A block that continues another path is not a head. A ring of such
+        // blocks has no way in and is left alone.
+        const BasicBlock* before=head.getSinglePredecessor();
+        if (before && next_.lookup(before)==&head) continue;
+        path_.assign(1U,&head);
+        while (BasicBlock* to=next_.lookup(path_.back())) {
+            if (path_.size()==block_limit) {
+                // The rest of a very long path starts again as its own.
+                ++totals.paths;
+                totals.blocks+=path_.size();
+                walk(layout,proofs,totals);
+                path_.clear();
+            }
+            path_.push_back(to);
+        }
+        ++totals.paths;
+        totals.blocks+=path_.size();
+        walk(layout,proofs,totals);
+    }
+}
+
+// Cuts the path at everything that must keep its place.
+void Branches::walk(const llvm::DataLayout& layout,Proofs& proofs,Paths& totals) {
+    const llvm::BlockFrequencyInfo& frequencies=proofs.frequencies(*(*path_.front()).getParent());
+    ops_.clear();
+    stretches_.clear();
+    operands_=0U;
+    for (std::size_t k=0U;k<path_.size();++k) {
+        BasicBlock& block=*path_[k];
+        const Visits visited=visits_of(block,frequencies);
+        BasicBlock::iterator at=block.begin();
+        while (at!=block.end()) {
+            // The window may move this instruction, so step past it first.
+            Instruction& op=*at;
+            ++at;
+            if (k && llvm::isa<llvm::PHINode>(op)) continue;
+            Op item=describe(op,layout);
+            const bool last=k+1U==path_.size();
+            if (op.isTerminator() && !last) {
+                item.kind=Kind::branch;
+                item.service=Service{};
+            }
+            const bool full=ops_.size()>=site_limit;
+            const bool open=item.kind!=Kind::fixed && item.kind!=Kind::call;
+            if (open && !(full && item.kind==Kind::branch)) {
+                if (full) {
+                    ++totals.ends.limit;
+                    close(op,visited,proofs,totals);
+                }
+                operands_+=op.getNumOperands();
+                ops_.push_back(item);
+                if (item.kind!=Kind::branch) continue;
+                const Index first=stretches_.empty()?0U:stretches_.back().last;
+                stretches_.push_back(Stretch{&op,first,static_cast<Index>(ops_.size()),visited});
+                continue;
+            }
+            if (!ops_.empty()) {
+                if (op.isTerminator()) count_stop(block,full || !last,totals.ends);
+                else count_end(op,totals.ends);
+            }
+            close(op,visited,proofs,totals);
+        }
+    }
+}
+
+// Everything collected so far is one window, and end stays behind it.
+void Branches::close(Instruction& end,const Visits visited,Proofs& proofs,Paths& totals) {
+    const Index n=static_cast<Index>(ops_.size());
+    const Index first=stretches_.empty()?0U:stretches_.back().last;
+    // Without later work there is nothing that could rise.
+    const bool spans=!stretches_.empty() && n>stretches_.front().last && admissible(n,operands_);
+    if (spans) {
+        stretches_.push_back(Stretch{&end,first,n,visited});
+        owner_.resize(n);
+        home_.resize(n);
+        planner_.begin(target,n);
+        for (Index block=0U;block<stretches_.size();++block) {
+            for (Index k=stretches_[block].first;k<stretches_[block].last;++k) {
+                owner_[k]=k;
+                home_[k]=block;
+                planner_.service(Site{k})=ops_[k].service;
+                planner_.home(Site{k},block);
+            }
+        }
+        llvm::Function& function=*end.getFunction();
+        binder_.bind(ops_,owner_,n,static_cast<Index>(operands_),proofs.aliases(function),totals.memory,planner_);
+        control(proofs,totals);
+        const stx_gate::Decision decision=planner_.settle();
+        const bool won=decision.verdict==stx_gate::Verdict::improved;
+        const stx_gate::Price& kept=won?decision.proposed:decision.before;
+        const stx_priroda::Budget limits=stx_priroda::budget(target);
+        totals.gate.note(decision);
+        totals.sites+=n;
+        totals.exits+=stretches_.size();
+        totals.constrained+=static_cast<Cost>(kept.peak.integer>limits.integer_values ||
+                                              kept.peak.vector>limits.vector_values);
+        const std::span<const Dates> before=planner_.exits_before();
+        const std::span<const Dates> after=planner_.exits_kept();
+        weigh(totals.weighted.before,before);
+        weigh(totals.weighted.committed,after);
+        for (std::size_t k=0U;k<before.size();++k) {
+            totals.exits_earlier+=static_cast<Cost>(after[k].minimum<before[k].minimum ||
+                                                    after[k].padded<before[k].padded);
+        }
+        if (won) commit(totals);
+    }
+    ops_.clear();
+    stretches_.clear();
+    operands_=0U;
+}
+
+// The first block of the window where LLVM allows this site to run.
+Index Branches::rise(const Index site,Proofs& proofs,Paths& totals) const {
+    const Index home=home_[site];
+    const Op& item=ops_[site];
+    // Arithmetic was only described as such if it is safe anywhere.
+    if (item.kind==Kind::arithmetic || !home) return 0U;
+    if (item.kind==Kind::store) {
+        ++totals.held_stores;
+        return home;
+    }
+    Index block=home;
+    while (block) {
+        // Ask at the first place in that block the window could put it.
+        const Instruction& place=*ops_[stretches_[block-1U].first].instruction;
+        if (!proofs.speculates(*item.instruction,place)) break;
+        --block;
+    }
+    totals.held_loads+=static_cast<Cost>(block==home);
+    return block;
+}
+
+void Branches::control(Proofs& proofs,Paths& totals) {
+    bool legal=true;
+    for (Index k=0U;k<ops_.size();++k) {
+        const Index home=home_[k];
+        const Index exit=stretches_[home].last-1U;
+        if (ops_[k].kind==Kind::branch) {
+            planner_.branch(Site{k});
+            if (home) legal=legal && planner_.require(Site{stretches_[home-1U].last-1U},Site{k},true);
+            continue;
+        }
+        // Nothing sinks below the branch that ends its block.
+        if (home+1U<stretches_.size()) legal=legal && planner_.require(Site{k},Site{exit},false);
+        const Index top=rise(k,proofs,totals);
+        if (top) legal=legal && planner_.require(Site{stretches_[top-1U].last-1U},Site{k},true);
+    }
+    if (!legal) llvm::report_fatal_error("invalid path edge");
+}
+
+// Every execution leaves the window once. Those that leave after a block
+// are the visits it has beyond the next block of the path.
+void Branches::weigh(Dates& total,const std::span<const Dates> exits) const {
+    constexpr Cost unit=256U;
+    Index unused=0U;
+    for (std::size_t k=0U;k<exits.size();++k) {
+        const Cost here=stretches_[k].visits.parts;
+        const Cost onward=k+1U<exits.size()?std::min(here,stretches_[k+1U].visits.parts):0U;
+        add(total.minimum,scale(exits[k].minimum*unit,Visits{here-onward}),unused);
+        add(total.padded,scale(exits[k].padded*unit,Visits{here-onward}),unused);
+    }
+}
+
+void Branches::commit(Paths& totals) {
+    ++totals.changed;
+    const std::span<const Index> route=planner_.route();
+    Index block=static_cast<Index>(stretches_.size()-1U);
+    Instruction* next=stretches_[block].end;
+    for (std::size_t j=route.size();j!=0U;--j) {
+        const Index site=route[j-1U];
+        Instruction& op=*ops_[site].instruction;
+        if (ops_[site].kind==Kind::branch) {
+            block=home_[site];
+            next=&op;
+            continue;
+        }
+        if (op.getNextNode()!=next) op.moveBefore((*next).getIterator());
+        next=&op;
+        if (home_[site]==block) continue;
+        if (home_[site]<block) llvm::report_fatal_error("work sank below a branch");
+        // This now runs on paths that never asked for it. LLVM's rule for
+        // that: a poison result is harmless while unused, so the flags may
+        // stay. Anything whose violation is undefined at once has to go,
+        // and so does a source line the program may not have reached.
+        op.dropUBImplyingAttrsAndMetadata();
+        op.updateLocationAfterHoist();
+        ++totals.risen;
+        totals.risen_loads+=static_cast<Cost>(ops_[site].kind==Kind::load);
+        // A single-entry PHI of a block now below is no name to use here.
+        for (llvm::Use& operand : op.operands()) {
+            const llvm::Value* source=original(operand.get());
+            if (source!=operand.get()) operand.set(const_cast<llvm::Value*>(source));
+        }
+    }
+}
+} // namespace stx_boot

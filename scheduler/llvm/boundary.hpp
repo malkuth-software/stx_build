@@ -29,6 +29,9 @@ struct Outcome {
     unsigned signals{};
     unsigned strays{};
     bool priced{};
+    // The picks as made would not have been accepted against the incoming
+    // order. Only a strayed region can end up here.
+    bool broke_rule{};
 };
 void report(const Outcome& outcome) noexcept;
 } // namespace stx_llvm

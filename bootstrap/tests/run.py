@@ -16,6 +16,7 @@ import sys
 
 sys.dont_write_bytecode=True
 import memory
+import paths
 
 ROOT=Path(__file__).resolve().parents[1]
 ADAPTER=ROOT.parent/'scheduler/llvm'
@@ -98,7 +99,7 @@ def ledger(data,name):
     require(g['relieved']<=g['improved'] and g['same_order']<=g['equal'],name+' classes')
     if 'changed' in data: require(data['changed']==g['improved'],name+' changed an order without a win')
     for clock in ('lower','upper'):
-        require(g['committed'][clock]<=g['before'][clock],name+' '+clock+' cost rose')
+        require(g['committed'][clock]<=g['before'][clock]+g['restored_cost'][clock],name+' '+clock+' cost rose')
 
 
     if 'memory' in data:
@@ -162,6 +163,70 @@ def overlap(bench,ir):
     print('memory',moved,'of',len(names),'functions reordered',
           json.dumps({k:record[k] for k in ('macro','stall')}))
     return names
+
+
+def placed(path):
+    out={}
+    for name,lines in bodies(path.read_text()).items():
+        block=''
+        for line in lines:
+            label=re.match(r'([\w.]+):',line)
+            if label: block=label[1]
+            made=re.match(r'\s+(%[\w.]+) = ',line)
+            if made: out[name,made[1]]=(block,line)
+    return out
+
+
+def branches(bench,ir,tool):
+    names,text=paths.module(20261223,500)
+    source=bench.work/'paths.ll'
+    source.write_text(text)
+    plain,_=bench.shape(ir,source,'paths-plain',shaping=False)
+    first,record=bench.shape(ir,source,'paths-shaped')
+    again,other=bench.shape(ir,source,'paths-again')
+    require(first.read_bytes()==again.read_bytes() and record==other,'paths two runs differ')
+    b=record['branches']
+    ledger(b,'branches')
+    require(b['gate']['restored']==0,'registers paid for an exit')
+    require(b['risen_loads'] and b['risen']>b['risen_loads'] and b['held_loads'],'no work rose, or no load was held')
+    require(all(b['ends'][k] for k in ('call','join','leaves')),'path ends')
+    for clock in ('lower','upper'):
+        w=b['weighted_x256']
+        require(w['committed'][clock]<=w['before'][clock],'an exit paid for another')
+    # Nothing is copied, added or lost, in any function.
+    def shape_of(path):
+        return {n:(len(lines),sum(x.endswith(':') or bool(re.match(r'\w+:',x)) for x in lines),
+                   [x for x in lines if ORDERED.search(x)]) for n,lines in bodies(path.read_text()).items()}
+    require(shape_of(plain)==shape_of(first),'a block or an operation was copied')
+    # An operation in a new block may not keep a promise that is undefined
+    # to break. !range only yields poison and may stay.
+    before,after=placed(plain),placed(first)
+    rose=[k for k in before if after[k][0]!=before[k][0]]
+    # Sinking also changes blocks, and its work may rise again.
+    require(abs(len(rose)-b['risen'])<=record['sunk'],'risen count')
+    require(any('!noundef' in before[k][1] for k in rose),'no promise was at stake')
+    require(not any('!noundef' in after[k][1] for k in rose),'a promise rose above its branch')
+    code=bench.work/'paths-driver.cpp'
+    code.write_text(paths.driver(names))
+    def rename(path):
+        out=path.with_name(path.stem+'-renamed.ll')
+        out.write_text(re.sub(r'@(path\d+|touch)\(',r'@shaped_\1(',path.read_text()))
+        return out
+    def one(path):
+        obj=path.with_suffix('.o')
+        run([bench.cxx,'--target=x86_64-unknown-linux-gnu','-Wno-override-module','-O1',
+             *(['-std=c++20'] if path.suffix=='.cpp' else []),'-c',path,'-o',obj])
+        return obj
+    base,moved,main_object=bench.pool.map(one,(plain,rename(first),code))
+    program=bench.work/'paths-answers'
+    run([bench.cxx,base,moved,main_object,'-o',program])
+    print(run([program]).decode(),end='')
+    # The same shaped module again, through the machine stage.
+    live,_,_=bench.generate(tool,'x86_64-unknown-linux-gnu','x86-64',rename(first),'paths-machine','live')
+    program=bench.work/'paths-machine-answers'
+    run([bench.cxx,base,live,main_object,'-o',program])
+    print('x86-64',run([program]).decode(),end='')
+    print('branches',json.dumps(b))
 
 
 FREQUENCY='''target triple = "aarch64-unknown-linux-gnu"
@@ -252,7 +317,7 @@ def machine(bench,tool,names):
         for record in live[1]:
             ledger(record['machine'],cpu)
             m=record['machine']
-            require(m['strayed_dearer']==0,cpu+' a strayed region cost more')
+            require(m['strayed_broke_rule']==0,cpu+' a strayed region broke the rule')
             print(cpu,json.dumps(dict(m,macro=record['macro']['gate'],stall=record['stall']['gate'])))
     # The machine stage alone, executed on this host against stock LLVM.
     base,_,_=bench.generate(tool,'x86_64-unknown-linux-gnu','x86-64',plain,'machine-stock','off')
@@ -265,7 +330,7 @@ def main(a):
     bench=Bench(a)
     core=[bench.core/'src'/f for f in ('encoder.cpp','ready.cpp','residency.cpp')]
     bridge=ADAPTER/'ready_bridge.cpp'
-    boot=[ROOT/'llvm'/f for f in ('network.cpp','proofs.cpp','windows.cpp','shaper.cpp')]
+    boot=[ROOT/'llvm'/f for f in ('network.cpp','proofs.cpp','binder.cpp','windows.cpp','branches.cpp','shaper.cpp')]
     tests=ROOT/'tests'
     made=bench.compile([*core,ADAPTER/'gate.cpp',bridge,*boot,*[tests/f for f in ('network.cpp','gate.cpp','ir.cpp','machine.cpp')]])
     engine=[made[f] for f in core]+[made[ADAPTER/'gate.cpp']]
@@ -291,6 +356,7 @@ def main(a):
     frequency(bench,ir)
     names=overlap(bench,ir)
     machine(bench,program,names)
+    branches(bench,ir,program)
     print('all checks passed')
 
 

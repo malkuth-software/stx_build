@@ -8,6 +8,7 @@
 #include <llvm/Analysis/TargetLibraryInfo.h>
 #include <llvm/Analysis/TargetTransformInfo.h>
 #include <llvm/Analysis/TypeBasedAliasAnalysis.h>
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/PassInstrumentation.h>
 
@@ -48,6 +49,14 @@ Proofs::Proofs() {
 
 llvm::AAResults& Proofs::aliases(llvm::Function& function) {
     return manager_.getResult<llvm::AAManager>(function);
+}
+
+bool Proofs::speculates(const llvm::Instruction& op,const llvm::Instruction& place) {
+    // The manager's interface is not const. Nothing is changed here.
+    llvm::Function& function=const_cast<llvm::Function&>(*op.getFunction());
+    return llvm::isSafeToSpeculativelyExecute(&op,&place,&manager_.getResult<llvm::AssumptionAnalysis>(function),
+        &manager_.getResult<llvm::DominatorTreeAnalysis>(function),
+        &manager_.getResult<llvm::TargetLibraryAnalysis>(function));
 }
 
 const llvm::BlockFrequencyInfo& Proofs::frequencies(llvm::Function& function) {

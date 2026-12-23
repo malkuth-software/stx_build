@@ -26,9 +26,9 @@ struct Price {
     Pressure peak{};
 };
 
-// Relative to the order being replaced. A live-value rise is a peak above
-// both the budget and the earlier peak. A live-value fall is a smaller
-// excess over the budget, because a value within the budget costs nothing.
+// Relative to the order being replaced. Live values are judged in each
+// register bank by their excess over the budget. Within the budget a peak
+// costs nothing, so there it may rise freely and a fall gains nothing.
 struct Movement {
     bool lower_rose{};
     bool upper_rose{};
@@ -36,17 +36,27 @@ struct Movement {
     bool lower_fell{};
     bool upper_fell{};
     bool live_fell{};
+    // The old order needed registers that do not exist, and this one does
+    // not. That wins whatever the times say, because the old time was not
+    // a real one. Never set for a window with several exits, where one
+    // path would pay for another.
+    bool restored{};
 };
 
 enum class Verdict : std::uint8_t { improved, equal, rejected };
 
-// bounded is false when something inside has no known upper cost. Then
-// the padded clock covers only the known part. It still may not rise,
-// but its fall is no evidence of an improvement.
+// bounded is false when something inside has no known upper cost. Then the
+// padded finish carries a stated long delay in its place. It still may not
+// rise, but its fall is no evidence of an improvement.
 [[nodiscard]] Movement compare(const Price& before,const Price& after,
                                const Budget& limits,bool bounded) noexcept;
 [[nodiscard]] Verdict judge(const Movement& movement) noexcept;
+// Every cost that moved on either side moved in the whole.
+void merge(Movement& whole,const Movement& part) noexcept;
 
+// before and proposed are the costs at the last exit. movement covers every
+// exit, so an improved verdict means that no exit got later. proposed is
+// the best order found, or the first one tried if none won.
 struct Decision {
     Price before{};
     Price proposed{};
@@ -59,7 +69,8 @@ struct Decision {
 
 // The headroom measurement of one phase. Every window with at least two
 // sites is counted once, in exactly one of improved, equal and rejected.
-// Single-site windows have one possible order and are listed apart.
+// Single-site windows have one possible order and are listed apart. The
+// padded sums leave out windows whose upper cost is unknown.
 struct Record {
     Tick windows{};
     Tick improved{};
@@ -71,6 +82,10 @@ struct Record {
     Tick rejected_lower{};
     Tick rejected_upper{};
     Tick rejected_live{};
+    // Wins that brought live values back within the budget although a time
+    // rose, and the ticks they added.
+    Tick restored{};
+    Dates restored_cost{};
     Dates before{};
     Dates proposed{};
     Dates committed{};
@@ -97,7 +112,16 @@ public:
     // A call: it starts after everything issued before it has finished,
     // and nothing after it starts before it returns. Costs add in sequence.
     void drain(Site site) noexcept;
-    void unbounded() noexcept { bounded_=false; }
+    // A branch: nothing after it starts until it is resolved, but earlier
+    // work may still be running. The caller adds the edges that keep work
+    // from sinking below it, and from rising above it without a proof.
+    void branch(Site site) noexcept;
+    // The block a site came from, numbered along the path. The exit of a
+    // block waits for its own work and all earlier work. Work that rose
+    // from a later block costs the exit its issue slots and nothing else.
+    void home(Site site,Count block);
+    // A site with no known upper cost. Its row gives the known part.
+    void unbounded(Site site) noexcept;
     void group(Site site,Count cluster) noexcept { nodes_[site.index].cluster=cluster; }
 
     [[nodiscard]] Decision settle();
@@ -105,6 +129,14 @@ public:
     [[nodiscard]] Price incoming();
     // Any complete legal order of the window last described.
     [[nodiscard]] Price price(std::span<const Count> order);
+    // Costs at each exit: of the incoming order, and of the order kept.
+    [[nodiscard]] std::span<const Dates> exits_before() const & noexcept { return before_; }
+    std::span<const Dates> exits_before() const && =delete;
+    [[nodiscard]] std::span<const Dates> exits_kept() const & noexcept { return best_exits_; }
+    std::span<const Dates> exits_kept() const && =delete;
+    // Costs at each exit of the order priced last.
+    [[nodiscard]] std::span<const Dates> exits() const & noexcept { return exits_; }
+    std::span<const Dates> exits() const && =delete;
     // Register-ticks held by the order priced last.
     [[nodiscard]] stx_priroda::dispatch::Holding holding() const noexcept { return ledger_.cost(); }
     [[nodiscard]] std::span<const Count> route() const & noexcept { return route_; }
@@ -115,25 +147,42 @@ private:
         Count dependencies{};
         Count waiting{};
         Count cluster{absent};
+        Count home{};
         bool drains{};
+        bool branches{};
+        bool endless{};
     };
     struct Edge {
         Count target{};
         Count next{};
         bool completion{};
     };
+    struct Offer {
+        stx_priroda::dispatch::Priority priority{};
+        Count home{};
+    };
+    // What the current tick already holds.
+    struct Tock {
+        Tick at{};
+        Count used{};
+    };
     std::vector<ReadyRow> rows_{};
     std::vector<Node> nodes_{};
     std::vector<Edge> edges_{};
     std::vector<Count> ready_{};
     std::vector<Count> route_{};
+    std::vector<Count> best_{};
+    std::vector<Dates> exits_{};
+    std::vector<Dates> before_{};
+    std::vector<Dates> best_exits_{};
     // described_ is never issued from, so each order starts from the same
     // values. ledger_ is the working copy of the order being priced.
     Residency described_{};
     Residency ledger_{};
     Dates barrier_{};
     Architecture target_{};
-    bool drains_{};
+    bool holds_{};
+    Count homes_{1U};
     bool bounded_{true};
     bool started_{};
 
@@ -141,8 +190,23 @@ private:
     void arrive(stx_priroda::dispatch::Ready& clock,Site site) const noexcept;
     void issue(stx_priroda::dispatch::Ready& clock,Site site) noexcept;
     void restart();
-    [[nodiscard]] Price propose(Count& choices);
-    [[nodiscard]] stx_priroda::dispatch::Priority offer(
-        const stx_priroda::dispatch::Ready& clock,Site site,Count previous) const noexcept;
+    [[nodiscard]] Price total();
+    [[nodiscard]] Movement against(const Price& before,std::span<const Dates> exits,
+                                   const Price& after) const;
+    void stand_in();
+
+    // The one place that asks for an order. Leaves a complete legal order
+    // of the described window in route_ and adds its real choices. It reads
+    // rows_, nodes_, edges_ and described_ and decides nothing about
+    // whether the order is kept, so another engine can take its place.
+    // A window with several blocks asks twice. The first time, work from a
+    // later block takes only slots that nothing earlier can use.
+    void ask(bool own_block_first,Count& choices);
+    [[nodiscard]] Offer offer(const stx_priroda::dispatch::Ready& clock,Site site,Count previous) const noexcept;
+    [[nodiscard]] static bool preferred(const Offer& a,const Offer& b,bool own_block_first) noexcept;
+    [[nodiscard]] std::size_t choose(const stx_priroda::dispatch::Ready& clock,bool own_block_first,
+                                     Count previous,std::size_t except) const noexcept;
+    [[nodiscard]] std::size_t fill(const stx_priroda::dispatch::Ready& clock,bool own_block_first,
+                                   Count previous,std::size_t chosen,Tock& tock) const noexcept;
 };
 } // namespace stx_gate

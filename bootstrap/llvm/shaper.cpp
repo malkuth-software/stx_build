@@ -1,7 +1,7 @@
 #include "shaper.hpp"
 #include "index.hpp"
 #include <boundary.hpp>
-#include "proofs.hpp"
+#include "branches.hpp"
 #include "windows.hpp"
 #include <llvm/CodeGen/MachineBasicBlock.h>
 #include <llvm/IR/CFG.h>
@@ -26,11 +26,11 @@ using llvm::Instruction;
 using stx_llvm::Hints;
 
 // Regions that LLVM's queue kept from following their route. Those that
-// ended up dearer than the incoming order broke the rule, and are named.
+// would have been refused against their incoming order are named.
 struct Strays {
     Cost regions{};
     Cost picks{};
-    Cost dearer{};
+    Cost broke_rule{};
 };
 
 struct Report {
@@ -67,6 +67,7 @@ struct Report {
     Metrics macro{};
     Metrics stall{};
     Sinking branches{};
+    Paths paths{};
     stx_gate::Record machine{};
     stx_priroda::dispatch::Dates final{};
     Strays strays{};
@@ -81,7 +82,9 @@ void print(llvm::raw_ostream& out,const stx_gate::Record& data) {
        <<",\"rejected\":"<<data.rejected<<",\"same_order\":"<<data.same_order
        <<",\"relieved\":"<<data.relieved<<",\"unbounded\":"<<data.unbounded
        <<",\"rejected_lower\":"<<data.rejected_lower<<",\"rejected_upper\":"<<data.rejected_upper
-       <<",\"rejected_live\":"<<data.rejected_live<<",\"singles\":"<<data.singles;
+       <<",\"rejected_live\":"<<data.rejected_live<<",\"restored\":"<<data.restored
+       <<",\"singles\":"<<data.singles;
+    print(out,"restored_cost",data.restored_cost);
     print(out,"before",data.before);
     print(out,"proposed",data.proposed);
     print(out,"committed",data.committed);
@@ -95,6 +98,26 @@ void print(llvm::raw_ostream& out,const Memory& data) {
        <<",\"kept_call\":"<<data.kept_call<<",\"kept_limit\":"<<data.kept_limit
        <<",\"fence_ordered\":"<<data.fence_ordered<<",\"fence_unsized\":"<<data.fence_unsized
        <<",\"fence_call\":"<<data.fence_call<<",\"fence_effect\":"<<data.fence_effect<<"}";
+}
+
+void print(llvm::raw_ostream& out,const Paths& data) {
+    const Ends& ends=data.ends;
+    out<<"{\"paths\":"<<data.paths<<",\"blocks\":"<<data.blocks<<",\"passed_over\":"<<data.passed_over
+       <<",\"sites\":"<<data.sites<<",\"exits\":"<<data.exits<<",\"exits_earlier\":"<<data.exits_earlier
+       <<",\"changed\":"<<data.changed<<",\"risen\":"<<data.risen<<",\"risen_loads\":"<<data.risen_loads
+       <<",\"held_loads\":"<<data.held_loads<<",\"held_stores\":"<<data.held_stores
+       <<",\"constrained\":"<<data.constrained
+       <<",\"ends\":{\"call\":"<<ends.call<<",\"ordered\":"<<ends.ordered<<",\"effect\":"<<ends.effect
+       <<",\"marker\":"<<ends.marker<<",\"opaque\":"<<ends.opaque<<",\"join\":"<<ends.join
+       <<",\"handler\":"<<ends.handler<<",\"leaves\":"<<ends.leaves<<",\"jump\":"<<ends.jump
+       <<",\"limit\":"<<ends.limit<<"},\"gate\":";
+    print(out,data.gate);
+    out<<",\"weighted_x256\":{\"windows\":"<<data.gate.windows;
+    print(out,"before",data.weighted.before);
+    print(out,"committed",data.weighted.committed);
+    out<<"},\"memory\":";
+    print(out,data.memory);
+    out<<"}";
 }
 
 void print(llvm::raw_ostream& out,const Metrics& data) {
@@ -145,11 +168,13 @@ void deliver(const Report& report) {
     print(out,report.macro);
     out<<",\"stall\":";
     print(out,report.stall);
+    out<<",\"branches\":";
+    print(out,report.paths);
     out<<",\"machine\":{\"gate\":";
     print(out,report.machine);
     print(out,"final",report.final);
     out<<",\"strayed_regions\":"<<report.strays.regions<<",\"strayed_picks\":"<<report.strays.picks
-       <<",\"strayed_dearer\":"<<report.strays.dearer<<"}}\n";
+       <<",\"strayed_broke_rule\":"<<report.strays.broke_rule<<"}}\n";
     out.close();
     if (out.has_error()) llvm::report_fatal_error("cannot finish bootstrap counters");
 }
@@ -203,6 +228,7 @@ struct Engine {
     std::vector<Op> ops{};
     Windows windows{};
     Proofs proofs{};
+    Branches paths_beyond{};
 
     void load() {
         const char* path=std::getenv("STX_NESTED");
@@ -367,7 +393,7 @@ struct Engine {
         Definition& def=functions[node.id];
         Function& body=*def.body;
         Result result{};
-        const Cost moves=report.macro.changed+report.stall.changed+report.branches.delayed;
+        const Cost moves=report.macro.changed+report.stall.changed+report.branches.delayed+report.paths.changed;
         const bool skip=body.hasFnAttribute(llvm::Attribute::OptimizeNone) ||
                         body.hasFnAttribute(llvm::Attribute::Naked);
         llvm::AAResults& aliases=proofs.aliases(body);
@@ -420,8 +446,9 @@ struct Engine {
             const Index tail=std::max(boundary,std::min(3U,inner.downstream));
             if (local) mark(block,Hints{static_cast<Index>(delay),tail});
         }
+        if (!skip) paths_beyond.run(body,layout,proofs,report.paths);
         proofs.retire(body);
-        const Cost after=report.macro.changed+report.stall.changed+report.branches.delayed;
+        const Cost after=report.macro.changed+report.stall.changed+report.branches.delayed+report.paths.changed;
         result.changed=after!=moves;
         report.scheduled+=static_cast<Cost>(result.changed);
         return result;
@@ -530,7 +557,7 @@ void report(const Outcome& outcome) noexcept {
     const stx_priroda::dispatch::Dates& old=outcome.decision.before.finish;
     report.final.minimum+=made.minimum;
     report.final.padded+=made.padded;
-    report.strays.dearer+=static_cast<Cost>(made.minimum>old.minimum || made.padded>old.padded);
+    report.strays.broke_rule+=static_cast<Cost>(outcome.broke_rule);
     if (outcome.nodes==1U) report.machine.note_single(old);
     else report.machine.note(outcome.decision);
 }

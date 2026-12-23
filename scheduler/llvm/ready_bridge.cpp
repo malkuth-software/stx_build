@@ -404,8 +404,14 @@ void Region::finish() {
         const bool complete=state.picked.size()==owner_.SUnits.size();
         Outcome outcome{state.decision,won?state.decision.proposed:state.decision.before,
                         static_cast<unsigned>(owner_.SUnits.size()),state.count.picks,state.count.choices,
-                        state.count.changed_first,state.count.signals,state.count.strays,priced};
-        if (priced && state.count.strays && complete) outcome.final=state.planner.price(state.picked);
+                        state.count.changed_first,state.count.signals,state.count.strays,priced,false};
+        if (priced && state.count.strays && complete) {
+            outcome.final=state.planner.price(state.picked);
+            const bool arm=owner_.MF.getTarget().getTargetTriple().isAArch64();
+            const Budget limits=budget(arm?Architecture::arm64:Architecture::x86_64);
+            const stx_gate::Movement moved=stx_gate::compare(state.decision.before,outcome.final,limits,true);
+            outcome.broke_rule=stx_gate::judge(moved)==stx_gate::Verdict::rejected;
+        }
         report(outcome);
     }
     if (!state.log) return;

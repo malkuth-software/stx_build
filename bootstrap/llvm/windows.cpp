@@ -1,9 +1,6 @@
 #include "windows.hpp"
-#include <stx_priroda/dispatch.hpp>
-#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/Config/llvm-config.h>
 #include <llvm/IR/CFG.h>
-#include <llvm/IR/IntrinsicInst.h>
 #include <llvm/Support/ErrorHandling.h>
 #include <algorithm>
 #include <array>
@@ -13,50 +10,8 @@ namespace stx_boot {
 namespace {
 using namespace stx_priroda::dispatch;
 using llvm::Instruction;
-using llvm::Value;
-using stx_priroda::Architecture;
 using stx_priroda::Budget;
 using stx_priroda::Tick;
-constexpr Architecture target=Architecture::arm64;
-
-[[nodiscard]] Bank bank(const Value& value) {
-    const llvm::Type& type=*value.getType();
-    if (type.isIntegerTy() || type.isPointerTy()) return Bank::integer;
-    if (type.isVectorTy() || type.isFloatingPointTy()) return Bank::vector;
-    return Bank::unknown;
-}
-
-[[nodiscard]] Service transform(const Instruction& op) {
-    switch (op.getOpcode()) {
-    case Instruction::Mul:
-    case Instruction::FMul: return Service{Lane::product,3U,0U,0U};
-    case Instruction::UDiv:
-    case Instruction::SDiv:
-    case Instruction::URem:
-    case Instruction::SRem:
-    case Instruction::FDiv: return Service{Lane::product,12U,0U,0U};
-    default: return Service{};
-    }
-}
-
-[[nodiscard]] Op transfer(Instruction& instruction,llvm::Type* type,
-                          const llvm::DataLayout& layout,const bool store) {
-    const llvm::TypeSize size=layout.getTypeStoreSize(type);
-    if (size.isScalable()) return Op{&instruction};
-    const Cost bytes=size.getFixedValue();
-    if (!bytes || bytes>Cost{maximum_delay}*16U) return Op{&instruction};
-    const Index lines=static_cast<Index>(1U+(bytes-1U)/64U);
-    const Index charge=store?lines:4U*lines;
-    const Index padding=store?0U:lines;
-    const Kind kind=store?Kind::store:Kind::load;
-    return Op{&instruction,kind,Service{Lane::memory,charge,padding,0U}};
-}
-
-[[nodiscard]] bool admissible(const Cost length,const Cost operands) {
-    const bool fits=length<=stx_priroda::maximum_sites && operands+2U*length<=stx_priroda::maximum_operands &&
-                    operands+2U*length<=edge_limit;
-    return fits;
-}
 
 void join(stx_gate::Price& total,const stx_gate::Price& next) {
     total.finish.minimum+=next.finish.minimum;
@@ -64,23 +19,6 @@ void join(stx_gate::Price& total,const stx_gate::Price& next) {
     total.peak.integer=std::max(total.peak.integer,next.peak.integer);
     total.peak.vector=std::max(total.peak.vector,next.peak.vector);
     total.peak.unresolved=std::max(total.peak.unresolved,next.peak.unresolved);
-}
-
-// Whether the proof of independence rests on the access types alone.
-[[nodiscard]] bool typed(llvm::BatchAAResults& proofs,llvm::MemoryLocation first,llvm::MemoryLocation second) {
-    if (!first.AATags.TBAA || !second.AATags.TBAA) return false;
-    first.AATags.TBAA=nullptr;
-    second.AATags.TBAA=nullptr;
-    const bool needed=proofs.alias(first,second)!=llvm::AliasResult::NoAlias;
-    return needed;
-}
-
-void classify(const Instruction& op,Memory& totals) {
-    if (!op.mayReadOrWriteMemory()) return;
-    if (llvm::isa<llvm::CallBase>(op) && !llvm::isa<llvm::IntrinsicInst>(op)) ++totals.fence_call;
-    else if (op.isVolatile() || op.isAtomic()) ++totals.fence_ordered;
-    else if (llvm::isa<llvm::LoadInst,llvm::StoreInst>(op)) ++totals.fence_unsized;
-    else ++totals.fence_effect;
 }
 
 void weigh(Dates& total,const Dates& cost,const Visits visits) {
@@ -97,32 +35,6 @@ void weigh(Dates& total,const Dates& cost,const Visits visits) {
     return private_value;
 }
 } // namespace
-
-bool movable(const Instruction& op) {
-    if (!(op.isBinaryOp() || op.isCast() || llvm::isa<llvm::CmpInst,llvm::GetElementPtrInst,
-          llvm::SelectInst,llvm::ExtractValueInst,llvm::InsertValueInst,
-          llvm::ExtractElementInst,llvm::InsertElementInst,llvm::ShuffleVectorInst>(op))) return false;
-    const bool safe=!op.mayReadOrWriteMemory() && !op.mayHaveSideEffects() &&
-                    llvm::isSafeToSpeculativelyExecute(&op);
-    return safe;
-}
-
-Op describe(Instruction& instruction,const llvm::DataLayout& layout) {
-    if (llvm::LoadInst* load=llvm::dyn_cast<llvm::LoadInst>(&instruction)) {
-        if ((*load).isSimple()) return transfer(instruction,(*load).getType(),layout,false);
-    } else if (llvm::StoreInst* store=llvm::dyn_cast<llvm::StoreInst>(&instruction)) {
-        if ((*store).isSimple()) return transfer(instruction,(*(*store).getValueOperand()).getType(),layout,true);
-    } else if (llvm::CallInst* call=llvm::dyn_cast<llvm::CallInst>(&instruction)) {
-        const llvm::Function* child=(*call).getCalledFunction();
-        if (child && !(*child).isIntrinsic() && !(*call).isInlineAsm() && !(*call).isTailCall() &&
-            !(*call).isConvergent() && !(*call).hasOperandBundles() && !(*call).doesNotReturn() &&
-            !(*call).hasFnAttr(llvm::Attribute::ReturnsTwice) && (*call).doesNotThrow())
-            return Op{&instruction,Kind::call};
-    } else if (movable(instruction)) {
-        return Op{&instruction,Kind::arithmetic,transform(instruction)};
-    }
-    return Op{&instruction};
-}
 
 // A pure value needed exclusively in one branch may be computed at
 // that branch's entry. Require one incoming edge, no PHI use and no
@@ -192,6 +104,8 @@ void Windows::sink(llvm::Function& function,const llvm::DataLayout& layout,llvm:
         // The path that skips the work sees the first block alone. Each
         // path that reaches it pays for both blocks, one after the other.
         decision.movement=stx_gate::compare(decision.before,decision.proposed,limits,true);
+        // One path may not pay for another, not even with registers.
+        decision.movement.restored=false;
         const stx_gate::Price intact=decision.before;
         for (Index side=0U;side<next.size();++side) {
             if (!touched[side]) continue;
@@ -246,106 +160,7 @@ void Windows::partition(const std::span<Op> block,const Phase phase) {
         planner_.service(Site{j})=combined;
         const Op& head=block[group.first];
         if (head.kind==Kind::call) planner_.drain(Site{j});
-        if (!head.bounded) planner_.unbounded();
-    }
-}
-
-void Windows::edge(const Index from,const Index to) {
-    if (from==absent || from==to) return;
-    if (!planner_.require(Site{from},Site{to},true)) llvm::report_fatal_error("invalid region edge");
-}
-
-// Something outside the window may still read this value afterwards. A
-// reader that in fact came earlier only adds the same slot to every order.
-bool Windows::escapes(const Value& value) const {
-    for (const llvm::User* user : value.users()) {
-        if (!positions_.contains(user)) return true;
-    }
-    return false;
-}
-
-void Windows::values(const std::span<Op> block,const Index operands) {
-    stx_priroda::dispatch::Residency& ledger=planner_.values();
-    const Index n=static_cast<Index>(jobs_.size());
-    definitions_.clear();
-    positions_.clear();
-    ledger.reset(target,n,operands+static_cast<Index>(block.size()));
-    for (Index i=0;i<block.size();++i) {
-        const Instruction& op=*block[i].instruction;
-        positions_.try_emplace(&op,i);
-        if ((*op.getType()).isVoidTy()) continue;
-        const Index job=owner_[i];
-        const Version value=ledger.define(Site{job},bank(op));
-        definitions_.try_emplace(&op,Identity{job,value});
-    }
-    for (Index i=0;i<block.size();++i) {
-        const Instruction& op=*block[i].instruction;
-        const Index job=owner_[i];
-        for (const llvm::Use& arg : op.operands()) {
-            const Value* value=arg.get();
-            if (!llvm::isa<Instruction,llvm::Argument>(value)) continue;
-            llvm::DenseMap<const Value*,Identity>::iterator it=definitions_.find(value);
-            if (it==definitions_.end()) {
-                const Version id=ledger.incoming(bank(*value));
-                if (escapes(*value)) ledger.retain(id);
-                it=definitions_.try_emplace(value,Identity{absent,id}).first;
-            }
-            const Identity ref=(*it).second;
-            if (ref.group==job) continue;
-            edge(ref.group,job);
-            ledger.read(Site{job},ref.value);
-        }
-        if (!(*op.getType()).isVoidTy() && escapes(op)) ledger.retain(definitions_.lookup(&op).value);
-    }
-}
-
-// Everything so far stays before this access, and everything later stays
-// after it.
-void Windows::wall(const Index job,Cost& kept) {
-    for (const Access& earlier : accesses_) edge(earlier.job,job);
-    kept+=accesses_.size();
-    accesses_.clear();
-}
-
-// All queries for the window finish here, before anything in it moves.
-void Windows::index(const std::span<Op> block,const Index operands,llvm::AAResults& aliases,Memory& totals) {
-    values(block,operands);
-    accesses_.clear();
-    llvm::BatchAAResults proofs(aliases);
-    Index barrier=absent;
-    bool called=false;
-    for (Index i=0;i<block.size();++i) {
-        const Op& item=block[i];
-        const Index job=owner_[i];
-        if (item.kind==Kind::arithmetic) continue;
-        if (barrier!=absent) {
-            edge(barrier,job);
-            totals.kept_call+=static_cast<Cost>(called);
-            totals.kept_limit+=static_cast<Cost>(!called);
-        }
-        const bool call=item.kind==Kind::call;
-        if (call || accesses_.size()==alias_limit) {
-            wall(job,call?totals.kept_call:totals.kept_limit);
-            barrier=job;
-            called=call;
-            continue;
-        }
-        const Access here{llvm::MemoryLocation::get(item.instruction),job,item.kind==Kind::store};
-        for (const Access& earlier : accesses_) {
-            // Two ordinary reads never constrain each other.
-            if (!earlier.writes && !here.writes) continue;
-            const llvm::AliasResult answer=proofs.alias(earlier.where,here.where);
-            if (answer==llvm::AliasResult::NoAlias) {
-                ++totals.cleared;
-                totals.cleared_by_type+=static_cast<Cost>(typed(proofs,earlier.where,here.where));
-                continue;
-            }
-            const bool must=answer==llvm::AliasResult::MustAlias;
-            totals.kept_must+=static_cast<Cost>(must);
-            totals.kept_may+=static_cast<Cost>(!must);
-            edge(earlier.job,job);
-        }
-        accesses_.push_back(here);
+        if (!head.bounded) planner_.unbounded(Site{j});
     }
 }
 
@@ -374,7 +189,7 @@ stx_gate::Price Windows::measure(llvm::BasicBlock& block,const llvm::DataLayout&
         if (!length || !admissible(length,names)) continue;
         const std::span<Op> window=items.subspan(first,length);
         partition(window,Phase::stalls);
-        index(window,static_cast<Index>(names),aliases,unused);
+        binder_.bind(window,owner_,static_cast<Index>(jobs_.size()),static_cast<Index>(names),aliases,unused,planner_);
         join(total,planner_.incoming());
     }
     return total;
@@ -441,7 +256,8 @@ Exposure Windows::run(const std::span<Op> block,const Phase phase,llvm::AAResult
             continue;
         }
         partition(window,phase);
-        index(window,static_cast<Index>(operands),aliases,totals.memory);
+        binder_.bind(window,owner_,static_cast<Index>(jobs_.size()),static_cast<Index>(operands),aliases,
+                     totals.memory,planner_);
         const stx_gate::Decision decision=planner_.settle();
         const bool won=decision.verdict==stx_gate::Verdict::improved;
         const stx_gate::Price& kept=won?decision.proposed:decision.before;

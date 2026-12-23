@@ -19,6 +19,12 @@ public:
     Proofs(const Proofs&)=delete;
     Proofs& operator=(const Proofs&)=delete;
     [[nodiscard]] llvm::AAResults& aliases(llvm::Function& function);
+    // Whether running op at place is safe even if the program would never
+    // have reached op from there. For a load that includes a proof that its
+    // whole address range is dereferenceable at place. The caller still
+    // answers for writes in between, and must drop what LLVM's
+    // dropUBImplyingAttrsAndMetadata drops when it moves op.
+    [[nodiscard]] bool speculates(const llvm::Instruction& op,const llvm::Instruction& place);
     // Branch weights where a profile gave them, LLVM's static estimate
     // elsewhere. LLVM computes both in integers.
     [[nodiscard]] const llvm::BlockFrequencyInfo& frequencies(llvm::Function& function);
