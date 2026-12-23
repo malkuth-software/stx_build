@@ -134,8 +134,8 @@ struct Record {
     Tick evictions_committed{};
     Tick strides_before{};
     Tick strides_committed{};
-    // Wins that brought live values back within the budget although a time
-    // rose, and the ticks they added.
+    // Wins where a finish rose, because live values came back within the
+    // budget or fewer were evicted, and the ticks that added.
     Tick restored{};
     Dates restored_cost{};
     Dates before{};

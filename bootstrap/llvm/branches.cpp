@@ -4,6 +4,7 @@
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/Support/ErrorHandling.h>
 #include <algorithm>
+#include <iterator>
 
 namespace stx_boot {
 namespace {

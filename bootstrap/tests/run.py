@@ -66,10 +66,10 @@ class Bench:
         run([self.cxx,*self.sanitize,*self.runtime,*objects,*(self.link if llvm else []),'-o',out])
         return out
 
-    def shape(self,tool,module,tag,shaping=True):
+    def shape(self,tool,module,tag,shaping=True,study=''):
         folder=self.work/('records-'+tag)
         folder.mkdir()
-        env=dict(os.environ,STX_SHAPING='on' if shaping else 'off',STX_NESTED=str(self.work/'empty.bin'),STX_SHAPE_STATS=str(folder))
+        env=dict(os.environ,STX_STUDY=study,STX_SHAPING='on' if shaping else 'off',STX_NESTED=str(self.work/'empty.bin'),STX_SHAPE_STATS=str(folder))
         text=run([tool,module],env=env)
         out=self.work/(tag+'.ll')
         out.write_bytes(text)
@@ -177,39 +177,59 @@ def placed(path):
     return out
 
 
-def branches(bench,ir,tool):
+def branches(bench,ir,tool,study):
+    # Without a study nothing rises. With it, everything the raising code
+    # must drop is checked, since the switch remains.
+    raising=study=='raise'
+    tag='paths-raise' if raising else 'paths'
     names,text=paths.module(20261223,500)
-    source=bench.work/'paths.ll'
+    source=bench.work/(tag+'.ll')
     source.write_text(text)
-    plain,_=bench.shape(ir,source,'paths-plain',shaping=False)
-    first,record=bench.shape(ir,source,'paths-shaped')
-    again,other=bench.shape(ir,source,'paths-again')
+    plain,_=bench.shape(ir,source,tag+'-plain',shaping=False)
+    first,record=bench.shape(ir,source,tag+'-shaped',study=study)
+    again,other=bench.shape(ir,source,tag+'-again',study=study)
     require(first.read_bytes()==again.read_bytes() and record==other,'paths two runs differ')
     b=record['branches']
     ledger(b,'branches')
-    require(b['gate']['restored']==0,'registers paid for an exit')
-    require(b['risen_loads'] and b['risen']>b['risen_loads'] and b['held_loads'],'no work rose, or no load was held')
+    if raising: require(b['risen_loads'] and b['risen']>b['risen_loads'] and b['held_loads'],'no work rose, or no load was held')
+    else:
+        require(b['risen']==0 and b['kept_below'],'work rose above a branch')
+        require(b['work_x256']['after']<=b['work_x256']['before'],'an exit runs more')
+        toll=record['toll_x256']
+        require(toll['after']['instructions']<toll['before']['instructions'],'sinking removed no work')
+        s=record['sink']
+        require(s['loads'] and s['renamed'] and s['held_needed'] and s['held_memory'],'sinking cases')
     require(all(b['ends'][k] for k in ('call','join','leaves')),'path ends')
     for clock in ('lower','upper'):
         w=b['weighted_x256']
-        require(w['committed'][clock]<=w['before'][clock],'an exit paid for another')
+        extra=b['gate']['restored_cost'][clock]
+        require(extra or w['committed'][clock]<=w['before'][clock],'an exit paid for another')
     # Nothing is copied, added or lost, in any function.
+    # A PHI with one entry is only a name, and sinking may replace it.
+    name_only=re.compile(r' = phi \w+ \[[^]]*\]$')
     def shape_of(path):
-        return {n:(len(lines),sum(x.endswith(':') or bool(re.match(r'\w+:',x)) for x in lines),
-                   [x for x in lines if ORDERED.search(x)]) for n,lines in bodies(path.read_text()).items()}
+        out={}
+        for n,lines in bodies(path.read_text()).items():
+            lines=[x for x in lines if not name_only.search(x)]
+            labels=sum(bool(re.match(r'\w+:',x)) for x in lines)
+            out[n]=(len(lines),labels,[x for x in lines if ORDERED.search(x)])
+        return out
     require(shape_of(plain)==shape_of(first),'a block or an operation was copied')
     # An operation in a new block may not keep a promise that is undefined
     # to break. !range only yields poison and may stay.
     before,after=placed(plain),placed(first)
     # Every block here is written after the one that leads to it. Work can
     # sink and rise again, so the counts agree only within what sank.
-    rose=[k for k in before if after[k][0]<before[k][0]]
-    sank=[k for k in before if after[k][0]>before[k][0]]
+    stayed=[k for k in before if k in after]
+    require(all(name_only.search(before[k][1]) for k in before if k not in after),'an operation vanished')
+    rose=[k for k in stayed if after[k][0]<before[k][0]]
+    sank=[k for k in stayed if after[k][0]>before[k][0]]
     gone=record['sunk']+b['sunk']
     require(sank and abs(len(rose)-b['risen'])<=gone and len(sank)<=gone,'raised or sunk count')
-    require(any('!noundef' in before[k][1] for k in rose),'no promise was at stake')
+    require(raising or not rose,'work rose above a branch')
+    require(not raising or any('!noundef' in before[k][1] for k in rose),'no promise was at stake')
     require(not any('!noundef' in after[k][1] for k in rose),'a promise rose above its branch')
-    code=bench.work/'paths-driver.cpp'
+    code=bench.work/(tag+'-driver.cpp')
     code.write_text(paths.driver(names))
     def rename(path):
         out=path.with_name(path.stem+'-renamed.ll')
@@ -221,15 +241,15 @@ def branches(bench,ir,tool):
              *(['-std=c++20'] if path.suffix=='.cpp' else []),'-c',path,'-o',obj])
         return obj
     base,moved,main_object=bench.pool.map(one,(plain,rename(first),code))
-    program=bench.work/'paths-answers'
+    program=bench.work/(tag+'-answers')
     run([bench.cxx,base,moved,main_object,'-o',program])
     print(run([program]).decode(),end='')
     # The same shaped module again, through the machine stage.
-    live,_,_=bench.generate(tool,'x86_64-unknown-linux-gnu','x86-64',rename(first),'paths-machine','live')
-    program=bench.work/'paths-machine-answers'
+    live,_,_=bench.generate(tool,'x86_64-unknown-linux-gnu','x86-64',rename(first),tag+'-machine','live')
+    program=bench.work/(tag+'-machine-answers')
     run([bench.cxx,base,live,main_object,'-o',program])
     print('x86-64',run([program]).decode(),end='')
-    print('branches',json.dumps(b))
+    print('branches',study or 'default',json.dumps(dict(b,sink=record['sink'],toll=record['toll_x256'])))
 
 
 FREQUENCY='''target triple = "aarch64-unknown-linux-gnu"
@@ -315,7 +335,7 @@ then:
   %c = mul i64 %b, %a
   ret i64 %c
 other:
-  ret i64 %x
+  ret i64 %a
 }
 '''
 
@@ -420,7 +440,7 @@ def main(a):
     bounds(bench,ir)
     names=overlap(bench,ir)
     machine(bench,program,names)
-    branches(bench,ir,program)
+    for study in ('','raise'): branches(bench,ir,program,study)
     print('all checks passed')
 
 

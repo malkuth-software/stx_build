@@ -15,6 +15,9 @@ void check(const bool passed,const char* name) {
     if (!passed) throw std::logic_error(name);
 }
 
+// The budget under test: the published one or the line.
+Architecture machine{Architecture::arm64};
+
 struct Random {
     std::uint64_t state{};
     [[nodiscard]] Count below(const Count limit) noexcept {
@@ -37,6 +40,8 @@ struct Graph {
     std::vector<bool> exported{};
     std::vector<bool> branches{};
     std::vector<Count> homes{};
+    std::vector<Count> lines{};
+    Pressure through{};
     Count blocks{1U};
     bool bounded{true};
 };
@@ -60,6 +65,10 @@ struct Graph {
         }
     }
     graph.bounded=random.below(5U)!=0U;
+    for (Count k=0U;k<n;++k)
+        graph.lines.push_back(graph.services[k].lane==Lane::memory && random.below(4U)?random.below(4U):absent);
+    // Half the time enough passes through to leave little room.
+    if (random.below(2U)) graph.through=Pressure{random.below(30U),random.below(34U),0U};
     graph.branches.assign(n,false);
     graph.homes.assign(n,0U);
     if (calls || random.below(2U)) return graph;
@@ -87,13 +96,15 @@ struct Graph {
 // Edges are given in the stated order. The answer may not depend on it.
 void describe(Planner& planner,const Graph& graph,const std::span<const Arc> arcs) {
     const Count n=static_cast<Count>(graph.services.size());
-    planner.begin(Architecture::arm64,n,static_cast<Count>(arcs.size())+2U*n);
+    planner.begin(machine,n,static_cast<Count>(arcs.size())+2U*n);
+    planner.carried(graph.through);
     std::vector<Version> values{};
     for (Count k=0U;k<n;++k) {
         planner.service(Site{k})=graph.services[k];
         if (graph.calls[k]) planner.drain(Site{k});
         if (graph.branches[k]) planner.branch(Site{k});
         planner.home(Site{k},graph.homes[k]);
+        planner.line(Site{k},graph.lines[k]);
         values.push_back(planner.define(Site{k},k%5U==0U?Bank::vector:Bank::integer));
     }
     for (Count k=0U;k<n;++k) {
@@ -109,7 +120,8 @@ void describe(Planner& planner,const Graph& graph,const std::span<const Arc> arc
 [[nodiscard]] bool same(const Price& a,const Price& b) {
     const bool equal=a.finish.minimum==b.finish.minimum && a.finish.padded==b.finish.padded &&
                      a.peak.integer==b.peak.integer && a.peak.vector==b.peak.vector &&
-                     a.peak.unresolved==b.peak.unresolved;
+                     a.peak.unresolved==b.peak.unresolved && a.work==b.work &&
+                     a.evictions==b.evictions && a.strides==b.strides;
     return equal;
 }
 
@@ -123,15 +135,20 @@ void describe(Planner& planner,const Graph& graph,const std::span<const Arc> arc
 // waits for everything and holds everything. Returns the cost at each exit.
 struct Ticks {
     std::vector<Tick> exits{};
+    // Instructions run up to each exit, and changes of line.
+    std::vector<Tick> work{};
+    Tick strides{};
     // The latest wanted result with the work that still needs it.
     Tick delivered{};
 };
 [[nodiscard]] Ticks replay(const Graph& graph,const std::span<const Count> order,const bool padded) {
-    const Budget limits=stx_priroda::budget(Architecture::arm64);
+    const Budget limits=stx_priroda::budget(machine);
     std::vector<Tick> done(order.size(),0U);
     Ticks result{};
     result.exits.assign(graph.blocks,0U);
+    result.work.assign(graph.blocks,0U);
     Count passed=0U;
+    Count line=absent;
     Tick now=0U;
     Tick held=0U;
     Tick last=0U;
@@ -162,22 +179,29 @@ struct Ticks {
         if (graph.calls[k] || graph.branches[k]) held=std::max(held,done[k]);
         for (Count exit=std::max(graph.homes[k],passed);exit<graph.blocks;++exit)
             result.exits[exit]=std::max(result.exits[exit],done[k]);
+        for (Count exit=passed;exit<graph.blocks;++exit) ++result.work[exit];
+        if (graph.lines[k]!=absent) {
+            result.strides+=static_cast<Tick>(line!=absent && line!=graph.lines[k]);
+            line=graph.lines[k];
+        }
         passed+=static_cast<Count>(graph.branches[k]);
         if (graph.exported[k] || service.demand) result.delivered=std::max(result.delivered,done[k]+service.demand);
     }
     return result;
 }
 
-void clocks(const Graph& graph,const std::span<const Count> order,const std::span<const Dates> exits) {
+void clocks(const Graph& graph,const std::span<const Count> order,const std::span<const Exit> exits) {
     const std::vector<Tick> lower=replay(graph,order,false).exits;
+    const std::vector<Tick> work=replay(graph,order,false).work;
     const std::vector<Tick> upper=replay(graph,order,true).exits;
     check(exits.size()==lower.size(),"exit count");
     for (std::size_t k=0U;k<exits.size();++k)
-        check(exits[k].minimum==lower[k] && exits[k].padded==upper[k],"clock differs from its definition");
+        check(exits[k].finish.minimum==lower[k] && exits[k].finish.padded==upper[k] && exits[k].work==work[k],
+              "clock differs from its definition");
 }
 
 [[nodiscard]] bool fits(const Price& price) {
-    const Budget limits=stx_priroda::budget(Architecture::arm64);
+    const Budget limits=stx_priroda::budget(machine);
     const bool result=price.peak.integer<=limits.integer_values && price.peak.vector<=limits.vector_values;
     return result;
 }
@@ -185,7 +209,7 @@ void clocks(const Graph& graph,const std::span<const Count> order,const std::spa
 // Rules 1 and 2, written out again without using the gate's own helpers.
 void obeys(const Graph& graph,const Decision& decision) {
     if (graph.blocks!=1U) return;
-    const Budget limits=stx_priroda::budget(Architecture::arm64);
+    const Budget limits=stx_priroda::budget(machine);
     const Price& old=decision.before;
     const Price& next=decision.proposed;
     const Count old_i=over(old.peak.integer,limits.integer_values);
@@ -197,10 +221,13 @@ void obeys(const Graph& graph,const Decision& decision) {
         check(decision.verdict==Verdict::improved,"order that fits was refused");
         return;
     }
-    const bool worse=next.finish.minimum>old.finish.minimum || next.finish.padded>old.finish.padded ||
+    const Tick old_lower=old.finish.minimum+old.evictions*eviction.minimum;
+    const Tick old_upper=old.finish.padded+old.evictions*eviction.padded;
+    const Tick lower=next.finish.minimum+next.evictions*eviction.minimum;
+    const Tick upper=next.finish.padded+next.evictions*eviction.padded;
+    const bool worse=lower>old_lower || upper>old_upper ||
                      new_i>old_i || new_v>old_v;
-    const bool better=next.finish.minimum<old.finish.minimum ||
-                      (graph.bounded && next.finish.padded<old.finish.padded) || new_i<old_i || new_v<old_v ||
+    const bool better=lower<old_lower || (graph.bounded && upper<old_upper) || new_i<old_i || new_v<old_v ||
                       (next.peak.integer<=old.peak.integer && next.peak.vector<=old.peak.vector &&
                        next.peak.integer+next.peak.vector<old.peak.integer+old.peak.vector);
     // What is wanted later is judged too, in the caller.
@@ -223,7 +250,7 @@ void random_windows(const Source source) {
     Planner planner{source};
     Record record{};
     Count spanning=0U;
-    const Budget limits=stx_priroda::budget(Architecture::arm64);
+    const Budget limits=stx_priroda::budget(machine);
     for (Count trial=0U;trial<60000U;++trial) {
         const Count n=2U+random.below(trial%16U==0U?90U:18U);
         const Graph graph=draw(random,n,trial%3U==0U);
@@ -250,19 +277,31 @@ void random_windows(const Source source) {
         const Tick due_late=replay(stated,identity,true).delivered;
         const Tick arrives=replay(stated,route,false).delivered;
         const Tick arrives_late=replay(stated,route,true).delivered;
-        check(eased || (arrives<=due && arrives_late<=due_late),"a wanted result got later");
+        const Tick old_lost=decision.before.evictions;
+        const Tick new_lost=decision.verdict==Verdict::improved?decision.proposed.evictions:old_lost;
+        check(eased || (arrives+new_lost*eviction.minimum<=due+old_lost*eviction.minimum &&
+                        arrives_late+new_lost*eviction.padded<=due_late+old_lost*eviction.padded),
+              "a wanted result got later");
+        check(replay(stated,identity,false).strides==decision.before.strides,"line changes differ");
         // No exit pays for another, on either clock.
         bool earlier=arrives<due || arrives_late<due_late;
         for (std::size_t k=0U;k<graph.blocks;++k) {
-            const Dates old=planner.exits_before()[k];
-            const Dates kept=planner.exits_kept()[k];
+            const Tick lost=decision.before.evictions;
+            const Tick loses=decision.verdict==Verdict::improved?decision.proposed.evictions:lost;
+            const Exit& first=planner.exits_before()[k];
+            const Exit& last=planner.exits_kept()[k];
+            check(last.work<=first.work,"a way out runs more");
+            earlier=earlier || last.work<first.work;
+            const Dates old{first.finish.minimum+lost*eviction.minimum,first.finish.padded+lost*eviction.padded};
+            const Dates kept{last.finish.minimum+loses*eviction.minimum,last.finish.padded+loses*eviction.padded};
             check((graph.blocks==1U && fits(decision.proposed) && !fits(decision.before)) ||
                   (kept.minimum<=old.minimum && kept.padded<=old.padded),"an exit got later");
             earlier=earlier || kept.minimum<old.minimum || kept.padded<old.padded;
         }
         check(earlier || decision.verdict!=Verdict::improved ||
               decision.proposed.peak.integer<decision.before.peak.integer ||
-              decision.proposed.peak.vector<decision.before.peak.vector,"win without a gain");
+              decision.proposed.peak.vector<decision.before.peak.vector || new_lost<old_lost ||
+              decision.proposed.strides<decision.before.strides,"win without a gain");
         spanning+=static_cast<Count>(graph.blocks>1U && decision.verdict==Verdict::improved);
         // The committed route costs exactly what the record says it does.
         const Price kept=decision.verdict==Verdict::improved?decision.proposed:decision.before;
@@ -285,8 +324,8 @@ void random_windows(const Source source) {
     check(record.committed.minimum<=record.before.minimum+record.restored_cost.minimum &&
           record.committed.padded<=record.before.padded+record.restored_cost.padded,
           "total rose");
-    std::printf("%s: windows %llu improved %llu equal %llu rejected %llu same %llu\n",
-                source==Source::picker?"picker":"planner",
+    std::printf("%s, %s: windows %llu improved %llu equal %llu rejected %llu same %llu\n",
+                machine==Architecture::arm64?"two starts":"line",source==Source::picker?"picker":"planner",
                 static_cast<unsigned long long>(record.windows),static_cast<unsigned long long>(record.improved),
                 static_cast<unsigned long long>(record.equal),static_cast<unsigned long long>(record.rejected),
                 static_cast<unsigned long long>(record.same_order));
@@ -306,6 +345,7 @@ void sequence() {
         graph.exported={true,true,true};
         graph.branches={false,false,false};
         graph.homes={0U,0U,0U};
+        graph.lines={absent,absent,absent};
         Planner planner{Source::planner};
         describe(planner,graph,graph.arcs);
         const std::vector<Count> hidden{1U,2U,0U};
@@ -323,6 +363,7 @@ void ties() {
         graph.exported.push_back(false);
         graph.branches.push_back(false);
         graph.homes.push_back(0U);
+        graph.lines.push_back(absent);
     }
     Planner planner{Source::planner};
     describe(planner,graph,graph.arcs);
@@ -337,8 +378,11 @@ int main() {
     try {
         sequence();
         ties();
-        random_windows(Source::picker);
-        random_windows(Source::planner);
+        for (const Architecture budget : {Architecture::arm64,Architecture::arm64_line}) {
+            machine=budget;
+            random_windows(Source::picker);
+            random_windows(Source::planner);
+        }
     } catch (const std::exception& error) {
         std::fprintf(stderr,"gate: %s\n",error.what());
         return 1;

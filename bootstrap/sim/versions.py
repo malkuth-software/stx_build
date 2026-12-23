@@ -19,6 +19,15 @@ VERSIONS={
     'machine':dict(STX_SHAPING='demands',STX_READY='live'),
     'windows':dict(STX_SHAPING='windows'),
     'branches':dict(STX_SHAPING='branches'),
+    'sinking':dict(STX_SHAPING='sinking'),
+    # LLVM schedules generic Arm64 again after register allocation, with a
+    # model of one in-order core and no regard for our price.
+    'all-final':dict(STX_SHAPING='on',STX_READY='live'),
+    'stock-final':{},
+}
+FLAGS={
+    'all-final':['-mllvm','-enable-post-misched=false'],
+    'stock-final':['-mllvm','-enable-post-misched=false'],
 }
 
 
@@ -37,8 +46,8 @@ def archives(build,targets):
     return out
 
 
-def make(a,name,settings,compiler,libraries,pool):
-    out=a.out/name
+def make(a,version,settings,compiler,libraries,pool):
+    out=a.out/version
     if out.exists(): shutil.rmtree(out)
     records=out/'records'
     records.mkdir(parents=True)
@@ -53,7 +62,7 @@ def make(a,name,settings,compiler,libraries,pool):
             shutil.copyfile(a.build/name,made)
             return
         flags=(a.build/(name+'.flags')).read_text().split()
-        call([*compiler,*flags,'-w','-Xclang','-disable-llvm-passes','-c',source,'-o',made],env=env)
+        call([*compiler,*flags,*FLAGS.get(version,()),'-w','-Xclang','-disable-llvm-passes','-c',source,'-o',made],env=env)
     names=sorted({x for objects in libraries.values() for x in objects})+[a.driver]
     list(pool.map(generate,names))
     for library,objects in libraries.items():
@@ -61,7 +70,7 @@ def make(a,name,settings,compiler,libraries,pool):
         call([a.ar,'qcs',library,*objects],cwd=out)
     call([*a.link,a.driver,'-Wl,--start-group',*libraries,'-Wl,--end-group',*a.after,'-o','program'],cwd=out)
     for library in libraries: (out/library).unlink()
-    print(name,(out/'program').stat().st_size,flush=True)
+    print(version,(out/'program').stat().st_size,flush=True)
 
 
 def main(a):

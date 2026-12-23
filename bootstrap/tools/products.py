@@ -89,7 +89,7 @@ def counters(folder):
         coverage['with_nested_calls']+=int(data['external_calls']+data['nested_calls']>0)
         coverage['with_reshaped_child']+=int(data['shaped_children']>0)
         coverage['with_macro_moves']+=int(data['macro']['across_calls']>0)
-        coverage['with_sinking']+=int(data['sunk']>0)
+        coverage['with_sinking']+=int(data['sink']['operations']>0)
         coverage['with_stall_moves']+=int(data['stall']['changed']>0)
         coverage['with_machine_picks']+=int(data['issued']>0)
         coverage['with_all_levels']=coverage['with_all_levels']+int(
