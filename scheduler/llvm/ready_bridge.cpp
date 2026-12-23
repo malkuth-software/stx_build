@@ -536,7 +536,79 @@ void describe_pairs(const Dag& dag,std::vector<Access>& found) {
                                             static_cast<unsigned>(bytes))) continue;
         const Count early=std::min(a.site,b.site);
         const Count late=std::max(a.site,b.site);
-        state.count.links+=static_cast<Count>(state.planner.link(Site{early},Site{late},true));
+        if (state.planner.bunching()) state.planner.offer(Site{early},Site{late},stx_gate::Car::pair,true);
+        else state.count.links+=static_cast<Count>(state.planner.link(Site{early},Site{late},true));
+    }
+}
+
+[[nodiscard]] bool reads_or_writes(const MachineInstr& mi,const llvm::Register reg,const llvm::TargetRegisterInfo& info) {
+    for (const llvm::MachineOperand& op : mi.operands()) {
+        if (op.isRegMask() && op.clobbersPhysReg(reg.asMCReg())) return true;
+        if (op.isReg() && op.getReg().isPhysical() && info.regsOverlap(op.getReg(),reg)) return true;
+    }
+    return false;
+}
+
+[[nodiscard]] bool compare_of(const Dag& dag,const MachineInstr& cmp,const MachineInstr& sub) {
+    const llvm::StringRef a=(*dag.TII).getName(cmp.getOpcode());
+    const llvm::StringRef b=(*dag.TII).getName(sub.getOpcode());
+    const bool registers=(a=="SUBSXrr" && b=="SUBXrr") || (a=="SUBSWrr" && b=="SUBWrr");
+    const bool immediates=(a=="SUBSXri" && b=="SUBXri") || (a=="SUBSWri" && b=="SUBWri");
+    if (!registers && !immediates) return false;
+    const llvm::MachineOperand& def=cmp.getOperand(0U);
+    if (!def.isDead() && !(def.getReg().isPhysical() && dag.MRI.isReserved(def.getReg()))) return false;
+    if (cmp.getNumOperands()<3U || sub.getNumOperands()<3U) return false;
+    for (unsigned k=1U;k<3U;++k) {
+        const llvm::MachineOperand& x=cmp.getOperand(k);
+        const llvm::MachineOperand& y=sub.getOperand(k);
+        if (x.isReg()!=y.isReg()) return false;
+        if (x.isReg() && x.getReg()!=y.getReg()) return false;
+        if (x.isImm() && (!y.isImm() || x.getImm()!=y.getImm())) return false;
+    }
+    if (immediates && cmp.getNumOperands()>3U && sub.getNumOperands()>3U && cmp.getOperand(3U).isImm() &&
+        sub.getOperand(3U).isImm() && cmp.getOperand(3U).getImm()!=sub.getOperand(3U).getImm())
+        return false;
+    return true;
+}
+
+// The rest of the buncher's offers: a copy from a physical register beside
+// the call that wrote it, a copy into one beside the call that reads it,
+// and a SUB beside the CMP of the same operands. No later pass merges such
+// a SUB and CMP into one SUBS, so that car is adjacency only.
+void describe_cars(const Dag& dag) {
+    for (const SUnit& su : dag.SUnits) {
+        const MachineInstr& mi=*su.getInstr();
+        if (!mi.isCopy()) continue;
+        const llvm::Register into=mi.getOperand(0U).getReg();
+        const llvm::Register from=mi.getOperand(1U).getReg();
+        if (from.isPhysical() && into.isVirtual() && !dag.MRI.isReserved(from)) {
+            const SUnit* call=nullptr;
+            for (const SDep& e : su.Preds) {
+                const SUnit* other=e.getSUnit();
+                if (e.isWeak() || !member(dag,other) || !(*(*other).getInstr()).isCall()) continue;
+                if (!reads_or_writes(*(*other).getInstr(),from,*dag.TRI)) continue;
+                if (!call || (*other).NodeNum>(*call).NodeNum) call=other;
+            }
+            if (call) state.planner.offer(Site{(*call).NodeNum},Site{su.NodeNum},stx_gate::Car::copy,true);
+        }
+        if (into.isPhysical() && from.isVirtual() && !dag.MRI.isReserved(into)) {
+            const SUnit* call=nullptr;
+            for (const SDep& e : su.Succs) {
+                const SUnit* other=e.getSUnit();
+                if (e.isWeak() || !member(dag,other) || !(*(*other).getInstr()).isCall()) continue;
+                if (!reads_or_writes(*(*other).getInstr(),into,*dag.TRI)) continue;
+                if (!call || (*other).NodeNum<(*call).NodeNum) call=other;
+            }
+            if (call) state.planner.offer(Site{su.NodeNum},Site{(*call).NodeNum},stx_gate::Car::copy,false);
+        }
+    }
+    for (const SUnit& a : dag.SUnits) {
+        for (const SUnit& b : dag.SUnits) {
+            if (&a==&b || !compare_of(dag,*a.getInstr(),*b.getInstr())) continue;
+            const Count early=std::min(a.NodeNum,b.NodeNum);
+            const Count late=std::max(a.NodeNum,b.NodeNum);
+            state.planner.offer(Site{early},Site{late},stx_gate::Car::subs,false);
+        }
     }
 }
 
@@ -563,8 +635,17 @@ void describe_pairs(const Dag& dag,std::vector<Access>& found) {
             // pair. On Arm64 a cluster is one such pair, which then is one
             // instruction. The order of the edge is the order of the pair.
             const SUnit* other=e.getSUnit();
-            if (e.isCluster() && other!=&dag.ExitSU && member(dag,other))
-                state.count.links+=static_cast<Count>(state.planner.link(site,Site{(*other).NodeNum},pairs));
+            if (e.isCluster() && other!=&dag.ExitSU && member(dag,other)) {
+                if (state.planner.bunching()) {
+                    // Accesses pair; anything else LLVM clusters is macro-fusion,
+                    // which is adjacency and never free.
+                    const bool memory=(*su.getInstr()).mayLoadOrStore() && (*(*other).getInstr()).mayLoadOrStore();
+                    state.planner.offer(site,Site{(*other).NodeNum},memory?stx_gate::Car::pair:stx_gate::Car::fusion,
+                                        memory && pairs);
+                } else {
+                    state.count.links+=static_cast<Count>(state.planner.link(site,Site{(*other).NodeNum},pairs));
+                }
+            }
             if (e.isNormalMemory() && !e.isMustAlias()) {
                 // Keep the alias edge intact. An exposed write gets the
                 // same one-tick hint as an uncertain single-line read.
@@ -572,8 +653,13 @@ void describe_pairs(const Dag& dag,std::vector<Access>& found) {
                 ++state.count.alias;
             }
             const SUnit* dest=e.getSUnit();
-            if (e.isWeak() && !e.isCluster() && dest!=&dag.ExitSU && member(dag,dest))
+            if (e.isWeak() && !e.isCluster() && dest!=&dag.ExitSU && member(dag,dest)) {
                 state.planner.weak(site,Site{(*dest).NodeNum});
+                // The copy zipper: the copy beside what its weak edge names.
+                const bool later=(*(*dest).getInstr()).isCopy();
+                if (state.planner.bunching() && (later || (*su.getInstr()).isCopy()))
+                    state.planner.offer(site,Site{(*dest).NodeNum},stx_gate::Car::copy,later);
+            }
             if (e.isWeak() || dest==&dag.ExitSU) continue;
             if (!member(dag,dest) || !state.planner.require(site,Site{(*dest).NodeNum},carries_time(e)))
                 return Input::order;
@@ -583,6 +669,7 @@ void describe_pairs(const Dag& dag,std::vector<Access>& found) {
     describe_call(dag);
     describe_lines(dag);
     if (pairs) describe_pairs(dag,state.accesses);
+    if (state.planner.bunching()) describe_cars(dag);
     state.registers.prepare(dag,state.planner,static_cast<Count>(operands));
     return Input::priced;
 }
@@ -956,6 +1043,14 @@ void describe_slide(const Dag& dag) {
     line<<"SLIDE "<<dag.MF.getName()<<' '<<(*(*dag.SUnits.front().getInstr()).getParent()).getNumber()<<' '
         <<dag.SUnits.size()<<' '<<r.budget<<' '<<r.attempts<<' '<<r.accepted<<' '<<r.hot<<' '<<r.cold<<' '
         <<r.start<<' '<<r.finish<<' '<<static_cast<unsigned>(state.decision.verdict)<<" |";
+    if (state.planner.bunching()) {
+        const stx_gate::BunchReport& b=state.planner.bunch_report();
+        line<<" bunch";
+        for (std::size_t k=0U;k<4U;++k)
+            line<<' '<<b.offered[k]<<','<<b.bound[k]<<','<<b.refused_taken[k]<<','<<b.refused_size[k]<<','
+                <<b.refused_order[k]<<','<<b.refused_cycle[k];
+        line<<' '<<b.cars<<' '<<b.members<<' '<<b.vanishing<<" |";
+    }
     for (const stx_gate::Point& point : state.planner.profile())
         line<<' '<<point.live<<','<<point.over<<','<<point.wait<<','<<point.score<<','<<point.tries;
     line<<'\n';

@@ -21,6 +21,7 @@ namespace {
         else if (name=="moves-free") result.moves_free=true;
         else if (name=="astra") result.astra=true;
         else if (name=="slide-even") result.slide_even=true;
+        else if (name=="no-bunch") result.no_bunch=true;
         else if (name=="llvm-unless-won") result.keep_incoming=false;
         else throw std::invalid_argument("unknown STX_STUDY name");
         rest.remove_prefix(std::min(end+1U,rest.size()));

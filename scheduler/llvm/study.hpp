@@ -37,6 +37,9 @@ struct Study {
     // "slide-even": the slide spends its budget of attempts evenly along
     // the line in place of where the pressure is highest.
     bool slide_even{};
+    // "no-bunch": the slide without the eager buncher, as on 2026-12-23
+    // before it: clusters are linked, nothing is bound into cars.
+    bool no_bunch{};
 };
 [[nodiscard]] const Study& study();
 

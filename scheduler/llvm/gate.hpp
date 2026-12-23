@@ -1,6 +1,7 @@
 #pragma once
 #include <stx_priroda/order.hpp>
 #include <stx_priroda/residency.hpp>
+#include <array>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -178,6 +179,26 @@ struct Point {
     Count tries{};
 };
 
+// What the eager buncher may bind into one car, in order of value. A copy
+// beside the instruction its weak edge names, or beside its call, so that
+// it can vanish; two accesses that become one LDP or STP; a SUB beside the
+// CMP of the same operands; a pair LLVM marks for macro-fusion, which is
+// adjacency only and never free.
+enum class Car : std::uint8_t { copy, pair, subs, fusion };
+
+struct BunchReport {
+    std::array<Count,4> offered{};
+    std::array<Count,4> bound{};
+    std::array<Count,4> refused_taken{};
+    std::array<Count,4> refused_size{};
+    std::array<Count,4> refused_order{};
+    std::array<Count,4> refused_cycle{};
+    Count cars{};
+    Count members{};
+    // Bound copies priced as vanishing: the second of their car.
+    Count vanishing{};
+};
+
 // What the slide spent and found, for the study output.
 struct SlideReport {
     Count budget{};
@@ -266,6 +287,12 @@ public:
     // A copy from a physical register (top) or into one: placed at its end
     // of the region and never slid.
     void end(Site site,bool top);
+    // A pair the buncher may bind, second directly after first. vanishes
+    // says the second then takes no instruction. Without bunching the
+    // machine stage links clusters directly, as before.
+    void offer(Site first,Site second,Car kind,bool vanishes);
+    [[nodiscard]] bool bunching() const noexcept { return bunching_; }
+    [[nodiscard]] const BunchReport& bunch_report() const noexcept { return bunch_report_; }
 
     // Before it returns an improved verdict, the kept route is checked
     // against every edge given by require(), whoever proposed it.
@@ -399,6 +426,18 @@ private:
     std::vector<Point> profile_{};
     SlideReport report_{};
     bool tracing_{};
+    struct Bind {
+        Count first{};
+        Count second{};
+        Car kind{};
+        bool vanishes{};
+    };
+    std::vector<Bind> offers_{};
+    std::vector<Count> units_{};
+    std::vector<Count> trial_units_{};
+    std::vector<Count> unit_at_{};
+    BunchReport bunch_report_{};
+    bool bunching_{};
     // described_ is never issued from, so each order starts from the same
     // values. ledger_ is the working copy of the order being priced.
     Residency described_{};
@@ -452,7 +491,14 @@ private:
     }
     void trace_profile(std::span<const Count> order);
     [[nodiscard]] bool depends(Count from,Count to) const noexcept;
-    [[nodiscard]] bool movable(std::span<const Count> order,std::size_t at,std::size_t group,std::ptrdiff_t shift) const noexcept;
+    [[nodiscard]] bool unit_depends(Count from,Count to) const noexcept;
+    [[nodiscard]] bool fixed(Count unit) const noexcept;
+    [[nodiscard]] bool movable(std::span<const Count> units,std::size_t at,std::size_t group,std::ptrdiff_t shift) const noexcept;
+    void expand(std::span<const Count> units,std::vector<Count>& order) const;
+    [[nodiscard]] Count head(Count site) const noexcept;
+    [[nodiscard]] Count length(Count first) const noexcept;
+    [[nodiscard]] bool contractible(Count last,Count first);
+    void bunch();
     // The one place that asks for an order. Leaves a complete legal order
     // of the described window in route_ and adds its real choices. It reads
     // rows_, nodes_, edges_ and described_ and decides nothing about

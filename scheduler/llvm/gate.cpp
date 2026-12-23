@@ -239,6 +239,8 @@ void Planner::begin(const Architecture target,const Count sites,const Count oper
     touched_.clear();
     links_.clear();
     prefer_.clear();
+    offers_.clear();
+    bunching_=source_==Source::slide && !study().no_bunch;
     described_.reset(target,sites,operands);
     holds_=false;
     homes_=1U;
@@ -755,47 +757,6 @@ void Planner::end(const Site site,const bool top) {
     nodes_[site.index].end=top?1U:2U;
 }
 
-bool Planner::depends(const Count from,const Count to) const noexcept {
-    for (Count j=nodes_[from].head;j!=absent;j=edges_[j].next) {
-        if (edges_[j].target==to) return true;
-    }
-    return false;
-}
-
-// Whether the group of places at..at+group-1 may pass shift places, earlier
-// when negative. Nothing it passes may depend on it, or it on them, and
-// neither side may be a call, a branch or a copy held at an end.
-bool Planner::movable(const std::span<const Count> order,const std::size_t at,const std::size_t group,
-                      const std::ptrdiff_t shift) const noexcept {
-    const std::size_t n=order.size();
-    std::size_t from=0U;
-    std::size_t to=0U;
-    if (shift<0) {
-        const std::size_t back=static_cast<std::size_t>(-shift);
-        if (at<back) return false;
-        from=at-back;
-        to=at;
-    } else {
-        if (at+group+static_cast<std::size_t>(shift)>n) return false;
-        from=at+group;
-        to=at+group+static_cast<std::size_t>(shift);
-    }
-    for (std::size_t k=at;k<at+group;++k) {
-        const Node& node=nodes_[order[k]];
-        if (node.end || node.drains || node.branches) return false;
-    }
-    for (std::size_t p=from;p<to;++p) {
-        const Count passed=order[p];
-        const Node& node=nodes_[passed];
-        if (node.end || node.drains || node.branches) return false;
-        for (std::size_t k=at;k<at+group;++k) {
-            if (shift<0 && depends(passed,order[k])) return false;
-            if (shift>0 && depends(order[k],passed)) return false;
-        }
-    }
-    return true;
-}
-
 // The slide's own price: the finish on the line, where every instruction
 // takes a tick except the second of a pair that merges, plus one move for
 // each preference of LLVM's copy constraint the order breaks, plus a save
@@ -837,13 +798,203 @@ void Planner::trace_profile(const std::span<const Count> order) {
     }
 }
 
+// The first site of the car holding site, or the site itself when nothing
+// is bunched. A car is a chain of links the buncher made, kept whole.
+Count Planner::head(const Count site) const noexcept {
+    if (!bunching_) return site;
+    Count at=site;
+    while (nodes_[at].follows!=absent) at=nodes_[at].follows;
+    return at;
+}
+
+Count Planner::length(const Count first) const noexcept {
+    Count count=1U;
+    if (!bunching_) return count;
+    for (Count at=nodes_[first].next;at!=absent;at=nodes_[at].next) ++count;
+    return count;
+}
+
+void Planner::offer(const Site first,const Site second,const Car kind,const bool vanishes) {
+    const std::size_t n=nodes_.size();
+    if (first.index>=n || second.index>=n || first.index==second.index) return;
+    offers_.push_back(Bind{first.index,second.index,kind,vanishes});
+}
+
+// Whether binding the car ending in last to the car starting with first
+// leaves the graph of cars without a cycle, so nothing outside has to sit
+// between their members. Kahn's walk over cars, with that one join made.
+bool Planner::contractible(const Count last,const Count first) {
+    const std::size_t n=nodes_.size();
+    const Count joined=head(last);
+    const Count other=first;
+    pending_.assign(n,0U);
+    for (std::size_t x=0U;x<n;++x) {
+        Count from=head(static_cast<Count>(x));
+        if (from==other) from=joined;
+        for (Count j=nodes_[x].head;j!=absent;j=edges_[j].next) {
+            Count to=head(edges_[j].target);
+            if (to==other) to=joined;
+            if (from!=to) ++pending_[to];
+        }
+    }
+    stack_.clear();
+    Count cars=0U;
+    for (std::size_t x=0U;x<n;++x) {
+        const Count unit=static_cast<Count>(x);
+        if (head(unit)!=unit || unit==other) continue;
+        ++cars;
+        if (!pending_[unit]) stack_.push_back(unit);
+    }
+    Count seen=0U;
+    while (!stack_.empty()) {
+        const Count unit=stack_.back();
+        stack_.pop_back();
+        ++seen;
+        for (std::size_t round=0U;round<2U;++round) {
+            Count member=round==0U?unit:(unit==joined?other:absent);
+            for (;member!=absent;member=nodes_[member].next) {
+                for (Count j=nodes_[member].head;j!=absent;j=edges_[j].next) {
+                    Count to=head(edges_[j].target);
+                    if (to==other) to=joined;
+                    if (to==unit) continue;
+                    if (--pending_[to]==0U) stack_.push_back(to);
+                }
+                if (!bunching_) break;
+            }
+        }
+    }
+    return seen==cars;
+}
+
+// The eager buncher (owner, 2026-12-23): a forward pass that binds pairs
+// into cars, which everything downstream moves as one and never splits.
+// Kinds are taken in order of value, each forward through the window. A
+// car has at most four members; a bind is refused if a site is already
+// bound on that side, if the car would grow past four, if an edge inside
+// would run backwards along it, or if a third instruction would have to
+// sit between its members.
+void Planner::bunch() {
+    constexpr Count largest=4U;
+    bunch_report_=BunchReport{};
+    for (const Bind& bind : offers_) ++bunch_report_.offered[static_cast<std::size_t>(bind.kind)];
+    for (std::size_t kind=0U;kind<4U;++kind) {
+        for (const Bind& bind : offers_) {
+            if (static_cast<std::size_t>(bind.kind)!=kind) continue;
+            Node& lead=nodes_[bind.first];
+            Node& next=nodes_[bind.second];
+            if (lead.next!=absent || next.follows!=absent || head(bind.first)==head(bind.second)) {
+                ++bunch_report_.refused_taken[kind];
+                continue;
+            }
+            if (length(head(bind.first))+length(bind.second)>largest) {
+                ++bunch_report_.refused_size[kind];
+                continue;
+            }
+            // Members in chain order: no edge may run from a later one back.
+            bool backwards=false;
+            for (Count a=bind.second;a!=absent && !backwards;a=nodes_[a].next) {
+                for (Count b=head(bind.first);b!=absent && !backwards;b=nodes_[b].next) {
+                    backwards=depends(a,b);
+                    if (b==bind.first) break;
+                }
+            }
+            if (backwards) {
+                ++bunch_report_.refused_order[kind];
+                continue;
+            }
+            if (!contractible(bind.first,bind.second)) {
+                ++bunch_report_.refused_cycle[kind];
+                continue;
+            }
+            lead.next=bind.second;
+            next.follows=bind.first;
+            next.joins=bind.vanishes;
+            if (kind==static_cast<std::size_t>(Car::copy)) {
+                lead.end=0U;
+                next.end=0U;
+                bunch_report_.vanishing+=static_cast<Count>(bind.vanishes);
+            }
+            ++bunch_report_.bound[kind];
+        }
+    }
+    for (std::size_t x=0U;x<nodes_.size();++x) {
+        const Count unit=static_cast<Count>(x);
+        if (head(unit)!=unit || nodes_[unit].next==absent) continue;
+        ++bunch_report_.cars;
+        bunch_report_.members+=length(unit);
+    }
+}
+
+bool Planner::depends(const Count from,const Count to) const noexcept {
+    for (Count j=nodes_[from].head;j!=absent;j=edges_[j].next) {
+        if (edges_[j].target==to) return true;
+    }
+    return false;
+}
+
+bool Planner::unit_depends(const Count from,const Count to) const noexcept {
+    for (Count a=from;a!=absent;a=bunching_?nodes_[a].next:absent) {
+        for (Count b=to;b!=absent;b=bunching_?nodes_[b].next:absent) {
+            if (depends(a,b)) return true;
+        }
+    }
+    return false;
+}
+
+bool Planner::fixed(const Count unit) const noexcept {
+    for (Count a=unit;a!=absent;a=bunching_?nodes_[a].next:absent) {
+        const Node& node=nodes_[a];
+        if (node.end || node.drains || node.branches) return true;
+    }
+    return false;
+}
+
+// Whether the units at..at+group-1 may pass shift units, earlier when
+// negative. Nothing passed may depend on them, or they on it, and neither
+// side may hold a call, a branch or a copy held at an end.
+bool Planner::movable(const std::span<const Count> units,const std::size_t at,const std::size_t group,
+                      const std::ptrdiff_t shift) const noexcept {
+    const std::size_t n=units.size();
+    std::size_t from=0U;
+    std::size_t to=0U;
+    if (shift<0) {
+        const std::size_t back=static_cast<std::size_t>(-shift);
+        if (at<back) return false;
+        from=at-back;
+        to=at;
+    } else {
+        if (at+group+static_cast<std::size_t>(shift)>n) return false;
+        from=at+group;
+        to=at+group+static_cast<std::size_t>(shift);
+    }
+    for (std::size_t k=at;k<at+group;++k) {
+        if (fixed(units[k])) return false;
+    }
+    for (std::size_t p=from;p<to;++p) {
+        if (fixed(units[p])) return false;
+        for (std::size_t k=at;k<at+group;++k) {
+            if (shift<0 && unit_depends(units[p],units[k])) return false;
+            if (shift>0 && unit_depends(units[k],units[p])) return false;
+        }
+    }
+    return true;
+}
+
+void Planner::expand(const std::span<const Count> units,std::vector<Count>& order) const {
+    order.clear();
+    for (const Count unit : units) {
+        for (Count a=unit;a!=absent;a=bunching_?nodes_[a].next:absent) order.push_back(a);
+    }
+}
+
 void Planner::backwards() {
     const std::size_t n=nodes_.size();
     pending_.assign(n,0U);
     pred_start_.assign(n+1U,0U);
     for (std::size_t x=0U;x<n;++x) {
+        const Count from=head(static_cast<Count>(x));
         for (Count j=nodes_[x].head;j!=absent;j=edges_[j].next) {
-            ++pending_[x];
+            if (head(edges_[j].target)!=from) ++pending_[from];
             ++pred_start_[edges_[j].target+1U];
         }
     }
@@ -861,17 +1012,18 @@ void Planner::backwards() {
     top_.clear();
     bottom_.clear();
     for (std::size_t k=0U;k<n;++k) {
-        if (pending_[k]) continue;
-        if (nodes_[k].end==1U) top_.push_back(static_cast<Count>(k));
-        else if (nodes_[k].end==2U) bottom_.push_back(static_cast<Count>(k));
-        else stack_.push_back(static_cast<Count>(k));
+        const Count unit=static_cast<Count>(k);
+        if (head(unit)!=unit || pending_[unit]) continue;
+        if (nodes_[unit].end==1U) top_.push_back(unit);
+        else if (nodes_[unit].end==2U) bottom_.push_back(unit);
+        else stack_.push_back(unit);
     }
     route_.resize(n);
     std::size_t slot=n;
     Count want=absent;
     while (slot!=0U) {
         Count pick=absent;
-        if (want!=absent && !placed_[want] && !pending_[want] && !nodes_[want].end) pick=want;
+        if (!bunching_ && want!=absent && !placed_[want] && !pending_[want] && !nodes_[want].end) pick=want;
         if (pick==absent) {
             for (const Count k : bottom_) {
                 if (!placed_[k] && (pick==absent || k>pick)) pick=k;
@@ -888,15 +1040,25 @@ void Planner::backwards() {
             }
         }
         if (pick==absent) throw std::logic_error("window edges form a cycle");
-        placed_[pick]=1U;
-        --slot;
-        route_[slot]=pick;
+        // The unit goes in whole, its members in chain order.
+        const Count count=length(pick);
+        if (slot<count) throw std::logic_error("slide placement overran");
+        slot-=count;
+        std::size_t at=slot;
+        for (Count a=pick;a!=absent;a=bunching_?nodes_[a].next:absent) {
+            placed_[a]=1U;
+            route_[at]=a;
+            ++at;
+        }
         want=nodes_[pick].follows;
         fresh_.clear();
-        for (Count j=pred_start_[pick];j<pred_start_[pick+1U];++j) {
-            const Count x=pred_list_[j];
-            --pending_[x];
-            if (!pending_[x]) fresh_.push_back(x);
+        for (Count a=pick;a!=absent;a=bunching_?nodes_[a].next:absent) {
+            for (Count j=pred_start_[a];j<pred_start_[a+1U];++j) {
+                const Count x=head(pred_list_[j]);
+                if (x==pick) continue;
+                --pending_[x];
+                if (!pending_[x]) fresh_.push_back(x);
+            }
         }
         std::sort(fresh_.begin(),fresh_.end());
         for (const Count x : fresh_) {
@@ -908,13 +1070,14 @@ void Planner::backwards() {
 }
 
 // The owner's slide (DESIGN.md, 2026-12-23): from the backwards placement,
-// move one instruction or two or three side by side to a neighbouring
-// place, and keep the move only if the price falls. Effort follows the
-// pressure: a fixed budget of attempts, four per instruction, spent where
-// the line's score is highest, wider there, and nowhere the line is flat.
-// After each kept move the profile is taken again, so effort goes to where
-// the peak now is. The study slide-even spends the same budget evenly.
-// Moves are tried in a fixed order and exact ties keep the current order.
+// move one unit (an instruction or a car), or two or three side by side,
+// to a neighbouring place, and keep the move only if the price falls.
+// Effort follows the pressure: a fixed budget of attempts, four per
+// instruction, spent at the place with the highest score, wider there, and
+// nowhere the line is flat. After each kept move the profile is taken
+// again, so effort goes to where the peak now is. The study slide-even
+// spends the same budget evenly. Moves are tried in a fixed order and
+// exact ties keep the current order.
 void Planner::slide() {
     constexpr Count per_instruction=4U;
     constexpr Count flat=2U;
@@ -922,8 +1085,13 @@ void Planner::slide() {
     const std::size_t n=nodes_.size();
     report_=SlideReport{};
     report_.even=study().slide_even;
+    if (bunching_) bunch();
     backwards();
     check(route_);
+    units_.clear();
+    for (const Count site : route_) {
+        if (head(site)==site) units_.push_back(site);
+    }
     profile_.assign(n,Point{});
     tracing_=true;
     Score current=score(route_);
@@ -931,13 +1099,22 @@ void Planner::slide() {
     tracing_=false;
     report_.start=current.main;
     report_.finish=current.main;
-    if (n<2U) return;
+    if (units_.size()<2U) return;
     Count left=per_instruction*static_cast<Count>(n);
     report_.budget=left;
     tried_.assign(n,0U);
+    unit_at_.resize(n);
     std::size_t cursor=0U;
     bool kept_in_pass=false;
     while (left) {
+        // Which unit each place holds.
+        std::size_t place=0U;
+        for (std::size_t u=0U;u<units_.size();++u) {
+            for (Count a=units_[u];a!=absent;a=bunching_?nodes_[a].next:absent) {
+                unit_at_[place]=static_cast<Count>(u);
+                ++place;
+            }
+        }
         std::size_t center=n;
         if (report_.even) {
             if (cursor==n) {
@@ -957,9 +1134,10 @@ void Planner::slide() {
         }
         const Count heat=profile_[center].score;
         const std::size_t width=report_.even?1U:1U+std::min<std::size_t>(3U,heat/4U);
+        const std::size_t unit=unit_at_[center];
         bool kept=false;
         for (std::size_t group=1U;group<=3U && !kept && left;++group) {
-            if (center+group>n) break;
+            if (unit+group>units_.size()) break;
             for (std::size_t step=1U;step<=width && !kept && left;++step) {
                 for (int side=0;side<2 && !kept && left;++side) {
                     const std::ptrdiff_t shift=side==0?-static_cast<std::ptrdiff_t>(step):static_cast<std::ptrdiff_t>(step);
@@ -968,29 +1146,31 @@ void Planner::slide() {
                     ++profile_[center].tries;
                     if (heat>=hot) ++report_.hot;
                     else ++report_.cold;
-                    if (!movable(route_,center,group,shift)) continue;
-                    trial_=route_;
+                    if (!movable(units_,unit,group,shift)) continue;
+                    trial_units_=units_;
                     if (shift<0) {
                         const std::size_t back=static_cast<std::size_t>(-shift);
-                        std::rotate(trial_.begin()+static_cast<std::ptrdiff_t>(center-back),
-                                    trial_.begin()+static_cast<std::ptrdiff_t>(center),
-                                    trial_.begin()+static_cast<std::ptrdiff_t>(center+group));
+                        std::rotate(trial_units_.begin()+static_cast<std::ptrdiff_t>(unit-back),
+                                    trial_units_.begin()+static_cast<std::ptrdiff_t>(unit),
+                                    trial_units_.begin()+static_cast<std::ptrdiff_t>(unit+group));
                     } else {
-                        std::rotate(trial_.begin()+static_cast<std::ptrdiff_t>(center),
-                                    trial_.begin()+static_cast<std::ptrdiff_t>(center+group),
-                                    trial_.begin()+static_cast<std::ptrdiff_t>(center+group)+shift);
+                        std::rotate(trial_units_.begin()+static_cast<std::ptrdiff_t>(unit),
+                                    trial_units_.begin()+static_cast<std::ptrdiff_t>(unit+group),
+                                    trial_units_.begin()+static_cast<std::ptrdiff_t>(unit+group)+shift);
                     }
+                    expand(trial_units_,trial_);
                     tracing_=true;
                     const Score offered=score(trial_);
                     tracing_=false;
                     if (!lower(offered,current)) continue;
+                    units_=trial_units_;
                     route_=trial_;
                     current=offered;
                     trace_profile(route_);
                     ++report_.accepted;
                     kept=true;
                     kept_in_pass=true;
-                    const std::size_t near=step+group+4U;
+                    const std::size_t near=4U*(step+group)+4U;
                     const std::size_t first=center>near?center-near:0U;
                     const std::size_t last=std::min(n,center+near);
                     for (std::size_t k=first;k<last;++k) tried_[k]=0U;
