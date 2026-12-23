@@ -179,7 +179,9 @@ void strands(const Plan& plan,Layout& current,Pricing& models,Price& price,Level
     Layout alternative{};
     detail::apply(current,order,alternative);
     const Encoder next(alternative.tape,plan.arch);
-    const bool unreal=!fits(initial.summary().peak,plan.limits) && fits(next.summary().peak,plan.limits);
+    // Relief is for the published budgets. On the line, excess is charged.
+    const bool unreal=!on_line(plan.limits) && !fits(initial.summary().peak,plan.limits) &&
+                      fits(next.summary().peak,plan.limits);
     if (!unreal && stalls::exits_later(current.tape,initial,next,order)) return;
     adopt(plan,true,alternative,current,models,price,counters);
 }

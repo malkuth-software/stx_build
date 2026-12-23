@@ -22,7 +22,9 @@ A [Bound](../include/stx_priroda/bound.hpp) stores a lower cost and, if it is kn
 | Control that takes either | `either_path` | smaller | larger |
 | A bounded number of visits | `repeat` | times the least | times the greatest |
 
-One unknown upper cost makes the result's upper cost unknown. Overflow throws. `improves` is rules 1 and 2 of the project design. Registers inside the budget are free, per bank. An order that fits replaces one that does not, whatever their times. If neither fits, no bank's excess may rise. If both upper costs are unknown, the finish under a stated long delay may not rise. With equal times a lower peak counts only if the other bank did not pay for it, so no two orders can each improve on the other.
+One unknown upper cost makes the result's upper cost unknown. Overflow throws. `improves` is rules 1 and 2 of the project design. Registers inside the budget are free, per bank. On the line budgets (`arm64_line`, `x86_64_line`: one start in a tick) every value beyond the budget is charged as an eviction, a save and a reload: `charged` adds two ticks to the lower cost and six to the upper cost and to the finish under a stated long delay, for each such value. The times are then compared with that charge in them. Neither may rise, and if both upper costs are unknown, the finish under the stated long delay may not rise either. An order that fits is no better for fitting if it is later once the evictions it saves are paid for. With equal times a lower peak counts only if the other bank did not pay for it, so no two orders can each improve on the other.
+
+The published budgets (`arm64`, `x86_64`) keep the reading of rule 2 that the evidence below was made under, so that it can be reproduced: an order that fits replaces one that does not, whatever their times, and if neither fits, no bank's excess may rise. The planner's `relief`, which lets a window finish later only to fit, applies to them alone.
 
 ## Blocks
 
@@ -81,7 +83,7 @@ Over the runs below islands reordered 140,753 of 142,062 windows, and 1,021 of t
 
 ## In the hierarchy
 
-`hierarchy::solve` takes a depth. The default is unchanged. `Depth::strands`, or `stx-hierarchy --strands`, adds this level after islands and before call moves. A body may then finish later than before if only that makes it fit the budget. Each record then carries a Bound for its callers.
+`hierarchy::solve` takes a depth. The default is unchanged. `Depth::strands`, or `stx-hierarchy --strands`, adds this level after islands and before call moves. On the published budgets a body may then finish later than before if only that makes it fit the budget. On the line budgets the values that do not fit are charged in its time instead. Each record then carries a Bound for its callers.
 
 ## Study
 

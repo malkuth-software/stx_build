@@ -74,7 +74,9 @@ struct Graph {
     // What an unknown delay is taken as on the long clock. Zero derives it
     // from the longest known service and the integer registers.
     Tick long_delay{};
-    // Allow a later finish if the order fits the budget only then.
+    // Allow a later finish if the order fits the budget only then. Only the
+    // published budgets read it. On the line budgets a value that does not
+    // fit is charged as an eviction and the times decide.
     bool relief{true};
 };
 

@@ -875,7 +875,10 @@ public:
 
     void run(const Grain grain,const bool relief,Audit& audit) {
         limits_=budget(window_.architecture());
-        relief_=relief;
+        line_=on_line(limits_);
+        // Relief belongs to the published budgets. On the line a value
+        // that does not fit is charged in the times instead.
+        relief_=relief && !line_;
         best_.source=Source::incoming;
         cap_=ceiling(Pressure{},limits_);
         entry_.price(scratch_,incoming_);
@@ -1052,9 +1055,11 @@ private:
         const Claim after=claim(candidate_.finish,window_.bounded(),candidate_.peak);
         const bool unreal=fits(candidate_.peak,limits_) && !fits(incoming_.peak,limits_);
         if (unreal && relief_) return improves(before,after,limits_);
-        // The exits of an order that fits are as real as its finish.
-        if (exits.later || candidate_.finish.minimum>incoming_.finish.minimum ||
-            candidate_.finish.padded>incoming_.finish.padded) return false;
+        // The exits of an order that fits are as real as its finish. On the
+        // line the finish is compared with its evictions in it, below.
+        if (exits.later) return false;
+        if (!line_ && (candidate_.finish.minimum>incoming_.finish.minimum ||
+                       candidate_.finish.padded>incoming_.finish.padded)) return false;
         if (improves(before,after,limits_)) return true;
         const bool result=exits.earlier && !worsens(before,after,limits_);
         return result;
@@ -1062,8 +1067,11 @@ private:
     void consider(const Source source) {
         const Exits exits=leaving();
         if (!better(exits)) return;
-        // Least excess, then time, then the exits, then registers.
-        const std::array<Tick,4> now{excess(candidate_.peak,limits_),score(candidate_),exits.total,
+        // Least excess, then time, then the exits, then registers. On the
+        // line the excess is in the time, charged on both clocks.
+        const Tick over=excess(candidate_.peak,limits_);
+        const Tick charge=line_?over*(eviction_lower+eviction_upper):0U;
+        const std::array<Tick,4> now{line_?0U:over,score(candidate_)+charge,exits.total,
                                      Tick{candidate_.peak.integer}+candidate_.peak.vector};
         if (best_.source!=Source::incoming && !(now<held_)) return;
         held_=now;
@@ -1091,6 +1099,7 @@ private:
     std::vector<Dates> new_exits_{};
     std::array<Tick,4> held_{};
     bool relief_{};
+    bool line_{};
 };
 } // namespace
 

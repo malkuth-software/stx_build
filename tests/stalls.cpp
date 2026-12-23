@@ -329,6 +329,26 @@ void laws() {
     require(!improves(over,Claim{Bound::exact(10U),{9U,2U,0U}},limits),"slower and still over");
     require(improves(over,Claim{Bound::exact(90U),{8U,8U,0U}},limits),"fits, whatever the time");
     require(!improves(Claim{Bound::exact(90U),{8U,8U,0U}},over,limits),"never back out of the budget");
+
+    // On the line every value beyond the budget costs a save and a reload,
+    // two ticks on the short clock and six on the long one, and then the
+    // times decide. 28 integer registers: two over cost 4 and 12.
+    const Budget line=budget(Architecture::arm64_line);
+    require(on_line(line) && !on_line(limits),"line budget");
+    const Claim crowded{Bound::exact(5U),{30U,2U,0U},5U};
+    const Claim bill=charged(crowded,line);
+    require(bill.time.lower()==9U && *bill.time.upper()==17U && bill.stretch==17U,"eviction charge");
+    require(charged(base,line).time.lower()==base.time.lower(),"nothing charged inside the budget");
+    require(improves(base,Claim{Bound::exact(5U),{28U,32U,0U}},line),"line: registers inside the budget are free");
+    require(!improves(crowded,Claim{Bound::exact(90U),{28U,2U,0U}},line),"line: fitting is no excuse to be late");
+    require(improves(crowded,Claim{Bound::exact(8U),{28U,2U,0U}},line),"line: fits and is sooner with the charge");
+    require(!improves(crowded,Claim{Bound::exact(5U),{31U,2U,0U}},line),"line: another eviction");
+    require(worsens(crowded,Claim{Bound::exact(1U),{31U,2U,0U}},line),"line: the long clock pays for the eviction");
+    require(improves(Claim{Bound::exact(10U),{29U,2U,0U},10U},Claim{Bound::exact(2U),{30U,2U,0U},2U},line),
+            "line: an eviction that the time pays for");
+    require(!improves(crowded,crowded,line),"line: equal is unchanged");
+    const Claim open_line{Bound::at_least(5U),{30U,2U,0U},50U};
+    require(!improves(open_line,Claim{Bound::at_least(4U),{31U,2U,0U},50U},line),"line: an eviction under a long delay");
 }
 
 // Run one block by itself on the slot counter, with inputs that arrive at

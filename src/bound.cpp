@@ -108,14 +108,28 @@ Tick excess(const Pressure peak,const Budget limits) noexcept {
     return total;
 }
 
-bool worsens(const Claim& before,const Claim& after,const Budget limits) noexcept {
-    const Pressure& old=before.peak;
-    const Pressure& now=after.peak;
-    if (now.unresolved>old.unresolved) return true;
-    // A time that needs missing registers is not a real time.
-    if (fits(now,limits) && !fits(old,limits)) return false;
-    if (beyond(now.integer,limits.integer_values)>beyond(old.integer,limits.integer_values) ||
-        beyond(now.vector,limits.vector_values)>beyond(old.vector,limits.vector_values)) return true;
+bool on_line(const Budget limits) noexcept {
+    const bool sequential=limits.issue==1U;
+    return sequential;
+}
+
+Claim charged(const Claim& claim,const Budget limits) {
+    // Two banks of at most 2^32 values each, so neither product can wrap.
+    const Tick values=excess(claim.peak,limits);
+    const Tick least=values*eviction_lower;
+    const Tick most=values*eviction_upper;
+    const Tick lower=added(claim.time.lower(),least);
+    const Tick stretch=added(claim.stretch,most);
+    const std::optional<Tick> upper=claim.time.upper();
+    if (!upper) return Claim{Bound::at_least(lower),claim.peak,stretch};
+    const Tick highest=added(*upper,most);
+    return Claim{Bound::within(lower,highest-lower),claim.peak,stretch};
+}
+
+namespace {
+// Whether a time rose, on either clock, or under the stated long delay
+// when neither has an upper cost.
+[[nodiscard]] bool later(const Claim& before,const Claim& after) noexcept {
     if (after.time.lower()>before.time.lower()) return true;
     const std::optional<Tick> was=before.time.upper();
     const std::optional<Tick> is=after.time.upper();
@@ -125,17 +139,50 @@ bool worsens(const Claim& before,const Claim& after,const Budget limits) noexcep
     return longer;
 }
 
-bool improves(const Claim& before,const Claim& after,const Budget limits) noexcept {
-    if (worsens(before,after,limits)) return false;
-    const Pressure& old=before.peak;
-    const Pressure& now=after.peak;
-    if (excess(now,limits)<excess(old,limits)) return true;
+[[nodiscard]] bool earlier(const Claim& before,const Claim& after) noexcept {
     if (after.time.lower()<before.time.lower()) return true;
     const std::optional<Tick> was=before.time.upper();
     const std::optional<Tick> is=after.time.upper();
-    if (is && (!was || *is<*was)) return true;
-    const bool fewer=now.integer<=old.integer && now.vector<=old.vector &&
-                     (now.integer<old.integer || now.vector<old.vector);
-    return fewer;
+    const bool result=is && (!was || *is<*was);
+    return result;
+}
+
+// A lower peak that no bank paid for.
+[[nodiscard]] bool fewer(const Pressure old,const Pressure now) noexcept {
+    const bool result=now.integer<=old.integer && now.vector<=old.vector &&
+                      (now.integer<old.integer || now.vector<old.vector);
+    return result;
+}
+
+// The reading of rule 2 the published evidence was made under.
+[[nodiscard]] bool worsens_by_fit(const Claim& before,const Claim& after,const Budget limits) noexcept {
+    const Pressure& old=before.peak;
+    const Pressure& now=after.peak;
+    if (fits(now,limits) && !fits(old,limits)) return false;
+    if (beyond(now.integer,limits.integer_values)>beyond(old.integer,limits.integer_values) ||
+        beyond(now.vector,limits.vector_values)>beyond(old.vector,limits.vector_values)) return true;
+    return later(before,after);
+}
+
+[[nodiscard]] bool improves_by_fit(const Claim& before,const Claim& after,const Budget limits) noexcept {
+    if (excess(after.peak,limits)<excess(before.peak,limits)) return true;
+    const bool result=earlier(before,after) || fewer(before.peak,after.peak);
+    return result;
+}
+} // namespace
+
+bool worsens(const Claim& before,const Claim& after,const Budget limits) {
+    if (after.peak.unresolved>before.peak.unresolved) return true;
+    if (!on_line(limits)) return worsens_by_fit(before,after,limits);
+    // A time that ignores missing registers is not a real time.
+    const bool result=later(charged(before,limits),charged(after,limits));
+    return result;
+}
+
+bool improves(const Claim& before,const Claim& after,const Budget limits) {
+    if (worsens(before,after,limits)) return false;
+    if (!on_line(limits)) return improves_by_fit(before,after,limits);
+    const bool result=earlier(charged(before,limits),charged(after,limits)) || fewer(before.peak,after.peak);
+    return result;
 }
 } // namespace stx_priroda

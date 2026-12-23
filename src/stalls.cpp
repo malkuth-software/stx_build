@@ -273,7 +273,7 @@ Proposal propose(const Tape& tape,const Architecture architecture,const Grain gr
         const Claim after=quote(next,model,architecture,moved);
         if (!improves(before,after,limits)) continue;
         bool later=false;
-        if (fits(before.peak,limits) || !fits(after.peak,limits)) {
+        if (on_line(limits) || fits(before.peak,limits) || !fits(after.peak,limits)) {
             later=exits_later(tape,baseline,model,order);
             if (!services.empty()) {
                 const Encoder old(stretched(tape,architecture,services),architecture);

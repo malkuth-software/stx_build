@@ -65,13 +65,33 @@ struct Claim {
 // Registers beyond the budget, both banks together.
 [[nodiscard]] Tick excess(Pressure peak,Budget limits) noexcept;
 
-// Rules 1 and 2 of the project design. An order that fits replaces one
-// that does not, whatever their times. Otherwise nothing may rise: neither
-// cost, nor a bank's excess, nor the stretch if both upper costs are
-// unknown. A peak inside the budget may.
-[[nodiscard]] bool worsens(const Claim& before,const Claim& after,Budget limits) noexcept;
-// Not worse, and something fell. A lower peak counts if no bank paid for
-// it, so no two orders can each improve on the other.
-[[nodiscard]] bool improves(const Claim& before,const Claim& after,Budget limits) noexcept;
+// The budgets that price one sequential line of work: one start in a tick.
+[[nodiscard]] bool on_line(Budget limits) noexcept;
+
+// What one value beyond the budget costs: a save and a reload. They take
+// two places on the line, and up to six ticks if something waits for the
+// reload.
+inline constexpr Tick eviction_lower=2U;
+inline constexpr Tick eviction_upper=6U;
+// The claim with each value beyond the budget charged as one eviction:
+// the lower cost rises by the least, the upper cost and the stretch by the
+// most. Within the budget nothing is charged.
+[[nodiscard]] Claim charged(const Claim& claim,Budget limits);
+
+// Rules 1 and 2 of the project design. A peak inside the budget may rise
+// freely. On the line budgets every value outside the budget is charged as
+// an eviction, and then the times are compared with that charge in them:
+// neither cost may rise, nor the stretch if both upper costs are unknown.
+//
+// The published budgets keep the reading their evidence was made under,
+// so that it can be reproduced: an order that fits replaces one that does
+// not, whatever their times, and otherwise no bank's excess may rise.
+//
+// Overflow throws std::overflow_error.
+[[nodiscard]] bool worsens(const Claim& before,const Claim& after,Budget limits);
+// Not worse, and something fell: a cost with the charge in it, or the peak.
+// A lower peak counts if no bank paid for it, so no two orders can each
+// improve on the other.
+[[nodiscard]] bool improves(const Claim& before,const Claim& after,Budget limits);
 
 } // namespace stx_priroda
