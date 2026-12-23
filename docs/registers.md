@@ -140,6 +140,50 @@ It is checked the same way as the first version: `-verify-machineinstrs` on ever
 
 On the twelve Clang files, weighted spills and reloads no higher than greedy's, reported by function, with moveFrom, FlattenAccessAndTypeLValue, pow and ActOnFinishSwitchStmt named. Only then is a reshaped Clang built and measured against stock.
 
+### What the build added to the design
+
+The code (scheduler/llvm/registers.cpp, commits 640aa9d and 843b77a) follows the design above and adds these details, each found on the twelve Clang files:
+
+- **The original's interval stays.** The original register keeps its interval after the pieces take its operands, as SplitKit leaves it. LLVM's spiller reads it at every sibling to rematerialize and to merge equal stores. A piece's own copies join values at headers, so `VirtRegAuxInfo::isRematerializable` sees a phi and says no. The giving-up count therefore asks the original whether a value is a constant, and then counts only its reads. Without this, the destructor of `DenseMap<.., SmallVector<MemOpInfo>>` kept three constants in callee-saved registers and spilled three pointers across its inner loop.
+- **Absorbed through-pieces.** A value live through a whole tile and unused in it was first counted as used, through its children's through-piece copies, and became the parent's piece. It is now one through-piece at the outermost loop it is not used in, and that through-piece absorbs the children's (2,969 absorbed).
+- **Memory follows memory.** Before a value takes a free register, it is checked against its siblings: if siblings in a solved child already live in memory, the value's accesses to their shared slot can weigh more than everything else it does. Then it stays in memory too (Callahan and Koblenz's memory penalty), and the spiller deletes those accesses. This happened 71 times.
+- **Partners one step on.** A child's piece also prefers the register its sibling tiles' pieces of the same value already hold, through the parent's unassigned piece. Without this, sibling loops chose different callee-saved registers for one value, and `MachineSchedulerBase::scheduleRegions` reloaded 1,215 visits per entry against greedy's 175.
+- **Heaviest first inside a tile.** Inside a tile, values are taken by LLVM's spill weight, as greedy orders its queue, instead of in line order (`STX_REGISTERS_ORDER=line` keeps line order). This fixed `DenseMap<EnumDecl*, ..>::moveFrom` in SemaStmt.cpp (from +1,008 visits per entry over greedy to below it). It raised copies.
+- **A solved value keeps its register when it shrinks.** A parent's spill can delete a copy that fed a child's piece. LLVM then shrinks the piece and asks the allocator to take it again. The first version re-queued it, and the parent spilled it inside the child (`inside` was 1 on the generated loop nests). The piece now gets its own register back over the smaller interval.
+- **Edges and units.** Splitting an edge can rewrite the terminators of the block it leaves. The cached ranges of the physical register units on that edge (the flags, the new block's live-ins) are computed again. Dropping every unit's range instead crashed the verifier.
+- **A value erased by a spill gives nothing up.** Spilling one value in a register's way can erase another as its snippet. A run crashed once on CGExpr.cpp because of this. The sanitized compiler found the same in MachineScheduler.cpp. This was fixed in both versions.
+
+Tried and taken out, because they made the twelve files worse:
+
+- Ordering each edge's copies (through-pieces first on entry, pieces first on exit): spills 4,712 and reloads 8,057 against 4,224 and 7,828.
+- Pricing the definitions that write a sibling's unchanged value back as free stores: spills 3,770 but reloads 9,786.
+
+### What it showed
+
+Twelve Clang files with `-verify-machineinstrs`, weighted by LLVM's estimated block frequencies, in visits per entry (bootstrap/results/registers-loops-2026-12-23.txt):
+
+| Order, allocator | Spills | Reloads | Sum | Copies | Static instructions |
+|---|---|---|---|---|---|
+| LLVM's, greedy | 2,684.7 | 9,261.0 | 11,945.7 | 244,258 | 383,253 |
+| LLVM's, first version | 7,411.0 | 22,053.4 | 29,464.4 | 241,053 | 380,029 |
+| LLVM's, by loops | 3,942.3 | 7,827.4 | 11,769.7 | 290,365 | 387,623 (+1.14%) |
+| d, greedy | 2,361.3 | 8,663.2 | 11,024.5 | 244,884 | 383,332 |
+| d, by loops | 3,951.6 | 7,841.0 | 11,792.6 | 292,987 | 387,557 |
+
+- Every function was handled (none left to greedy, none abandoned). `inside` was 0, `flattened` 5, `entry_unsplit` 0 and `left_lanes` 0.
+- The sanitized compiler gives the same counts. Two runs give identical objects. Without a switch the compiler gives stock bytes.
+- The edge splits add 442 branch targets and 248 branch instructions (of 48,855).
+- 236 functions write 290 callee-saved registers that greedy leaves alone.
+
+The target is not met.
+
+- Reloads are below greedy's in both orders, and the inner loops no longer reload: moveFrom went from 12,340 reloads to 3,100 (greedy 3,218).
+- Spills are 47% above greedy's with LLVM's order and 67% above with order d. The excess is +1,399 visits per entry. Of that, +922 is `DenseMap<.., MemOpInfo>::moveFrom`, +100 is `APIntOps::pow` and +85 is FlattenAccessAndTypeLValue.
+- What is left is no longer a parent's code inside a child. It is the choice inside one loop that contains calls: which values keep the ten callee-saved registers across the calls. Greedy splits a value around the calls by region (SpillPlacement over edge bundles) and keeps it in a register where it is used. Here a tile's value keeps one register over the whole tile or none: it gives the register up whole, or split into its blocks. So the loop saves temporaries that greedy keeps, which greedy does not have to do.
+- Copies are 19% above greedy's, because the pieces' edge copies vanish only where the parent and the child agree on a register.
+
+So run time was not measured.
+
 ## The first version, in line order (`STX_REGISTERS=own`), kept as history
 
 ### How it reads the order Priroda chose

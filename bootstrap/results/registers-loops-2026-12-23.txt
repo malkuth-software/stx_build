@@ -1,0 +1,67 @@
+# Priroda's allocator by loops (STX_REGISTERS=loops), 2026-12-23. M4, compiler at 843b77a, engine as in registers-2026-12-23.txt. Twelve Clang 23.1.7 files.
+# Commands, on the M4 in /Volumes/Storage/priroda/regalloc with env.sh sourced:
+#   python3 -B tree/bootstrap/tools/compiler.py $STOCK tree/scheduler core engine shaper --reuse --llc
+#   REGISTERS_OUT=study-loops python3 -B tree/bootstrap/study/registers.py static --verify versions:off+greedy,off+loops,d+greedy,d+loops
+#   REGISTERS_OUT=study-same python3 -B tree/bootstrap/study/registers.py same versions:off+loops,d+loops
+#   sanitized: compiler.py ... shaper-san --sanitize --sanitizer-resources /opt/homebrew/opt/llvm@23/lib/clang/23, then the static study with
+#   REGISTERS_CC=shaper-san/clang-23 ASAN_OPTIONS=detect_container_overflow=0 (gives the same counts as the plain compiler)
+# off is LLVM's order (STX_SHAPING=demands); d is STX_SHAPING=demands STX_READY=live.
+
+static instructions, all twelve objects
+                                off+greedy         off+loops          d+greedy           d+loops
+total                       383253  +0.00%    387623  +1.14%    383332  +0.02%    387557  +1.12%
+mov reg                      30851      +0     33250   +2399     30898     +47     33309   +2458
+subs                           998      +0      1002      +4       998      +0      1002      +4
+cmp                          20189      +0     20363    +174     20180      -9     20357    +168
+ldp                           2816      +0      2813      -3      2816      +0      2812      -4
+stp                           4791      +0      4805     +14      4796      +5      4813     +22
+ldp [sp]                     14403      +0     14592    +189     14433     +30     14634    +231
+stp [sp]                      9459      +0      9657    +198      9460      +1      9656    +197
+ldr [sp]                      6397      +0      7024    +627      6400      +3      7017    +620
+str [sp]                      5759      +0      5917    +158      5760      +1      5909    +150
+nop                           1231      +0      1365    +134      1250     +19      1236      +5
+(targets)                    50996      +0     51438    +442     50974     -22     51425    +429
+b                            11680      +0     11739     +59     11668     -12     11720     +40
+branches (all kinds)         48855      +0     49103    +248     48846      -9     49084    +229
+  largest other changes
+add                          27396      +0     27232    -164     27373     -23     27218    -178
+mov                          21574      +0     21498     -76     21581      +7     21513     -61
+b.lo                          2360      +0      2426     +66      2361      +1      2427     +67
+ldr                          35851      +0     35905     +54     35878     +27     35913     +62
+str                          10991      +0     11052     +61     10998      +7     11047     +56
+b.eq                          6115      +0      6173     +58      6113      -2      6172     +57
+b.ne                          6355      +0      6403     +48      6363      +8      6410     +55
+sub                           9418      +0      9373     -45      9419      +1      9371     -47
+stur                          2426      +0      2471     +45      2422      -4      2465     +39
+bl                           19105      +0     19067     -38     19103      -2     19066     -39
+
+allocator counts by who allocated the function (greedy counts its remarks the same way)
+
+allocator counts, weighted by LLVM's estimated block frequencies (visits per entry)
+  off+greedy   copies 244258.1  spills 2684.7  reloads 9261.0  sum 11945.7   (static: copies 37429 spills 877 reloads 1614)
+  off+own      copies 241053.4  spills 7411.0  reloads 22053.4 sum 29464.4   (the first version, earlier run)
+  off+loops    copies 290365.0  spills 3942.3  reloads 7827.4  sum 11769.7   (static: copies 41148 spills 1162 reloads 2555)
+  d+greedy     copies 244884.2  spills 2361.3  reloads 8663.2  sum 11024.5
+  d+loops      copies 292987.1  spills 3951.6  reloads 7841.0  sum 11792.6
+target (spills and reloads no higher than greedy's): reloads met in both orders; spills not met in either; the sum met with LLVM's order only.
+
+loops: functions 3049 handled 3049, left 0, abandoned 0; tiles 2836, flattened 5, edges split 2199, entry_unsplit 0, left_lanes 0, inside 0;
+pieces 11511, through-pieces 18308 (2969 absorbed into a parent's), edge copies 64123, memory preference taken 71.
+flattened (header an EH pad or a shared exit that cannot be split): Lexer::LexTokenInternal, ComputeNumSignBitsImpl, three StmtVisitorBase visitors in SemaStmt.cpp.
+callee-saved registers: off+loops 236 of 3049 functions write 290 callee-saved registers greedy did not (8 leave one greedy wrote); d+loops 233 and 284.
+  Not weighted by how often each function is entered: no entry counts exist for these functions without an instrumented build.
+
+the four named functions, weighted spills / reloads / copies
+                                 greedy (off)                 loops (off)                  greedy (d)                   loops (d)
+  DenseMap<..MemOpInfo>::moveFrom 1680.4 / 3217.7 / 11396.1   2602.8 / 3099.7 / 18739.0   1355.4 / 2623.9 / 11989.8   2602.8 / 3099.7 / 18739.0
+  FlattenAccessAndTypeLValue       175.5 / 3145.1 /  5918.7    260.4 / 2185.2 /  6167.0    175.5 / 3145.1 /  5918.7    269.8 / 2197.0 /  6146.7
+  APIntOps::pow                      1.0 /  306.2 / 82314.1    101.0 /  503.3 / 88857.7      1.0 /  306.2 / 82314.1    101.0 /  503.3 / 88857.7
+  Sema::ActOnFinishSwitchStmt        9.8 /   32.5 /   206.3     27.8 /   41.8 /   240.7     10.6 /   33.7 /   205.3     27.7 /   41.8 /   240.8
+  the first version (own, off): moveFrom 4178.9 / 12340.0, Flatten 1362.7 / 5028.5, pow 216.1 / 542.3, ActOnFinishSwitchStmt 44.1 / 73.2.
+
+the excess of spills over greedy (off), by function: total +1399.1 in the functions that spill more, -141.4 in those that spill less;
+  moveFrom +922.4, pow +100.0, FlattenAccessAndTypeLValue +84.9, scheduleRegions +38.0, three Verifier functions +63.7, ActOnFinishSwitchStmt +18.0.
+
+stock bytes: the private compiler without switches gives stock bytes on all twelve. Determinism: two runs identical on all twelve, off+loops and d+loops.
+tests (plain and sanitized): programs.py, merges.py and loops.py (two seeds) pass; every version prints what greedy prints; inside 0.
+run time: not measured (the static target is not met).
