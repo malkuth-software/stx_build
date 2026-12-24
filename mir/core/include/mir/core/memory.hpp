@@ -8,7 +8,16 @@
 // and no general free anywhere in MIR.
 //
 // Every object here is a plain record owned by one owner and used by one
-// thread at a time; none is synchronized. Storage handed out is borrowed from
+// thread at a time; none is synchronized (a PagePool or BlockPool shared by
+// workers is used through the locked variants in `thread`).
+//
+// Ranges are carved (amendment core-9): `range_reserve` hands out a sub-span
+// of one of a few large process-wide reservations, one per size class, so
+// that a Range costs no kernel mapping of its own and ten thousand of them do
+// not exhaust the kernel's mapping limit; commit and decommit change only page
+// state, and neighbouring sub-spans with equal protection merge into one
+// mapping. The process reservations are made on first use, under a word
+// lock of their own, and live until the process ends. Storage handed out is borrowed from
 // the object's Range and lives until it is rewound past, given back, or the
 // object is destroyed. Reservation bounds are rounded up to a multiple of
 // 16 KiB, the largest page of the supported systems, so that every bound, and
@@ -89,6 +98,11 @@ struct Arena {
     // lifetimes begin when they are written.
     template <typename T> [[nodiscard]] T* take_array(usize count);
     template <typename T> [[nodiscard]] Result<T*> try_take_array(usize count);
+    // One T (or `count` of them), zero-filled: the only way MIR places an object in an arena
+    // (amendment core-8). T is an implicit-lifetime, trivially copyable aggregate with no default
+    // member initializers, so zero bytes are a valid value of it. Traps as take.
+    template <typename T> [[nodiscard]] T* make();
+    template <typename T> [[nodiscard]] T* make_array(usize count);
     [[nodiscard]] ArenaMark mark() const;
     // Rewinds to `mark` (which must come from this arena and not lie beyond `used`), ending
     // the lifetime of everything taken since; decommits committed bytes beyond the mark's
@@ -117,6 +131,24 @@ T* Arena::take_array(usize count) {
     }
     u8* storage = take(bytes.value, alignof(T));
     return reinterpret_cast<T*>(storage);
+}
+
+template <typename T>
+T* Arena::make() {
+    u8* storage = take_zeroed(sizeof(T), alignof(T));
+    T* object = reinterpret_cast<T*>(storage);
+    return object;
+}
+
+template <typename T>
+T* Arena::make_array(usize count) {
+    Result<usize> bytes = mul(count, static_cast<usize>(sizeof(T)));
+    if (bytes.status != Status::ok) {
+        trap(Fault::memory, MIR_SITE);
+    }
+    u8* storage = take_zeroed(bytes.value, alignof(T));
+    T* elements = reinterpret_cast<T*>(storage);
+    return elements;
 }
 
 template <typename T>

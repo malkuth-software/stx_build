@@ -12,6 +12,7 @@
 #include "mir/core/memory.hpp"
 #include "mir/core/os.hpp"
 #include "mir/core/test.hpp"
+#include "mir/core/thread.hpp"
 
 namespace mir::core {
 

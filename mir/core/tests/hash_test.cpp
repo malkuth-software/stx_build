@@ -619,6 +619,7 @@ void test_identity(Test& test) {
     Generator generator = {0x5eed00000000000a};
     for (usize kind_index = 0; kind_index != 5; ++kind_index) {
         u8 kind = identity_kinds[kind_index];
+        IdentityKind identity_kind_value = static_cast<IdentityKind>(kind);
         for (usize length_index = 0; length_index != 8; ++length_index) {
             usize count = identity_lengths[length_index];
             MutableBytes prefixed = at_guard(memory, count + 1);
@@ -629,7 +630,7 @@ void test_identity(Test& test) {
             Identity expected = {};
             __builtin_memcpy(expected.bytes, full.bytes, sizeof(expected.bytes));
 
-            Identity whole = identity(kind, bytes);
+            Identity whole = identity(identity_kind_value, bytes);
             MIR_CHECK(test, whole == expected);
 
             for (usize split = 0; split <= count; ++split) {
@@ -637,7 +638,7 @@ void test_identity(Test& test) {
                     Bytes first = {bytes.data, split};
                     Bytes rest = {bytes.data + split, count - split};
                     IdentityBuilder builder;
-                    builder.begin(kind);
+                    builder.begin(identity_kind_value);
                     builder.update(first);
                     builder.update(rest);
                     MIR_CHECK(test, builder.finish() == expected);
@@ -649,7 +650,7 @@ void test_identity(Test& test) {
             Bytes piece_two = {bytes.data + third, third};
             Bytes piece_three = {bytes.data + 2 * third, count - 2 * third};
             IdentityBuilder builder;
-            builder.begin(kind);
+            builder.begin(identity_kind_value);
             builder.update(piece_one);
             builder.update(piece_two);
             builder.update(piece_three);

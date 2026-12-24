@@ -348,3 +348,23 @@ u64 table_hash_u64(u64 value) {
 }
 
 } // namespace mir::core
+
+// ---- Symbols the compiler itself references -------------------------------
+//
+// MIR declares no virtual function, but a compiler places these in a vtable
+// for a pure or deleted virtual, and no C++ runtime is linked (amendment
+// core-1): define them as traps so that an image never needs libc++abi or a
+// C runtime for them. `_purecall` is the Microsoft name, the others the
+// Itanium names; each is defined on every system, which costs nothing where
+// it is not referenced.
+extern "C" [[noreturn]] void __cxa_pure_virtual() {
+    ::mir::core::trap(::mir::core::Fault::unreachable, MIR_SITE);
+}
+
+extern "C" [[noreturn]] void __cxa_deleted_virtual() {
+    ::mir::core::trap(::mir::core::Fault::unreachable, MIR_SITE);
+}
+
+extern "C" [[noreturn]] int _purecall() {
+    ::mir::core::trap(::mir::core::Fault::unreachable, MIR_SITE);
+}

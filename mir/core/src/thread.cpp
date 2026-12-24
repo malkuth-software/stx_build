@@ -259,12 +259,10 @@ void Lock::unlock() {
     }
 }
 
-LockHeld::LockHeld(Lock& lock) : held(lock) {
-    held.lock();
-}
-
-LockHeld::~LockHeld() {
-    held.unlock();
+void run_locked(Lock& lock, LockedBody body, void* context) {
+    lock.lock();
+    body(context);
+    lock.unlock();
 }
 
 // ---- Once ----------------------------------------------------------------

@@ -84,12 +84,27 @@ struct Counted {
     u64 total; // guarded by `lock`
 };
 
+void add_one(void* context) {
+    Counted* counted = static_cast<Counted*>(context);
+    (*counted).total = (*counted).total + 1;
+}
+
 void add_under_lock(void* context) {
     Counted* counted = static_cast<Counted*>(context);
     for (u32 i = 0; i < lock_additions; ++i) {
-        LockHeld held((*counted).lock);
-        (*counted).total = (*counted).total + 1;
+        run_locked((*counted).lock, add_one, counted);
     }
+}
+
+struct LockedProbe {
+    Lock* lock;
+    bool refused;
+};
+
+// Inside run_locked: the lock refuses a second taker.
+void probe_lock_held(void* context) {
+    LockedProbe* probe = static_cast<LockedProbe*>(context);
+    (*probe).refused = !(*(*probe).lock).try_lock();
 }
 
 void test_lock_exclusion(Test& test) {
@@ -126,10 +141,9 @@ void test_try_lock(Test& test) {
     lock.lock();
     MIR_CHECK(test, !lock.try_lock());
     lock.unlock();
-    {
-        LockHeld held(lock);
-        MIR_CHECK(test, !lock.try_lock());
-    }
+    LockedProbe probe = {&lock, false};
+    run_locked(lock, probe_lock_held, &probe);
+    MIR_CHECK(test, probe.refused);
     MIR_CHECK(test, lock.try_lock());
     lock.unlock();
     MIR_CHECK(test, lock.word.load(MemoryOrder::relaxed) == 0);

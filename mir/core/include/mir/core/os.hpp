@@ -42,6 +42,40 @@ inline constexpr usize path_limit = 4096;
 // AArch64. Constant for the life of the process.
 [[nodiscard]] usize page_bytes();
 
+// The granularity of a reservation's base and size: 65536 on Windows, page_bytes() elsewhere.
+[[nodiscard]] usize reserve_granularity();
+
+// ---- Task stacks ---------------------------------------------------------
+
+// A stack for a context of its own (`context`), one mechanism on every system
+// (amendment core-7): `guard_bytes` (one page) at the bottom are never
+// accessible, so an overflow faults; above them [low, high) is the usable
+// stack, whose pages are backed as they are first touched and returned by
+// stack_trim. POSIX: the usable part is mapped read-write without
+// reservation of backing (MAP_NORESERVE) above a PROT_NONE guard. Windows:
+// the range is reserved, the top page committed, and a PAGE_GUARD page below
+// it, so that the kernel grows the stack as it is touched once the thread
+// block's StackBase, StackLimit and DeallocationStack describe this stack,
+// which the context switch arranges. Owned by whoever created it.
+struct Stack {
+    u8* reservation;   // the lowest address of the whole range, guard included
+    usize reserved;    // the whole range's bytes
+    u8* low;           // reservation + guard_bytes
+    u8* high;          // one past the highest usable byte; 16-aligned
+    usize guard_bytes;
+};
+
+// `usable_bytes` rounded up to the reservation granularity. `limit` when the system has no room.
+[[nodiscard]] Result<Stack> stack_reserve(usize usable_bytes);
+
+// Returns to the system the backing of every page of the usable part below
+// the top `keep_bytes` (rounded up to a page), and re-establishes the guard on
+// Windows. The stack must not be running (the context is suspended).
+[[nodiscard]] Status stack_trim(Stack& stack, usize keep_bytes);
+
+// Releases the whole range and empties `stack`, whatever the result.
+Status stack_release(Stack& stack);
+
 // ---- Files ---------------------------------------------------------------
 
 // An open file, pipe end or directory handle: a file descriptor on Linux and
@@ -172,6 +206,31 @@ struct Mapping {
 // Releases `mapping` and empties it, whatever the result.
 Status unmap(Mapping& mapping);
 
+// A shared, writable mapping of part of a file opened read_write: stores into
+// `bytes` reach the file (amendment core-4, for MIR.Base's location
+// directory). `base`, `span` and `section` as in Mapping. `invalid` if the
+// range exceeds the file (resize first).
+struct WritableMapping {
+    MutableBytes bytes;
+    uptr base;
+    usize span;
+    isize section;
+};
+
+[[nodiscard]] Result<WritableMapping> map_write(File file, u64 offset, usize length);
+
+// Returns only when the stores into `mapping` are durable in the file.
+[[nodiscard]] Status flush_mapping(const WritableMapping& mapping);
+
+// Releases `mapping` and empties it, whatever the result; stores not yet
+// flushed reach the file eventually but are not durable.
+Status unmap(WritableMapping& mapping);
+
+// Sets the file's size to `bytes`: zeros are appended on growth; on
+// shrinking the tail is discarded. Mappings beyond the new end must be
+// released first.
+[[nodiscard]] Status resize(File file, u64 bytes);
+
 enum class LockKind : u8 {
     shared,
     exclusive,
@@ -291,6 +350,12 @@ struct Exit {
 // Ends the child at once (SIGKILL; TerminateProcess with code 137).
 [[nodiscard]] Status kill(const Process& process);
 
+// Concurrency rule for children (amendment core-4): a pipe is read or written
+// by one thread at a time, and a caller that captures several streams of a
+// child gives each pipe its own helper thread (three per child at most), so
+// that a child filling one pipe never blocks behind another. There is no
+// multiplexed wait; the rule is the same on every system.
+//
 // Reads what is available from a pipe end, blocking until at least one byte
 // or the end; 0 at the end.
 [[nodiscard]] Result<usize> pipe_read(File pipe, MutableBytes into);
@@ -307,6 +372,16 @@ struct Exit {
 
 // As `environment`, for the absolute current directory.
 [[nodiscard]] Result<usize> current_directory(MutableBytes storage);
+
+// As `environment`, for the absolute path of the running executable (Linux:
+// /proc/self/exe; macOS: _NSGetExecutablePath, then made absolute; Windows:
+// GetModuleFileNameW), so that a program can start itself in a child role.
+[[nodiscard]] Result<usize> executable_path(MutableBytes storage);
+
+// The identifier of the running process: unique among running processes on
+// this machine, for naming per-process files. Never used in an output that
+// must be deterministic.
+[[nodiscard]] u64 process_id();
 
 // Reads what is available from the standard input, blocking until at least
 // one byte or the end; 0 at the end.

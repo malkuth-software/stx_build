@@ -436,9 +436,9 @@ Digest digest_at(simd::Level level, Bytes bytes) {
     return result;
 }
 
-void IdentityBuilder::begin(u8 kind) {
+void IdentityBuilder::begin(IdentityKind kind) {
     hasher.begin();
-    u8 prefix[1] = {kind};
+    u8 prefix[1] = {static_cast<u8>(kind)};
     Bytes kind_byte = {prefix, 1};
     hasher.update(kind_byte);
 }
@@ -454,7 +454,7 @@ Identity IdentityBuilder::finish() const {
     return result;
 }
 
-Identity identity(u8 kind, Bytes bytes) {
+Identity identity(IdentityKind kind, Bytes bytes) {
     IdentityBuilder builder;
     builder.begin(kind);
     builder.update(bytes);
