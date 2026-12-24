@@ -41,6 +41,14 @@ if [ -d src ]; then
     [ -d "src/$source_name" ] || fail "src/ exists without src/$source_name"
 fi
 
+# macos/ and windows/ hold the link inputs libsystem.sh and implibs.sh write
+# from STXlib; each is recorded like every other tree once it exists.
+for top in macos windows; do
+    if [ -d "$top" ]; then
+        tops+=("$top")
+    fi
+done
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
@@ -281,6 +289,9 @@ cxx_links() {
 }
 
 stable='-Wdate-time -Werror=date-time'
+# Every compile and link record begins with this, so that no configuration
+# file beside the driver can change a command.
+noconfig=--no-default-config
 x64="--target=x86_64-unknown-linux-gnu --sysroot=$S/sysroots/linux-x64 -resource-dir=$resource"
 a64="--target=aarch64-unknown-linux-gnu --sysroot=$S/sysroots/linux-arm64 -resource-dir=$resource"
 
@@ -289,6 +300,41 @@ a64="--target=aarch64-unknown-linux-gnu --sysroot=$S/sysroots/linux-arm64 -resou
 builtins_word() {
     if [ "${builtins_present[$1]}" = yes ]; then
         printf ' %s' "${builtins_of[$1]}"
+    fi
+}
+
+# The libSystem stub of one macOS architecture by absolute path, after the
+# builtins archive, when the seed holds it. $1: x86_64 or arm64.
+declare -A stub_present
+for arch in x86_64 arm64; do
+    stub_present[$arch]=no
+    if [ -f "macos/$arch/libSystem.tbd" ]; then
+        stub_present[$arch]=yes
+    fi
+done
+[ ! -d macos ] || [ "${stub_present[x86_64]} ${stub_present[arm64]}" = "yes yes" ] \
+    || fail "macos/ holds the libSystem stub of only one architecture; rerun libsystem.sh"
+stub_word() {
+    if [ "${stub_present[$1]}" = yes ]; then
+        printf ' %s/macos/%s/libSystem.tbd' "$S" "$1"
+    fi
+}
+
+# The import-library directory of one Windows architecture, when the seed
+# holds it: the manifest names the libraries, the link finds them there.
+# $1: x86_64 or aarch64.
+declare -A implibs_present
+for arch in x86_64 aarch64; do
+    implibs_present[$arch]=no
+    if [ -d "windows/$arch" ]; then
+        implibs_present[$arch]=yes
+    fi
+done
+[ ! -d windows ] || [ "${implibs_present[x86_64]} ${implibs_present[aarch64]}" = "yes yes" ] \
+    || fail "windows/ holds the import libraries of only one architecture; rerun implibs.sh"
+implibs_word() {
+    if [ "${implibs_present[$1]}" = yes ]; then
+        printf ' -L%s/windows/%s' "$S" "$1"
     fi
 }
 
@@ -307,13 +353,13 @@ prefix_records() {
     x64_lib=$(cxx_links runtimes/linux-x64)
     a64_inc=$(cxx_includes runtimes/linux-arm64)
     a64_lib=$(cxx_links runtimes/linux-arm64)
-    printf 'compile x86_64-linux %s %s\n' "$x64" "$stable"
-    printf 'link x86_64-linux %s --ld-path=%s/bin/ld.lld --rtlib=compiler-rt --unwindlib=none -Wl,--build-id=none\n' "$x64" "$S"
+    printf 'compile x86_64-linux %s %s %s\n' "$noconfig" "$x64" "$stable"
+    printf 'link x86_64-linux %s %s --ld-path=%s/bin/ld.lld --rtlib=compiler-rt --unwindlib=none -Wl,--build-id=none\n' "$noconfig" "$x64" "$S"
     printf 'compile-cxx x86_64-linux -nostdinc++ %s\n' "$x64_inc"
     printf 'link-cxx x86_64-linux %s\n' "$x64_lib"
     printf 'link-sanitize x86_64-linux -fsanitize=address,undefined -fno-sanitize-recover=all -L%s/runtimes/linux-x64/lib -l:libc++abi.a -l:libunwind.a\n' "$S"
-    printf 'compile aarch64-linux %s %s\n' "$a64" "$stable"
-    printf 'link aarch64-linux %s --ld-path=%s/bin/ld.lld --rtlib=%s --unwindlib=none -Wl,--build-id=none\n' "$a64" "$S" "$a64_rtlib"
+    printf 'compile aarch64-linux %s %s %s\n' "$noconfig" "$a64" "$stable"
+    printf 'link aarch64-linux %s %s --ld-path=%s/bin/ld.lld --rtlib=%s --unwindlib=none -Wl,--build-id=none\n' "$noconfig" "$a64" "$S" "$a64_rtlib"
     printf 'compile-cxx aarch64-linux -nostdinc++ %s\n' "$a64_inc"
     printf 'link-cxx aarch64-linux %s\n' "$a64_lib"
     if [ "$a64_sanitizers" = yes ]; then
@@ -321,10 +367,15 @@ prefix_records() {
     fi
     # On Mach-O and COFF -fuse-ld=lld stays beside --ld-path: it tells the
     # driver that the linker is lld, which changes the arguments it passes.
+    # Every Mach-O link writes the ad-hoc signature, which the arm64 loader
+    # requires; it then names the builtins archive and the libSystem stub.
+    local stub_arch
     for arch in x86_64 aarch64; do
-        printf 'compile %s-macos --target=%s-apple-macos13 -resource-dir=%s %s\n' "$arch" "$arch" "$resource" "$stable"
-        printf 'link %s-macos --target=%s-apple-macos13 -resource-dir=%s --ld-path=%s/bin/ld64.lld -fuse-ld=lld -nostdlib%s\n' \
-            "$arch" "$arch" "$resource" "$S" "$(builtins_word "$arch-apple-macos13")"
+        stub_arch=$arch
+        [ "$arch" != aarch64 ] || stub_arch=arm64
+        printf 'compile %s-macos %s --target=%s-apple-macos13 -resource-dir=%s %s\n' "$arch" "$noconfig" "$arch" "$resource" "$stable"
+        printf 'link %s-macos %s --target=%s-apple-macos13 -resource-dir=%s --ld-path=%s/bin/ld64.lld -fuse-ld=lld -nostdlib -Wl,-adhoc_codesign%s%s\n' \
+            "$arch" "$noconfig" "$arch" "$resource" "$S" "$(builtins_word "$arch-apple-macos13")" "$(stub_word "$stub_arch")"
     done
     # lld-link takes /Brepro, not the MinGW driver's --no-insert-timestamp;
     # the compiler stamps COFF objects with the time unless told
@@ -333,9 +384,9 @@ prefix_records() {
     # clang-cl driver), so the default-library directives objects may carry
     # are ignored at the link by /nodefaultlib instead.
     for arch in x86_64 aarch64; do
-        printf 'compile %s-windows --target=%s-pc-windows-msvc -resource-dir=%s -mno-incremental-linker-compatible %s\n' "$arch" "$arch" "$resource" "$stable"
-        printf 'link %s-windows --target=%s-pc-windows-msvc -resource-dir=%s --ld-path=%s/bin/lld-link -fuse-ld=lld -nostdlib -Wl,/Brepro -Wl,/nodefaultlib%s\n' \
-            "$arch" "$arch" "$resource" "$S" "$(builtins_word "$arch-pc-windows-msvc")"
+        printf 'compile %s-windows %s --target=%s-pc-windows-msvc -resource-dir=%s -mno-incremental-linker-compatible %s\n' "$arch" "$noconfig" "$arch" "$resource" "$stable"
+        printf 'link %s-windows %s --target=%s-pc-windows-msvc -resource-dir=%s --ld-path=%s/bin/lld-link -fuse-ld=lld -nostdlib -Wl,/Brepro -Wl,/nodefaultlib%s%s\n' \
+            "$arch" "$noconfig" "$arch" "$resource" "$S" "$(implibs_word "$arch")" "$(builtins_word "$arch-pc-windows-msvc")"
     done
 }
 
@@ -350,12 +401,12 @@ gap_records() {
     for arch in x86_64 aarch64; do
         held="no compiler-rt"
         [ "${builtins_present[$arch-apple-macos13]}" = no ] || held="compiler-rt builtins only"
-        printf 'gap %s-macos compile and link words not yet exercised; the seed holds no SDK or C++ runtime and %s for this target; links take only MIR.Core'\''s .tbd stubs through ld64.lld; ___chkstk_darwin is libSystem'\''s, not a builtin\n' "$arch" "$held"
+        printf 'gap %s-macos compile and link words not yet exercised; the seed holds no SDK or C++ runtime and %s for this target; links take the libSystem stub of macos/ through ld64.lld; ___chkstk_darwin is libSystem'\''s, not a builtin\n' "$arch" "$held"
     done
     for arch in x86_64 aarch64; do
         held="no compiler-rt"
         [ "${builtins_present[$arch-pc-windows-msvc]}" = no ] || held="compiler-rt builtins only"
-        printf 'gap %s-windows compile and link words not yet exercised; the seed holds no SDK or C++ runtime and %s for this target; links take only import libraries made by bin/llvm-dlltool from MIR.Core'\''s .def files, through lld-link; __chkstk and _fltused are the MSVC runtime'\''s, not builtins\n' "$arch" "$held"
+        printf 'gap %s-windows compile and link words not yet exercised; the seed holds no SDK or C++ runtime and %s for this target; links take the import libraries of windows/, made by bin/llvm-dlltool from STXlib'\''s .def files, through lld-link; __chkstk and _fltused are the MSVC runtime'\''s, not builtins, and come from STXlib'\''s own startup (src/hosted/windows_msvc_startup/)\n' "$arch" "$held"
     done
     printf 'gap host the seed'\''s own programs run only on x86-64 Linux with the platform'\''s glibc at or above glibc-minimum\n'
 }

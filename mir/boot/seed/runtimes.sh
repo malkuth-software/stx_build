@@ -5,7 +5,7 @@
 #
 # Run by the integrator on the build host as the yard's user, inside slot,
 # after install.sh has installed, locked and closed the seed:
-#   ~/mir/bin/slot -- bash mir/boot/seed/runtimes.sh [--twice] [--seed DIR] [--source DIR] [--build DIR]
+#   ~/mir/bin/slot -- bash mir/boot/seed/runtimes.sh --stxlib DIR [--stxlib-commit C] [--twice] [--seed DIR] [--source DIR] [--build DIR]
 #
 # 1. Copies the llvm-project 23.1.7 runtimes source, by content, into
 #    src/llvm-runtimes-23.1.7/ of the seed, so that the runtime is rebuilt from
@@ -30,11 +30,15 @@
 #    --rtlib=compiler-rt names it, except that each macOS architecture gets
 #    its own archive beside the universal one the driver names, and replaces
 #    the directory below lib/ that holds it.
-# 7. Rewrites seed.lock with lock.sh, makes the whole seed read-only again,
-#    and removes the build directory.
+# 7. Writes the macOS and Windows link inputs from STXlib's repository DIR at
+#    commit C: libsystem.sh the text-based stubs of libSystem under macos/,
+#    implibs.sh the import libraries under windows/.
+# 8. Rewrites seed.lock with lock.sh, once, makes the whole seed read-only
+#    again, and removes the build directory.
 # The seed stays read-only except where a step writes: the seed directory
-# itself and src/ while the source is copied and the lock rewritten, the
-# resource directory's lib/ while the runtime is installed.
+# itself and src/ while the source is copied, the link inputs written and the
+# lock rewritten, the resource directory's lib/ while the runtime is
+# installed.
 # Prints each step and a summary of the installed files with their SHA-256.
 # A failure exits 1 naming its cause and what it left: the build directory is
 # kept for inspection, and a seed left writable is named.
@@ -43,6 +47,8 @@ shopt -s inherit_errexit
 umask 022
 
 seed_root=/home/fable/mir/seed
+stxlib=""
+stxlib_commit=0b2c5d509663c618682bf92ae175ec827aecf1ff
 source_origin=/home/fable/crossgal/llvm-src
 build_root=""
 twice=no
@@ -81,6 +87,8 @@ while [ $# -gt 0 ]; do
         --seed) [ $# -ge 2 ] || fail "--seed needs a directory"; seed_root=$2; shift 2 ;;
         --source) [ $# -ge 2 ] || fail "--source needs a directory"; source_origin=$2; shift 2 ;;
         --build) [ $# -ge 2 ] || fail "--build needs a directory"; build_root=$2; shift 2 ;;
+        --stxlib) [ $# -ge 2 ] || fail "--stxlib needs a directory"; stxlib=$2; shift 2 ;;
+        --stxlib-commit) [ $# -ge 2 ] || fail "--stxlib-commit needs a commit"; stxlib_commit=$2; shift 2 ;;
         *) fail "unknown argument: $1" ;;
     esac
 done
@@ -90,6 +98,12 @@ case $seed_root in */) fail "the seed directory must not end in /: $seed_root" ;
 case $build_root in /?*/?*) ;; *) fail "the build directory must be absolute and below a folder: $build_root" ;; esac
 case $build_root in "$seed_root"|"$seed_root"/*) fail "the build directory must lie outside the seed: $build_root" ;; esac
 [ "$(id -u)" -ne 0 ] || fail "run as the yard's user, not as root"
+[ -n "$stxlib" ] || fail "--stxlib names the STXlib repository the link inputs are read from; nothing written"
+for script in lock.sh libsystem.sh implibs.sh; do
+    [ -f "$here/$script" ] || fail "$script is not beside runtimes.sh; nothing written"
+done
+git -C "$stxlib" rev-parse --verify --quiet "$stxlib_commit^{commit}" > /dev/null \
+    || fail "$stxlib has no commit $stxlib_commit; nothing written"
 
 # ---------------------------------------------------------------------------
 # Everything that can be refused is refused before anything is written.
@@ -513,7 +527,16 @@ chmod a-w -- "$resource_lib"
 rm -rf -- "$build_root"
 
 # ---------------------------------------------------------------------------
-# 7. Lock and close the seed.
+# 7. The macOS and Windows link inputs, from STXlib. The seed directory is
+# open; each script leaves it so.
+
+bash "$here/libsystem.sh" --stxlib "$stxlib" --commit "$stxlib_commit" --seed "$seed_root" \
+    || fail "libsystem.sh failed"
+bash "$here/implibs.sh" --stxlib "$stxlib" --commit "$stxlib_commit" --seed "$seed_root" \
+    || fail "implibs.sh failed"
+
+# ---------------------------------------------------------------------------
+# 8. Lock and close the seed.
 
 step "rewriting $seed_root/seed.lock"
 bash "$here/lock.sh" --seed "$seed_root" > "$seed_root/seed.lock.part" \

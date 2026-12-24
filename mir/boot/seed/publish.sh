@@ -60,7 +60,7 @@ pack() {
     printf '   %s %s bytes\n' "$archive" "$(stat -c %s -- "$out/$archive")"
 }
 
-members=(bin install.record lib llvm runtimes seed.lock src sysroots)
+members=(bin install.record lib llvm macos runtimes seed.lock src sysroots windows)
 step "packing the seed"
 pack "$tag.tar.zst" "${members[@]}"
 assets=("$out/$tag.tar.zst" "$out/$tag.tar.zst.sha256")
@@ -68,7 +68,7 @@ if [ "$(stat -c %s -- "$out/$tag.tar.zst")" -ge "$limit" ]; then
     step "the archive reaches 2 GiB; packing one archive per top-level folder"
     rm -f -- "$out/$tag.tar.zst" "$out/$tag.tar.zst.sha256"
     assets=()
-    for part in bin lib llvm runtimes src sysroots; do
+    for part in bin lib llvm macos runtimes src sysroots windows; do
         pack "$tag-$part.tar.zst" "$part"
         [ "$(stat -c %s -- "$out/$tag-$part.tar.zst")" -lt "$limit" ] \
             || fail "$tag-$part.tar.zst alone reaches 2 GiB; split it below its top level"
