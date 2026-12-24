@@ -96,11 +96,35 @@ This meets the amendments `boot-include-granularity` and `interfaces-9` (1): the
 
 ### 3.3 Compile commands
 
-The command for one source of one block, for target `t` in output tree `<tree>` (`t`, then `-sanitize` under `--sanitize`, then the lock's suffix), runs with working directory `M` and is, by kind. The C++ and C language words are one table in seedbuild, to change when MIR's sources use libc++.
+Every compile word that is not the lock's comes from one place, the **policy table** (the Coordinator's ruling 2 of 2026-12-24). It is a constant table in seedbuild today, and a people-edited table in the manifest's TOML subset once the reader exists; MIR.Driver inherits it. Each row is keyed on the slots it reads, every key a set of the values it admits: the manifest's kind (`mir-program`, `package`), its `rules` (`ordinary`, `house`), its `exceptions` (`true`, `false`), the request's `instrument` (`none`, `address_undefined`, `thread`, `profile`), the source's language by its extension (C++, C, assembly through the preprocessor), and the target's system and architecture. Each row gives its words and its phase: `language`, `target`, `optimization` or `instrument`. A command takes, phase by phase and in the order of the rows, the words of every row that admits it; the lock's words stand between the phases as the list below gives. Unpreprocessed assembly takes no row. The rows, in order:
 
-- `.cpp`: the lock's `compiler`; the `compile t` words; `-std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc -nostdinc++ -ffp-contract=off -fno-fast-math -fvisibility=hidden`, without `-nostdinc++` for Windows targets, where it is an unused argument, and with no processor selection; the lock's `warnings` words; `-ffixed-x18` on AArch64 targets (plan rule 6); the optimization words, `-O2` in an ordinary tree and `-O1 -g` in a sanitized one; the lock's `placement` words; in a sanitized tree `-fsanitize=address,undefined -fno-sanitize-recover=all -DMIR_SANITIZE=1`; then `-I include -MD -MF obj/<name>.d -c <name> -o obj/<name>.o`, where `<name>` is the source's name in `M`.
+| Phase | Admits | Words |
+|---|---|---|
+| language | `mir-program`, C++ | `-std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc` |
+| language | `mir-program`, C++, Linux and macOS | `-nostdinc++` (an unused argument for Windows) |
+| language | `mir-program`, C | `-std=c11 -nostdinc` |
+| language | `mir-program`, assembly | `-nostdinc` |
+| language | package, C++ / C | `-std=c++20` / `-std=c11` |
+| language | every kind and `rules`, C and C++ | `-ffp-contract=off -fno-fast-math`: strict arithmetic is MIR's rule for every compile of every package and program, whatever its `rules` |
+| language | `mir-program`, C and C++ | `-fvisibility=hidden` |
+| language | package, `house`, C and C++ | `-fno-math-errno -fstack-protector-strong -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wthread-safety -Werror=thread-safety -Werror=dangling -fvisibility=hidden` |
+| language | package, `house`, C++ | `-fvisibility-inlines-hidden` |
+| language | package, `house`, C and C++, Linux and macOS | `-fPIC` |
+| language | package, `exceptions = false`, C++ | `-fno-exceptions` |
+| target | every kind, C and C++, AArch64 | `-ffixed-x18` (plan rule 6) |
+| target | package, C and C++, `instrument` other than `none` | `-fno-omit-frame-pointer` |
+| target | package, C and C++, `instrument = none`, `aarch64-windows` | `-fno-omit-frame-pointer` |
+| optimization | every kind, C and C++, `none` or `profile` / `address_undefined` or `thread` | `-O2` / `-O1 -g` |
+| instrument | every kind, C and C++, `address_undefined` / `thread` | `-fsanitize=address,undefined -fno-sanitize-recover=all` / `-fsanitize=thread` |
+| instrument | `mir-program`, C, C++ and assembly, `address_undefined` or `thread` | `-DMIR_SANITIZE=1` |
+
+The `mir-program` rows reproduce the dialect words of version 2 exactly, so that every command of MIR's own builds is unchanged byte for byte; `seedbuild policy` prints the words of any query, and the fixture tests compare every `mir-program` query with version 2's words. `house` is exactly what STXlib's `CMakeLists.txt` sets for its libraries at the pinned revision, transcribed: the warning set as warnings with thread-safety and dangling as errors. Strict arithmetic and the frame pointer are not words of `house`: the first is every compile's, the second follows `instrument` and the target. A program built by seedbuild is a `mir-program` compiled with `exceptions` off and no `rules`; the frame-pointer rows are the packages', so that MIR's own sanitized commands stay as they were. The package rows serve no build until the reader exists.
+
+The command for one source of one block, for target `t` in output tree `<tree>` (`t`, then `-sanitize` under `--sanitize`, then the lock's suffix), runs with working directory `M` and is, by kind:
+
+- `.cpp`: the lock's `compiler`; the `compile t` words; the policy's language words, for a `mir-program` `-std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc -nostdinc++ -ffp-contract=off -fno-fast-math -fvisibility=hidden`, without `-nostdinc++` for Windows targets, where it is an unused argument, and with no processor selection; the lock's `warnings` words; the policy's target words, `-ffixed-x18` on AArch64 targets (plan rule 6); its optimization words, `-O2` in an ordinary tree and `-O1 -g` in a sanitized one; the lock's `placement` words; its instrumentation words, in a sanitized tree `-fsanitize=address,undefined -fno-sanitize-recover=all -DMIR_SANITIZE=1`; then `-I include -MD -MF obj/<name>.d -c <name> -o obj/<name>.o`, where `<name>` is the source's name in `M`.
 - `.c`: the lock's `compiler-c`, then as `.cpp` with the language words `-std=c11 -nostdinc -ffp-contract=off -fno-fast-math -fvisibility=hidden`.
-- `.S`: the lock's `compiler-c`; the `compile t` words; `-nostdinc`; the lock's `warnings` words; in a sanitized tree `-DMIR_SANITIZE=1` alone; then `-I include -MD -MF obj/<name>.d -c <name> -o obj/<name>.o`. No optimization level, `-g`, placement or C++ dialect word enters: under `-Werror` any of them may count as an unused argument while assembling.
+- `.S`: the lock's `compiler-c`; the `compile t` words; the policy's language words, `-nostdinc`; the lock's `warnings` words; its instrumentation words, in a sanitized tree `-DMIR_SANITIZE=1` alone; then `-I include -MD -MF obj/<name>.d -c <name> -o obj/<name>.o`. No optimization level, `-g`, placement or C++ dialect word enters: under `-Werror` any of them may count as an unused argument while assembling.
 - `.s`: the lock's `compiler-c`; the `compile t` words; `-c <name> -o obj/<name>.o`; nothing else. It reads no file but itself, writes no dependency file, and its key covers its bytes through the view.
 
 Every path in the command other than the lock's own is relative to `M`, and the compilation directory recorded in a C or C++ object is the fixed name the placement words give (`/mir`), so the command and the object are independent of `R`, `P`, `OUT`, the time and the host; `-nostdinc` keeps the seed's headers out, so no seed or `OUT` path enters an object. This meets the prefix-map point of the amendment `boot-command-kinds`. The object's key is a 128-bit digest (the first 16 bytes of BLAKE3) of the lock's `identity`, the driver's file name, the command's words after it with `@VIEW@` unreplaced, and the names and content digests of every entry of `M/include/`, `M/<program>/` and `M/gen/`; the object is stored as `OUT/store/<key>.o` and reused while its key recurs, unless `--clean` is given.

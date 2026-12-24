@@ -25,7 +25,13 @@
 #   - C++ compiles for macOS, Windows and AArch64 Linux, whose words differ;
 #   - the generator path builds, runs and links;
 #   - tests run with their variables, --env and --regenerate, and report per
-#     test.
+#     test;
+#   - the policy table gives every mir-program compile exactly the words
+#     seedbuild v2 gave (the dialect words, per target, language and
+#     instrumentation), and the package rows give STXlib's transcribed words;
+#     with SEEDBUILD_PREVIOUS naming an earlier seedbuild binary, a build of
+#     the base fixture by both gives the same log and the same object keys,
+#     which hash every compile word.
 set -euo pipefail
 
 [ $# -eq 1 ] || { printf 'usage: seedbuild_test.sh <work-dir>\n' >&2; exit 2; }
@@ -371,6 +377,100 @@ if [ -d "$errors_dir/test-failed/out/x86_64-linux/tmp/core.f" ]; then
     pass "a failing test keeps its scratch folder"
 else
     fail "a failing test keeps its scratch folder"
+fi
+
+# ---------------------------------------------------------------------------
+# The policy table (MANIFEST.md 3.3).
+
+policy=$work/policy
+mkdir -p -- "$policy"
+# What seedbuild v2 gave a mir-program compile, by phase, outside the lock's
+# words: the dialect's language words, -ffixed-x18 on AArch64, the
+# optimization, and the sanitizer words.
+v2_words() {
+    local language=$1 instrument=$2 target=$3 words=""
+    case $language in
+        cpp)
+            words="-std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc"
+            case $target in *-windows) ;; *) words="$words -nostdinc++" ;; esac
+            words="$words -ffp-contract=off -fno-fast-math -fvisibility=hidden" ;;
+        c) words="-std=c11 -nostdinc -ffp-contract=off -fno-fast-math -fvisibility=hidden" ;;
+        asm) words="-nostdinc" ;;
+    esac
+    printf 'language %s\n' "$words"
+    if [ "$language" != asm ] && [ "${target%%-*}" = aarch64 ]; then
+        printf 'target -ffixed-x18\n'
+    else
+        printf 'target\n'
+    fi
+    if [ "$language" = asm ]; then
+        printf 'optimization\n'
+    elif [ "$instrument" = none ]; then
+        printf 'optimization -O2\n'
+    else
+        printf 'optimization -O1 -g\n'
+    fi
+    if [ "$instrument" = none ]; then
+        printf 'instrument\n'
+    elif [ "$language" = asm ]; then
+        printf 'instrument -DMIR_SANITIZE=1\n'
+    else
+        printf 'instrument -fsanitize=address,undefined -fno-sanitize-recover=all -DMIR_SANITIZE=1\n'
+    fi
+}
+policy_same=1
+for target in x86_64-linux aarch64-linux x86_64-macos aarch64-macos x86_64-windows aarch64-windows; do
+    for language in cpp c asm; do
+        for instrument in none address_undefined; do
+            v2_words "$language" "$instrument" "$target" > "$policy/expected"
+            "$sb" policy --kind mir-program --rules ordinary --exceptions false --instrument "$instrument" \
+                --language "$language" --target "$target" > "$policy/got" 2>&1 || policy_same=0
+            if ! cmp -s "$policy/expected" "$policy/got"; then
+                policy_same=0
+                printf '  differs: %s %s %s\n' "$target" "$language" "$instrument"
+            fi
+        done
+    done
+done
+if [ "$policy_same" = 1 ]; then
+    pass "the policy table gives every mir-program compile seedbuild v2's words"
+else
+    fail "the policy table gives every mir-program compile seedbuild v2's words"
+fi
+printf '%s\n' \
+    'language -std=c++20 -ffp-contract=off -fno-fast-math -fno-math-errno -fstack-protector-strong -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wthread-safety -Werror=thread-safety -Werror=dangling -fvisibility=hidden -fvisibility-inlines-hidden -fPIC -fno-exceptions' \
+    'target' 'optimization -O2' 'instrument' > "$policy/house_expected"
+"$sb" policy --kind package --rules house --exceptions false --instrument none --language cpp \
+    --target x86_64-linux > "$policy/house_got" 2>&1 || true
+if cmp -s "$policy/house_expected" "$policy/house_got"; then
+    pass "a house, exceptions-off, uninstrumented x86_64-linux C++ compile takes STXlib's transcribed words"
+else
+    fail "a house, exceptions-off, uninstrumented x86_64-linux C++ compile takes STXlib's transcribed words (got $(tr '\n' '|' < "$policy/house_got"))"
+fi
+"$sb" policy --kind package --rules house --exceptions false --instrument address_undefined --language cpp \
+    --target aarch64-windows > "$policy/frame_got" 2>&1 || true
+if grep -q '^target -ffixed-x18 -fno-omit-frame-pointer$' "$policy/frame_got" \
+    && ! grep -q -- '-fPIC' "$policy/frame_got"; then
+    pass "the frame pointer follows instrument and the target, and PE takes no -fPIC"
+else
+    fail "the frame pointer follows instrument and the target, and PE takes no -fPIC (got $(tr '\n' '|' < "$policy/frame_got"))"
+fi
+if [ -n "${SEEDBUILD_PREVIOUS:-}" ]; then
+    make_root "$policy/root" base
+    "$SEEDBUILD_PREVIOUS" build core --clean --parents-from-root --root "$policy/root" --out "$policy/previous" \
+        > "$policy/previous.log" 2>&1 || true
+    "$sb" build core --clean --parents-from-root --root "$policy/root" --out "$policy/current" \
+        > "$policy/current.log" 2>&1 || true
+    ( cd "$policy/previous/store" && find . -type f | LC_ALL=C sort ) > "$policy/previous.keys"
+    ( cd "$policy/current/store" && find . -type f | LC_ALL=C sort ) > "$policy/current.keys"
+    if cmp -s "$policy/previous.log" "$policy/current.log" && cmp -s "$policy/previous.keys" "$policy/current.keys" \
+        && [ -s "$policy/current.keys" ]; then
+        pass "a build by the previous seedbuild and by this one gives the same log and object keys"
+    else
+        fail "a build by the previous seedbuild and by this one gives the same log and object keys (in $policy)"
+    fi
+else
+    printf 'skip  the comparison with an earlier seedbuild: set SEEDBUILD_PREVIOUS to its binary\n'
 fi
 
 if [ "$failures" -ne 0 ]; then
