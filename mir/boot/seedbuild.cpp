@@ -3990,7 +3990,7 @@ bool prepare_block(State& state, Tree& tree, u32 index) {
 // Dependency check (section 3.2): every file a compile read is an entry of
 // its view, or a file of the seed's resource share directory.
 
-bool dependency_inside(State& state, const Tree& tree, u32 index, Bytes view, Bytes dependency) {
+bool dependency_inside(const Tree& tree, u32 index, Bytes view, Bytes dependency) {
     const TargetWords& target = (*tree.lock).targets[tree.target];
     if (target.resource_share.count > 0 && starts_with(dependency, target.resource_share)) {
         return true;
@@ -4061,7 +4061,7 @@ bool check_dependencies(State& state, const Tree& tree, u32 index, Bytes view, B
         if (separator) {
             if (in_token) {
                 Bytes dependency = finish(token);
-                if (!dependency_inside(state, tree, index, view, dependency)) {
+                if (!dependency_inside(tree, index, view, dependency)) {
                     outside = dependency;
                     return false;
                 }
