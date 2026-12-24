@@ -219,7 +219,23 @@ build_runtime() {
         -DSANITIZER_CXX_ABI=none \
         || fail "configuring compiler-rt failed; $build_root is left"
     step "building compiler-rt with ninja -j $MIR_JOBS"
-    ninja -C "$build" -j "$MIR_JOBS" install || fail "building compiler-rt failed; $build_root is left"
+    # Only the static runtimes the driver links are built and installed:
+    # compiler-rt always adds the shared sanitizer libraries as well, and those
+    # cannot link with no C++ ABI library (SANITIZER_CXX_ABI=none), so the
+    # aggregate install target is not used. Each runtime is its own ninja
+    # target and its own install component.
+    local targets=(clang_rt.builtins-aarch64 clang_rt.crtbegin-aarch64 clang_rt.crtend-aarch64
+        clang_rt.asan-aarch64 clang_rt.asan-aarch64-symbols clang_rt.asan_cxx-aarch64
+        clang_rt.asan_cxx-aarch64-symbols clang_rt.asan_static-aarch64
+        clang_rt.ubsan_standalone-aarch64 clang_rt.ubsan_standalone-aarch64-symbols
+        clang_rt.ubsan_standalone_cxx-aarch64 clang_rt.ubsan_standalone_cxx-aarch64-symbols)
+    local component
+    ninja -C "$build" -j "$MIR_JOBS" "${targets[@]}" || fail "building compiler-rt failed; $build_root is left"
+    for component in "${targets[@]}"; do
+        case $component in *-symbols) continue ;; esac
+        cmake --install "$build" --component "$component" > /dev/null \
+            || fail "installing the component $component failed; $build_root is left"
+    done
 
     # Collect exactly the driver's files from wherever the install put them.
     for name in "${installed_names[@]}"; do
