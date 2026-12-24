@@ -4,7 +4,8 @@ program core
 # Modules in inheritance order; a module includes only the headers of its declared parents.
 # tools/observe_os.c, tools/float_oracle.c and tools/text_oracle.c are compiled with a vendor's
 # headers on that vendor's system by the integrator and are not built from here.
-# Modules still being written (number, context) and the tool mir-core join when they merge.
+# Modules still being written (number, context) join when they merge; tools/check_baseline.py
+# runs on the build host over the objects of a build.
 
 module base
 header include/mir/core/base.hpp
@@ -119,6 +120,29 @@ source tests/hash_vectors.cpp
 source tests/thread_test.cpp
 source tests/cli_test.cpp
 source tests/test_test.cpp
+uses base
+uses os
+uses memory
+uses containers
+uses text
+uses simd
+uses hash
+uses finding
+uses thread
+uses cli
+uses test
+
+tool core
+source tools/commands.hpp
+source tools/main.cpp
+source tools/command_base.cpp
+source tools/command_os.cpp
+source tools/command_memory.cpp
+source tools/command_containers.cpp
+source tools/command_text.cpp
+source tools/command_simd.cpp
+source tools/command_hash.cpp
+source tools/command_test.cpp
 uses base
 uses os
 uses memory
