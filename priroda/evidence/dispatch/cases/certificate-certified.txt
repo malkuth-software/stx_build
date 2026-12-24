@@ -1,0 +1,4 @@
+case 290  bound 45 witness 45 peak 3  bound 44 witness 44 peak 3
+case 557  bound 57 witness 57 peak 4  bound 56 witness 56 peak 4
+case 8631  bound 45 witness 45 peak 3  bound 44 witness 44 peak 3
+case 274840  bound 28 witness 28 peak 3  bound 28 witness 28 peak 3

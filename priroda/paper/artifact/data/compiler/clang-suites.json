@@ -1,0 +1,66 @@
+{
+  "initial_stock": {
+    "PASS": 1716,
+    "UNSUPPORTED": 36,
+    "FAIL": 4,
+    "XFAIL": 2
+  },
+  "rechecked_missing_tool": [
+    "Clang :: Modules/build-fail-notes.m",
+    "Clang :: Modules/fatal-module-loader-error.m",
+    "Clang :: Modules/load-module-with-errors.m",
+    "Clang :: Modules/serialized-diags.m"
+  ],
+  "discovered": 1758,
+  "stock": {
+    "PASS": 1720,
+    "UNSUPPORTED": 36,
+    "XFAIL": 2
+  },
+  "trial": {
+    "PASS": 1720,
+    "UNSUPPORTED": 36,
+    "XFAIL": 2
+  },
+  "different": [],
+  "by_suite": {
+    "Lexer": {
+      "PASS": 145,
+      "UNSUPPORTED": 3
+    },
+    "Modules": {
+      "PASS": 909,
+      "UNSUPPORTED": 17
+    },
+    "PCH": {
+      "PASS": 290,
+      "XFAIL": 2,
+      "UNSUPPORTED": 4
+    },
+    "Preprocessor": {
+      "PASS": 376,
+      "UNSUPPORTED": 12
+    }
+  },
+  "expected_failures": [
+    "Clang :: PCH/changed-files.c",
+    "Clang :: PCH/source-manager-stack.c"
+  ],
+  "basic": [
+    {
+      "discovered": 121,
+      "passed": 118,
+      "skipped": 3
+    },
+    {
+      "discovered": 121,
+      "passed": 118,
+      "skipped": 3
+    },
+    {
+      "discovered": 121,
+      "passed": 118,
+      "skipped": 3
+    }
+  ]
+}

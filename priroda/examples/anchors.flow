@@ -1,0 +1,23 @@
+stx.flow.1
+# Two versions of the same one-argument helper. Their result is observable.
+body follow 41 independent i i
+load i 8 0
+end 1
+body cached 41 independent i i
+compute i 1 0
+end 1
+# Two independent loads straddle a draining call. The two legal destinations
+# put the loads back together, so their transport overlaps.
+body caller 7 ordered i iii
+load i 8 0
+call i 1 @0 2
+load i 8 1
+compute i 1 3 5
+compute i 1 4 6
+end 7
+# The caller runs twice.
+body root 9 ordered i iii
+fixed i 1 @2 0 1 2
+fixed i 1 @2 0 1 2
+compute i 1 3 4
+end 5

@@ -1,0 +1,26 @@
+ 07:08:08 up 10 days, 47 min, 11 users,  load average: 15.82, 15.91, 14.88
+before tape arm64 sites 3: mix 901 ns/site, at the bound 868, drifted 1137 (29 of 250 improved)
+graph arm64 sites 3: mix 48 ns/site, at the bound 35, drifted 141
+tape arm64 sites 3: mix 509 ns/site, at the bound 478, drifted 731 (29 of 250 improved)
+before tape arm64 sites 10: mix 786 ns/site, at the bound 615, drifted 1988 (193 of 250 improved)
+graph arm64 sites 10: mix 112 ns/site, at the bound 30, drifted 687
+tape arm64 sites 10: mix 512 ns/site, at the bound 399, drifted 1306 (193 of 250 improved)
+before tape arm64 sites 30: mix 721 ns/site, at the bound 513, drifted 2175 (250 of 250 improved)
+graph arm64 sites 30: mix 154 ns/site, at the bound 39, drifted 965
+tape arm64 sites 30: mix 460 ns/site, at the bound 299, drifted 1590 (250 of 250 improved)
+before tape arm64 sites 100: mix 834 ns/site, at the bound 452, drifted 3508 (250 of 250 improved)
+graph arm64 sites 100: mix 328 ns/site, at the bound 37, drifted 2362
+tape arm64 sites 100: mix 638 ns/site, at the bound 286, drifted 3096 (250 of 250 improved)
+before tape x86_64 sites 3: mix 848 ns/site, at the bound 815, drifted 1080 (13 of 250 improved)
+graph x86_64 sites 3: mix 40 ns/site, at the bound 34, drifted 89
+tape x86_64 sites 3: mix 502 ns/site, at the bound 499, drifted 521 (13 of 250 improved)
+before tape x86_64 sites 10: mix 705 ns/site, at the bound 595, drifted 1477 (138 of 250 improved)
+graph x86_64 sites 10: mix 61 ns/site, at the bound 27, drifted 295
+tape x86_64 sites 10: mix 445 ns/site, at the bound 362, drifted 1025 (138 of 250 improved)
+before tape x86_64 sites 30: mix 685 ns/site, at the bound 517, drifted 1860 (246 of 250 improved)
+graph x86_64 sites 30: mix 120 ns/site, at the bound 33, drifted 728
+tape x86_64 sites 30: mix 468 ns/site, at the bound 323, drifted 1487 (246 of 250 improved)
+before tape x86_64 sites 100: mix 783 ns/site, at the bound 455, drifted 3079 (250 of 250 improved)
+graph x86_64 sites 100: mix 277 ns/site, at the bound 36, drifted 1967
+tape x86_64 sites 100: mix 563 ns/site, at the bound 280, drifted 2542 (250 of 250 improved)
+ 07:08:20 up 10 days, 47 min, 11 users,  load average: 15.47, 15.83, 14.87

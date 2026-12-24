@@ -1,0 +1,2 @@
+{"model":"arm64","graphs":100000,"bodies":550000,"invocations":1000000,"expanded_ops":7600000,"time_bound":99671,"joint_bound":99465,"moves":350000,"before":28615034,"after":21298198,"floor":21296908,"leaf_saving":1358832,"outer_saving":5958004,"solve_ns":6106841786}
+{"model":"x86_64","graphs":100000,"bodies":550000,"invocations":1000000,"expanded_ops":7600000,"time_bound":99901,"joint_bound":99820,"moves":350000,"before":28495548,"after":20546858,"floor":20546436,"leaf_saving":1290686,"outer_saving":6658004,"solve_ns":5693218602}

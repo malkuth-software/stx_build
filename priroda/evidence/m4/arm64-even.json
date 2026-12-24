@@ -1,0 +1,18 @@
+[
+  "ASTSourceDescriptor.cpp",
+  "OSTargets.cpp",
+  "ParseHLSLRootSignature.cpp",
+  "FormatString.cpp",
+  "StmtIterator.cpp",
+  "SemaDeclObjC.cpp",
+  "CGCUDANV.cpp",
+  "QualTypeMapper.cpp",
+  "CodeInjector.cpp",
+  "Tool.cpp",
+  "UEFI.cpp",
+  "TextDiagnostic.cpp",
+  "JSONFormatImpl.cpp",
+  "MemRegion.cpp",
+  "FuchsiaHandleChecker.cpp",
+  "SimpleStreamChecker.cpp"
+]

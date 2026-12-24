@@ -1,0 +1,8 @@
+x86_64 sites=10 density=95 drift 8 endless=0 seeds=7000001+1000 floor=25920 over_budget=0 fits_but_slower=0 block_orders=0 passes=2.1
+  islands: 1000 windows proposed, 952 reordered, 24 kept
+  scramble       finish     27706  x1.0689  best  488  faster    0  vs-site +0 -488  vs-repeated +0 -488  ns/site 0
+  windows29      finish     26976  x1.0407  best  792  faster  304  vs-site +0 -184  vs-repeated +0 -184  ns/site 0
+  islands29      finish     26929  x1.0389  best  802  faster  323  vs-site +0 -173  vs-repeated +0 -173  ns/site 2527
+  site           finish     26175  x1.0098  best  938  faster  488  vs-site +0 -0  vs-repeated +0 -0  ns/site 2746
+  site-repeated  finish     26175  x1.0098  best  938  faster  488  vs-site +0 -0  vs-repeated +0 -0  ns/site 1967
+  stall-blocks   finish     26175  x1.0098  best  938  faster  488  vs-site +0 -0  vs-repeated +0 -0  ns/site 4309
