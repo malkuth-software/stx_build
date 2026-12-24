@@ -55,7 +55,7 @@ Line-oriented UTF-8 text, one record per line, LF-terminated, words separated by
 7. `date <UTC ISO-8601>`: the moment installation began, `YYYY-MM-DDTHH:MM:SSZ`.
 8. The command words, below.
 9. `gap <subject> <text>`: what the seed lacks, below.
-10. `file <sha256> <size> <path>` per regular file and `link <path> <target>` per symbolic link, covering `llvm/`, `runtimes/`, `sysroots/`, `hostlib/` and `bin/`, paths relative to the seed directory, in ascending byte order of path (`LC_ALL=C`). A path or target holds no white space, control character or backslash; the scripts refuse the seed otherwise. Directories, permission bits and times are not recorded.
+10. `file <sha256> <size> <path>` per regular file and `symlink <path> <target>` per symbolic link, covering `llvm/`, `runtimes/`, `sysroots/`, `hostlib/` and `bin/`, paths relative to the seed directory, in ascending byte order of path (`LC_ALL=C`). A path or target holds no white space, control character or backslash; the scripts refuse the seed otherwise. Directories, permission bits and times are not recorded.
 11. `identity <sha256>`: the SHA-256 of the bytes of every preceding line, each with its LF, with the `date` line removed. It is the seed's identity and the compiler identity in every object key of `seedbuild`; a new installation of the same seed has the same identity.
 
 ### The command words

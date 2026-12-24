@@ -43,7 +43,7 @@ computed=$(sha256sum < "$work/body" | cut -c 1-64)
 [ "$computed" = "$stated" ] || fail "identity differs: the lock states $stated, its lines give $computed"
 
 # The file and link records, recomputed from the seed in the same order.
-grep -E '^(file|link) ' -- "$lock" > "$work/expected" || fail "$lock holds no file or link records"
+grep -E '^(file|symlink) ' -- "$lock" > "$work/expected" || fail "$lock holds no file or symlink records"
 bash "$here/lock.sh" --seed "$seed_root" --records > "$work/found"
 
 if ! cmp -s "$work/expected" "$work/found"; then

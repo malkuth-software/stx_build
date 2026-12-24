@@ -193,6 +193,18 @@ for ((i = 0; i < ${#copies[@]}; i += 2)); do
     done < <(find "$dst" -type l -print0)
 done
 
+# The AArch64 sysroot's libc.so linker script and every dynamically linked
+# AArch64 program name the loader /lib/ld-linux-aarch64.so.1, which Ubuntu's
+# usr-merged system provides as a link the sysroot's packaging left out. Add
+# it inside the copy, relative, so that the lock records it like every link.
+a64_lib=$seed_root/sysroots/linux-arm64/usr/lib
+if [ ! -e "$a64_lib/ld-linux-aarch64.so.1" ]; then
+    [ -f "$a64_lib/aarch64-linux-gnu/ld-linux-aarch64.so.1" ] \
+        || fail "the AArch64 sysroot holds no aarch64-linux-gnu/ld-linux-aarch64.so.1"
+    step "adding the usr-merge link usr/lib/ld-linux-aarch64.so.1 to the AArch64 sysroot"
+    ln -s aarch64-linux-gnu/ld-linux-aarch64.so.1 "$a64_lib/ld-linux-aarch64.so.1"
+fi
+
 step "copying the host C++ library and unwinder into hostlib/"
 mkdir -p -- "$seed_root/hostlib"
 for soname in "${hostlib_sonames[@]}"; do

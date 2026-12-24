@@ -3,7 +3,7 @@
 #
 # Run on the build host after install.sh:
 #   bash mir/boot/seed/lock.sh [--seed DIR]            the whole lock
-#   bash mir/boot/seed/lock.sh [--seed DIR] --records  only its file and link records
+#   bash mir/boot/seed/lock.sh [--seed DIR] --records  only its file and symlink records
 #
 # Writes to standard output only, and only once the whole lock is computed;
 # a failure prints nothing there and names its cause on standard error.
@@ -34,7 +34,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 # ---------------------------------------------------------------------------
-# The file and link records, in ascending byte order of path.
+# The file and symlink records, in ascending byte order of path.
 
 emit_records() {
     local top bad
@@ -55,7 +55,7 @@ emit_records() {
     paste "$work/sizes" "$work/hashes" \
         | awk -F '\t' '$1 != $3 { exit 1 } { print $1 "\tfile " $4 " " $2 " " $1 }' > "$work/files" \
         || fail "the size and hash listings of the seed disagree"
-    find "${tops[@]}" -type l -printf '%p\tlink %p %l\n' > "$work/links"
+    find "${tops[@]}" -type l -printf '%p\tsymlink %p %l\n' > "$work/links"
     LC_ALL=C sort -t "$tab" -k1,1 "$work/files" "$work/links" | cut -f 2-
 }
 
