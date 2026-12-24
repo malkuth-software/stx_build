@@ -1,12 +1,13 @@
 program core
 
-# A small program named after MIR.Core: a .S source for x86-64 only, a module
-# without parents, a test with data, and the program's tool.
+# A small program named after MIR.Core: a .S and a .s source for x86-64 Linux
+# only, a module without parents, a test with data, and the program's tool.
 
 module a
 header include/mir/core/a.hpp
 source src/a.cpp
-source src/zero.S when arch x86_64
+source src/zero.S when os linux when arch x86_64
+source src/one.s when os linux when arch x86_64
 
 module b
 header include/mir/core/b.hpp

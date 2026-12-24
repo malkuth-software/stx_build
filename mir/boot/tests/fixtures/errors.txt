@@ -3,7 +3,8 @@
 # and its body, up to the next opener, is mir/core/mir.manifest of a source
 # root made from fixtures/base. An empty body means seedbuild_test.sh makes
 # the root itself (byte-level manifests, extra files, other programs).
-# --root and --out are added by the script.
+# --root and --out are added by the script, and --parents-from-root unless
+# the case sets its own parents (seedbuild_test.sh, case_options).
 
 == manifest-missing 2 build order
 == limit 2 build core
@@ -161,6 +162,8 @@ module b
 header include/mir/core/b.hpp
 parent a
 parent a
+== cycle 2 build core
+== parents-missing 2 build order
 == tool-not-host-buildable 2 build core
 program core
 tool w

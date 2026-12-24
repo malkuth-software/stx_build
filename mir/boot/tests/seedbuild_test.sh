@@ -5,15 +5,15 @@
 #   bash mir/boot/tests/seedbuild_test.sh <work-dir>
 #
 # <work-dir> must not exist; everything is made inside it and nothing else is
-# touched. The seed is $MIR_SEED (default $HOME/mir/seed); the lock is the
-# tree's mir/boot/seed.lock. Prints one line per check and exits non-zero if
-# any check fails.
+# touched. The seed is $MIR_SEED (default $HOME/mir/seed), whose seed.lock is
+# the compiler lock. Prints one line per check and exits non-zero if any check
+# fails.
 #
 # The classes checked:
 #   - every error class of section 4 is reported by its stable name for a
 #     manifest or root made to provoke it (fixtures/errors.txt), except
-#     `cycle` and `tool-depends-on-user`, which the other rules make
-#     unreachable (reported as such);
+#     `tool-depends-on-user`, which the other rules make unreachable; `cycle`
+#     is provoked across two programs under a test-only --table;
 #   - an include outside the declared inheritance fails to compile, and a
 #     `..` climb out of a view fails with `outside-view`;
 #   - two clean builds in different roots and output roots, at 1 and 8 jobs,
@@ -21,15 +21,17 @@
 #     images and libraries;
 #   - a changed header recompiles exactly the sources whose view holds it;
 #   - epochs change exactly for the modules whose closure holds a changed file;
+#   - a program builds against its parents from --parents and records them;
+#   - C++ compiles for macOS, Windows and AArch64 Linux, whose words differ;
 #   - the generator path builds, runs and links;
-#   - tests run with MIR_TEST_DATA and MIR_TEST_TMP and report per test.
+#   - tests run with their variables, --env and --regenerate, and report per
+#     test.
 set -euo pipefail
 
 [ $# -eq 1 ] || { printf 'usage: seedbuild_test.sh <work-dir>\n' >&2; exit 2; }
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(cd -- "$here/../../.." && pwd -P)
 fixtures=$here/fixtures
-lock=$repo/mir/boot/seed.lock
 work=$1
 [ ! -e "$work" ] || { printf 'seedbuild_test.sh: %s exists\n' "$work" >&2; exit 2; }
 mkdir -p -- "$work"
@@ -42,13 +44,12 @@ failures=0
 pass() { printf 'ok    %s\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1"; failures=$((failures + 1)); }
 
-# make_root <root> <fixture>...: a source root holding the seed lock and the
-# fixtures' mir/ trees overlaid in order.
+# make_root <root> <fixture>...: a source root holding the fixtures' mir/
+# trees overlaid in order.
 make_root() {
     local root=$1 fixture
     shift
-    mkdir -p -- "$root/mir/boot"
-    cp -- "$lock" "$root/mir/boot/seed.lock"
+    mkdir -p -- "$root/mir"
     for fixture in "$@"; do
         cp -R -- "$fixtures/$fixture/mir/." "$root/mir/"
     done
@@ -99,6 +100,15 @@ case_root() {
             printf 'program order\nmodule m\nheader include/mir/order/m.hpp\nparent core.a\n' \
                 > "$root/mir/order/mir.manifest"
             ;;
+        parents-missing)
+            rm -rf -- "$root/mir/core"
+            make_root "$root" order
+            make_root "$root/../parents" base
+            ;;
+        cycle)
+            rm -rf -- "$root/mir/core"
+            make_root "$root" cycle
+            ;;
         path-not-regular)
             mkdir -p -- "$core/src/folder.cpp"
             ;;
@@ -130,6 +140,16 @@ case_root() {
     esac
 }
 
+# The parents options of a case.
+case_options() {
+    local name=$1 root=$2
+    case $name in
+        parents-missing) printf '%s\n' --parents "$root/../parents" ;;
+        cycle) printf '%s\n' --parents-from-root --table "$fixtures/cycle/table" ;;
+        *) printf '%s\n' --parents-from-root ;;
+    esac
+}
+
 errors_dir=$work/errors
 mkdir -p -- "$errors_dir"
 # Split errors.txt into one body file per case and one list of openers.
@@ -156,8 +176,9 @@ while read -r name expected command arguments; do
     fi
     case_root "$name" "$root" "$out"
     read -r -a words <<< "$arguments"
+    mapfile -t options < <(case_options "$name" "$root")
     log=$errors_dir/$name.log
-    status=$(run_seedbuild "$log" "$root" "$out" "$command" "${words[@]}")
+    status=$(run_seedbuild "$log" "$root" "$out" "$command" "${words[@]}" "${options[@]}")
     if [ "$status" = "$expected" ] && names_error "$log" "$name"; then
         pass "error $name"
     else
@@ -165,9 +186,13 @@ while read -r name expected command arguments; do
     fi
 done < "$errors_dir/cases"
 
-for name in cycle tool-depends-on-user; do
-    printf 'skip  error %s: unreachable when the other rules hold (MANIFEST.md 3.1)\n' "$name"
-done
+printf 'skip  error tool-depends-on-user: unreachable when the other rules hold (MANIFEST.md 3.1)\n'
+
+if grep -q 'cycle: core.a order.b$' "$errors_dir/cycle.log"; then
+    pass "a cycle across programs is reported with its modules"
+else
+    fail "a cycle across programs is reported with its modules (log $errors_dir/cycle.log)"
+fi
 
 # The two compile faults of the outside fixture, by source.
 log=$errors_dir/compile-failed.log
@@ -188,8 +213,8 @@ fi
 det=$work/determinism
 make_root "$det/one/root" base
 make_root "$det/two/a/longer/root" base
-s1=$(run_seedbuild "$det/one.log" "$det/one/root" "$det/one/out" build core --jobs 1 --clean)
-s2=$(run_seedbuild "$det/two.log" "$det/two/a/longer/root" "$det/elsewhere/out" build core --jobs 8 --clean)
+s1=$(run_seedbuild "$det/one.log" "$det/one/root" "$det/one/out" build core --jobs 1 --clean --parents-from-root)
+s2=$(run_seedbuild "$det/two.log" "$det/two/a/longer/root" "$det/elsewhere/out" build core --jobs 8 --clean --parents-from-root)
 if [ "$s1" = 0 ] && [ "$s2" = 0 ]; then
     pass "clean builds of the base fixture succeed"
 else
@@ -207,8 +232,8 @@ if cmp -s "$det/one.keys" "$det/two.keys"; then
 else
     fail "object keys are independent of the roots"
 fi
-( cd "$det/one/out/x86_64-linux" && find lib test bin -type f ! -path '*/data/*' | LC_ALL=C sort ) > "$det/one.outputs"
-( cd "$det/elsewhere/out/x86_64-linux" && find lib test bin -type f ! -path '*/data/*' | LC_ALL=C sort ) > "$det/two.outputs"
+( cd "$det/one/out/x86_64-linux" && find lib test bin BUILD -type f ! -path '*/data/*' | LC_ALL=C sort ) > "$det/one.outputs"
+( cd "$det/elsewhere/out/x86_64-linux" && find lib test bin BUILD -type f ! -path '*/data/*' | LC_ALL=C sort ) > "$det/two.outputs"
 identical=1
 if ! cmp -s "$det/one.outputs" "$det/two.outputs" || [ ! -s "$det/one.outputs" ]; then
     identical=0
@@ -217,9 +242,9 @@ while read -r file; do
     cmp -s "$det/one/out/x86_64-linux/$file" "$det/elsewhere/out/x86_64-linux/$file" || identical=0
 done < "$det/one.outputs"
 if [ "$identical" = 1 ]; then
-    pass "archives, libraries and images are byte-identical ($(wc -l < "$det/one.outputs") files)"
+    pass "archives, libraries, images and BUILD are byte-identical ($(wc -l < "$det/one.outputs") files)"
 else
-    fail "archives, libraries and images are byte-identical"
+    fail "archives, libraries, images and BUILD are byte-identical"
 fi
 
 # ---------------------------------------------------------------------------
@@ -227,15 +252,15 @@ fi
 
 reuse=$work/reuse
 make_root "$reuse/root" base
-run_seedbuild "$reuse/first.log" "$reuse/root" "$reuse/out" build core --jobs 4 > /dev/null
-run_seedbuild "$reuse/again.log" "$reuse/root" "$reuse/out" build core --jobs 4 > /dev/null
+run_seedbuild "$reuse/first.log" "$reuse/root" "$reuse/out" build core --jobs 4 --parents-from-root > /dev/null
+run_seedbuild "$reuse/again.log" "$reuse/root" "$reuse/out" build core --jobs 4 --parents-from-root > /dev/null
 if grep -q '^compiled ' "$reuse/again.log"; then
     fail "an unchanged rebuild compiles nothing (log $reuse/again.log)"
 else
     pass "an unchanged rebuild compiles nothing"
 fi
 printf '// changed\n' >> "$reuse/root/mir/core/include/mir/core/c.hpp"
-run_seedbuild "$reuse/changed.log" "$reuse/root" "$reuse/out" build core --jobs 4 > /dev/null
+run_seedbuild "$reuse/changed.log" "$reuse/root" "$reuse/out" build core --jobs 4 --parents-from-root > /dev/null
 grep '^compiled ' "$reuse/changed.log" | LC_ALL=C sort > "$reuse/compiled"
 printf '%s\n' 'compiled core.c core/src/c.cpp' 'compiled core.core core/tools/main.cpp' \
     'compiled core.t core/tests/t.cpp' | LC_ALL=C sort > "$reuse/expected"
@@ -250,15 +275,16 @@ fi
 
 epochs=$work/epochs
 make_root "$epochs/root" base
-run_seedbuild "$epochs/before.log" "$epochs/root" "$epochs/out" epochs core > /dev/null
+run_seedbuild "$epochs/before.log" "$epochs/root" "$epochs/out" epochs core --parents-from-root > /dev/null
 printf '// changed\n' >> "$epochs/root/mir/core/include/mir/core/c.hpp"
-run_seedbuild "$epochs/c.log" "$epochs/root" "$epochs/out" epochs core > /dev/null
+run_seedbuild "$epochs/c.log" "$epochs/root" "$epochs/out" epochs core --parents-from-root > /dev/null
 printf '// changed\n' >> "$epochs/root/mir/core/include/mir/core/a.hpp"
-run_seedbuild "$epochs/a.log" "$epochs/root" "$epochs/out" epochs core > /dev/null
+run_seedbuild "$epochs/a.log" "$epochs/root" "$epochs/out" epochs core --parents-from-root > /dev/null
 changed_modules() {
-    paste -d ' ' "$1" "$2" | awk '$3 != $6 { print $2 }' | tr '\n' ' '
+    paste -d ' ' "$1" "$2" | awk '$1 == "epoch" && $3 != $6 { print $2 }' | tr '\n' ' '
 }
-if [ "$(wc -l < "$epochs/before.log")" -eq 3 ] && [ "$(changed_modules "$epochs/before.log" "$epochs/c.log")" = "core.c " ]; then
+if [ "$(head -n 1 "$epochs/before.log")" = "parents root" ] && [ "$(wc -l < "$epochs/before.log")" -eq 4 ] \
+    && [ "$(changed_modules "$epochs/before.log" "$epochs/c.log")" = "core.c " ]; then
     pass "a change to c.hpp changes the epoch of core.c alone"
 else
     fail "a change to c.hpp changes the epoch of core.c alone (logs in $epochs)"
@@ -270,28 +296,78 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Parents from --parents, recorded in BUILD and epochs.
+
+parents=$work/parents
+make_root "$parents/main" base
+printf '0123abcd\n' > "$parents/main/MAIN"
+make_root "$parents/root" order
+status=$(run_seedbuild "$parents/build.log" "$parents/root" "$parents/out" build order --parents "$parents/main")
+run_seedbuild "$parents/epochs.log" "$parents/root" "$parents/out" epochs order --parents "$parents/main" > /dev/null
+if [ "$status" = 0 ] && [ "$(cat "$parents/out/x86_64-linux/BUILD" 2> /dev/null)" = "parents 0123abcd" ] \
+    && [ "$(head -n 1 "$parents/epochs.log")" = "parents 0123abcd" ] && grep -q '^epoch core.c ' "$parents/epochs.log"; then
+    pass "a program builds against --parents and records their commit"
+else
+    fail "a program builds against --parents and records their commit (logs in $parents)"
+fi
+
+# ---------------------------------------------------------------------------
+# Targets whose compile words differ: macOS and Windows (no -nostdinc++ on
+# Windows) and AArch64 Linux (-ffixed-x18).
+
+targets=$work/targets
+make_root "$targets/root" base
+for target in x86_64-macos aarch64-macos x86_64-windows aarch64-windows; do
+    status=$(run_seedbuild "$targets/$target.log" "$targets/root" "$targets/out" build core.c --target "$target" --parents-from-root)
+    if [ "$status" = 0 ] && [ -f "$targets/out/$target/lib/core/c.a" ]; then
+        pass "C++ compiles and archives for $target"
+    else
+        fail "C++ compiles and archives for $target (log $targets/$target.log)"
+    fi
+done
+status=$(run_seedbuild "$targets/aarch64-linux.log" "$targets/root" "$targets/out" build core.a core.b core.c --target aarch64-linux --parents-from-root)
+if [ "$status" = 0 ] && [ -f "$targets/out/aarch64-linux/lib/core/b.a" ]; then
+    pass "C++ compiles and archives for aarch64-linux"
+else
+    fail "C++ compiles and archives for aarch64-linux (log $targets/aarch64-linux.log)"
+fi
+
+# ---------------------------------------------------------------------------
 # Generators and tests.
 
 generated=$work/generated
 make_root "$generated/root" gen
-status=$(run_seedbuild "$generated/test.log" "$generated/root" "$generated/out" test core --jobs 2)
-if [ "$status" = 0 ] && grep -q '^generated core.g 1$' "$generated/test.log" && grep -q '^test core.g_test passed$' "$generated/test.log"; then
-    pass "a generator builds, runs, and its outputs compile into a passing test"
+status=$(run_seedbuild "$generated/test.log" "$generated/root" "$generated/out" test core --jobs 2 --parents-from-root)
+if [ "$status" = 0 ] && grep -q '^generated core.g 1$' "$generated/test.log" && grep -q '^test core.g_test passed$' "$generated/test.log" \
+    && [ -L "$generated/out/gen/core/include/mir/core/table.hpp" ] && [ -L "$generated/out/gen/core/g/table.cpp" ]; then
+    pass "a generator builds, runs, places its outputs under OUT/gen/, and they compile into a passing test"
 else
-    fail "a generator builds, runs, and its outputs compile into a passing test (log $generated/test.log)"
+    fail "a generator builds, runs, places its outputs under OUT/gen/, and they compile into a passing test (log $generated/test.log)"
 fi
 
 tested=$work/tested
 make_root "$tested/root" base
-status=$(run_seedbuild "$tested/test.log" "$tested/root" "$tested/out" test core)
+status=$(run_seedbuild "$tested/test.log" "$tested/root" "$tested/out" test core --parents-from-root)
 if [ "$status" = 0 ] && grep -q '^test core.t passed$' "$tested/test.log" \
     && [ -f "$tested/out/x86_64-linux/test/core/t/data/tests/data/d.txt" ] \
     && [ ! -e "$tested/out/x86_64-linux/tmp/core.t" ]; then
-    pass "a test runs with its data copied and its scratch folder removed after passing"
+    pass "a test runs with its variables and data, and its scratch folder is removed after passing"
 else
-    fail "a test runs with its data copied and its scratch folder removed after passing (log $tested/test.log)"
+    fail "a test runs with its variables and data, and its scratch folder is removed after passing (log $tested/test.log)"
 fi
-if [ -f "$errors_dir/test-failed/out/x86_64-linux/tmp/core.f" ] || [ -d "$errors_dir/test-failed/out/x86_64-linux/tmp/core.f" ]; then
+status=$(run_seedbuild "$tested/env.log" "$tested/root" "$tested/out" test core --env MIR_SEEDBUILD_FAIL=1 --parents-from-root)
+if [ "$status" = 1 ] && grep -q 'exit status 3' "$tested/env.log"; then
+    pass "--env reaches the test's environment"
+else
+    fail "--env reaches the test's environment (log $tested/env.log)"
+fi
+status=$(run_seedbuild "$tested/regenerate.log" "$tested/root" "$tested/out" test core --regenerate --parents-from-root)
+if [ "$status" = 1 ] && grep -q 'exit status 4' "$tested/regenerate.log"; then
+    pass "--regenerate reaches the test's arguments"
+else
+    fail "--regenerate reaches the test's arguments (log $tested/regenerate.log)"
+fi
+if [ -d "$errors_dir/test-failed/out/x86_64-linux/tmp/core.f" ]; then
     pass "a failing test keeps its scratch folder"
 else
     fail "a failing test keeps its scratch folder"

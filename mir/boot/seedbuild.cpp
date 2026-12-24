@@ -511,6 +511,35 @@ Bytes ascii_folded(Bytes text) {
     return result;
 }
 
+// Every occurrence of `from` in `text` replaced by `to`; `from` is not empty.
+Bytes replace_all(Bytes text, Bytes from, Bytes to) {
+    Text result = {};
+    usize i = 0;
+    while (i < text.count) {
+        if (starts_with(drop_front(text, i), from)) {
+            add(result, to);
+            i += from.count;
+            continue;
+        }
+        add_byte(result, text.data[i]);
+        i += 1;
+    }
+    Bytes replaced = finish(result);
+    return replaced;
+}
+
+// The words of a line separated by spaces, appended to `words`.
+void split_words(Bytes line, Vec<Bytes>& words) {
+    usize start = 0;
+    while (start < line.count) {
+        usize end = find_byte(line, ' ', start);
+        if (end > start) {
+            vec_push(words, slice(line, start, end - start));
+        }
+        start = end + 1;
+    }
+}
+
 // ============================================================================
 // Output. Everything the log says goes to standard output in plan order.
 
@@ -1131,17 +1160,12 @@ bool walk_tree(Bytes root, Vec<Bytes>& directories, Vec<Bytes>& others) {
     return true;
 }
 
-// Copies a file's bytes to `to` through a temporary sibling, mode 0444.
-bool copy_file(Bytes from, Bytes to) {
-    Bytes content = {};
-    ReadResult result = read_file(from, usize(1) << 30, content);
-    if (result != ReadResult::ok) {
-        return false;
-    }
-    Bytes temporary = concatenate(to, literal(".new"));
+// Writes `content` to `path` through a temporary sibling with `mode`.
+bool write_file(Bytes path, Bytes content, unsigned int mode) {
+    Bytes temporary = concatenate(path, literal(".new"));
     unlink_path(temporary);
     int descriptor = open(c_string(temporary), open_write_only | open_create | open_truncate | open_close_on_exec,
-                          0444u);
+                          mode);
     if (descriptor < 0) {
         return false;
     }
@@ -1150,8 +1174,19 @@ bool copy_file(Bytes from, Bytes to) {
     if (!written) {
         return false;
     }
-    bool renamed = rename_path(temporary, to);
+    bool renamed = rename_path(temporary, path);
     return renamed;
+}
+
+// Copies a file's bytes to `to` through a temporary sibling, mode 0444.
+bool copy_file(Bytes from, Bytes to) {
+    Bytes content = {};
+    ReadResult result = read_file(from, usize(1) << 30, content);
+    if (result != ReadResult::ok) {
+        return false;
+    }
+    bool copied = write_file(to, content, 0444u);
+    return copied;
 }
 
 Bytes current_directory() {
@@ -1211,7 +1246,8 @@ bool normalize_lexical(Bytes path, Bytes& out) {
 // The plan's table of programs (planning/MIR.md, section 4): the folder name
 // of each program, numbered by position from 1, and the programs it admits
 // as parents as a bit set (bit n-1 for program n). Every admitted parent has
-// a lower number; check_program_table confirms it at start-up.
+// a lower number; use_builtin_table confirms it at start-up. The test-only
+// option --table replaces this table (load_table).
 
 struct ProgramRow {
     const char* name;
@@ -1264,34 +1300,6 @@ const ProgramRow program_rows[program_count] = {
     {"port", bit(25)},
     {"docs", 0},
 };
-
-void check_program_table() {
-    for (u32 n = 1; n <= program_count; n += 1) {
-        u32 parents = program_rows[n - 1].parents;
-        u32 allowed = n == 1 ? 0 : bits_from_to(1, n - 1);
-        if ((parents & ~allowed) != 0) {
-            trap("program table: a parent is not numbered below its user");
-        }
-    }
-}
-
-// The plan number of a program name, or 0.
-u32 program_number(Bytes name) {
-    for (u32 n = 1; n <= program_count; n += 1) {
-        if (same(name, from_c(program_rows[n - 1].name))) {
-            return n;
-        }
-    }
-    return 0;
-}
-
-bool admits_parent(u32 user, u32 parent) {
-    if (user == 0 || parent == 0 || parent > program_count) {
-        return false;
-    }
-    bool admitted = (program_rows[user - 1].parents & bit(parent)) != 0;
-    return admitted;
-}
 
 // ============================================================================
 // Targets.
@@ -1391,6 +1399,7 @@ enum class Error : u8 {
     import_library_failed,
     link_failed,
     test_failed,
+    parents_missing,
     none,
 };
 
@@ -1446,6 +1455,7 @@ const char* const error_names[] = {
     "import-library-failed",
     "link-failed",
     "test-failed",
+    "parents-missing",
 };
 static_assert(sizeof(error_names) / sizeof(error_names[0]) == u32(Error::none), "one name per error");
 
@@ -1455,7 +1465,11 @@ Bytes error_name(Error error) {
 }
 
 // ============================================================================
-// The manifest model.
+// The manifest model. The reader, parse_manifest, is the only code that sees
+// a manifest's text; it fills the records below. Validation of meaning,
+// planning, object and generator keys and epochs read only this model. The
+// fields `display` and `line` are set by the reader for diagnostics and are
+// read by nothing else.
 
 enum class BlockKind : u8 { module, test, tool };
 
@@ -1465,9 +1479,10 @@ enum class RecordKind : u8 { header, source, link, link_word, parent, uses, data
 enum class FileRole : u8 {
     none,
     public_header,   // header record, or generated .hpp/.h
-    compile_cpp,     // .cpp
-    compile_c,       // .c
-    compile_asm,     // .S
+    compile_cpp,     // .cpp, the MIR dialect
+    compile_c,       // .c, C11
+    compile_asm,     // .S, assembly through the preprocessor
+    assemble_raw,    // .s, unpreprocessed GNU assembly
     private_header,  // source record ending in .hpp/.h
     link_tbd,
     link_def,
@@ -1475,26 +1490,30 @@ enum class FileRole : u8 {
 };
 
 bool is_compiled(FileRole role) {
-    return role == FileRole::compile_cpp || role == FileRole::compile_c || role == FileRole::compile_asm;
+    bool compiled = role == FileRole::compile_cpp || role == FileRole::compile_c ||
+                    role == FileRole::compile_asm || role == FileRole::assemble_raw;
+    return compiled;
 }
 
 enum class Stage : u8 { none, ready, failed, empty };
 
-// One record of a manifest after `program`. Fields not named for a kind are
-// zero for it.
+// One record of a block. Fields not named for a kind are zero for it.
 struct Record {
     RecordKind kind;
     FileRole role;            // header, source, link, data
     Os os;                    // source, link, link-word
     Arch arch;
-    u32 line;
+    u32 line;                 // diagnostics only
     u32 block;                // owning block
-    Bytes text;               // the record as written
-    Bytes argument;           // path; link word; reference text (generate: tool)
-    Bytes reference_program;  // parent, uses, generate: empty when unqualified
+    Bytes display;            // diagnostics only: the reader's excerpt of the record
+    Bytes argument;           // path (header, source, link, data) or word (link-word)
+    Bytes reference_program;  // parent, uses, generate: empty for a block of the same program
     Bytes reference_name;
+    bool builtin_epochs;      // generate: the tool is @epochs, the builder itself
     u32 target_block;         // resolved reference, no_index until resolved
     u32 file;                 // header, source, link, data: index in State::files
+    u32 first_literal;        // generate: into State::generate_literals
+    u32 literal_count;
     u32 first_input;          // generate: into State::generate_inputs
     u32 input_count;
     u32 first_output;         // generate: into State::generate_outputs
@@ -1511,7 +1530,7 @@ struct GenerateInput {
 
 struct GenerateOutput {
     Bytes name;
-    FileRole role;  // compile_* or public_header
+    FileRole role;  // a compiled role, or public_header
 };
 
 struct Block {
@@ -1519,18 +1538,20 @@ struct Block {
     u32 program;      // plan number
     Bytes name;
     Bytes qualified;  // <program>.<name>
-    Bytes text;       // the opener as written
-    u32 line;
+    Bytes display;    // diagnostics only
+    u32 line;         // diagnostics only
     u32 first_record;
     u32 record_count;
-    u32 sequence;     // position in the global module sequence
+    u32 sequence;     // position in the global module sequence, no_index until ordered
 };
 
 struct Program {
     u32 number;
     Bytes name;
-    Bytes folder;         // absolute R/mir/<name>
+    Bytes folder;         // absolute <root>/mir/<name>
     Bytes manifest_name;  // mir/<name>/mir.manifest
+    bool named;           // named on the command line: read from --root
+    bool from_parents;    // read from --parents
     bool reached;
     bool loaded;
     bool syntax_valid;
@@ -1564,11 +1585,20 @@ struct Options {
     bool clean;
     u32 jobs;
     Bytes out;
+    bool has_out;
     Bytes root;
+    bool has_root;
+    Bytes parents;
+    bool has_parents;
+    bool parents_from_root;
+    Bytes compiler;
+    bool has_compiler;
+    Bytes table;
+    bool has_table;
     Bytes filter;
     bool has_filter;
-    bool has_out;
-    bool has_root;
+    bool regenerate;
+    Vec<Bytes> environment;  // --env NAME=VALUE, in order
     Vec<Bytes> names;
 };
 
@@ -1580,7 +1610,7 @@ struct Request {
     u32 block;  // whole_program, or a block index
 };
 
-// The words of one target from seed.lock.
+// The words of one target from a compiler lock.
 struct TargetWords {
     bool has_compile;
     bool has_link;
@@ -1592,7 +1622,14 @@ struct TargetWords {
     Bytes sysroot;         // --sysroot= value
 };
 
-struct SeedLock {
+// A compiler lock (seed.lock, witness.lock, mir.lock).
+struct Lock {
+    Bytes path;
+    Bytes suffix;          // output-tree suffix: empty for the seed's lock, else -<stem>
+    Bytes compiler;        // C++ driver
+    Bytes compiler_c;      // C and assembly driver
+    Vec<Bytes> warnings;   // replaces -Wall -Wextra -Werror
+    Vec<Bytes> placement;  // replaces -ffile-compilation-dir=/mir; @VIEW@ is the view directory
     TargetWords targets[target_count];
     Bytes identity;
 };
@@ -1610,13 +1647,15 @@ struct ViewEntry {
     u32 file;
 };
 
-// One output tree, OUT/<target>[-sanitize]. Per-block arrays are indexed by
-// block index; stages start at none.
+// One output tree, OUT/<target>[-sanitize][<lock suffix>]. Per-block arrays
+// are indexed by block index; stages start at none.
 struct Tree {
     u32 target;
     bool sanitize;
+    Lock* lock;
     Bytes name;
     Bytes directory;
+    bool record_written;
     bool* prepared;
     bool* prepare_failed;
     u32* item_first;
@@ -1625,7 +1664,6 @@ struct Tree {
     Stage* archive;
     Stage* image;
     Bytes* image_relative;
-    bool* generated_placed;
     Stage library[31];
     Vec<Item> items;
     NameTable implib_index;
@@ -1651,6 +1689,11 @@ struct Job {
     int descriptor;
 };
 
+struct TableRow {
+    Bytes name;
+    u32 parents;  // bit n-1 for program n
+};
+
 constexpr u32 manifest_limit = 1u << 20;
 constexpr u32 line_limit = 4096;
 constexpr u32 name_limit = 64;
@@ -1665,13 +1708,18 @@ constexpr u32 read_buffer_bytes = 1u << 16;
 
 struct State {
     Options options;
-    Bytes root;  // absolute R
-    Bytes out;   // absolute OUT
-    Bytes seed;  // MIR_SEED
+    Bytes root;          // absolute R: the programs named on the command line
+    Bytes parents_root;  // absolute P: every other program, unless --parents-from-root
+    Bytes parents_line;  // "parents <commit>", "parents root" or "parents none"
+    Bytes out;           // absolute OUT
+    Bytes seed;          // MIR_SEED
     Bytes home;
+    TableRow table[program_count + 1];
+    u32 table_count;
     Program programs[program_count + 1];
     Vec<Block> blocks;
     Vec<Record> records;
+    Vec<Bytes> generate_literals;
     Vec<GenerateInput> generate_inputs;
     Vec<GenerateOutput> generate_outputs;
     Vec<Diagnostic> diagnostics;
@@ -1681,11 +1729,16 @@ struct State {
     Vec<u32> sequence;    // block indices in global module sequence
     u32 closure_words;    // u64 words per closure row
     u64* closures;        // one row per block, bits by sequence position
-    SeedLock lock;
+    u8* epochs;           // 16 bytes per block, valid once epochs_ready
+    bool epochs_ready;
+    Lock named_lock;      // --compiler
+    Lock seed_lock_storage;
+    Lock* lock;           // the lock that builds the request
+    Lock* seed_lock;      // the seed's lock, which builds generator tools
     Bytes* words;         // scratch for splitting one manifest line
     u8* read_buffer;
     NameTable compiled_keys;  // object keys compiled in this run
-    Tree* trees[2 * target_count];
+    Tree* trees[4 * target_count];
 };
 
 // ============================================================================
@@ -1928,6 +1981,9 @@ FileRole role_by_extension(Bytes path, bool header_is_public) {
     if (ends_with(path, literal(".S"))) {
         return FileRole::compile_asm;
     }
+    if (ends_with(path, literal(".s"))) {
+        return FileRole::assemble_raw;
+    }
     if (ends_with(path, literal(".hpp")) || ends_with(path, literal(".h"))) {
         FileRole role = header_is_public ? FileRole::public_header : FileRole::private_header;
         return role;
@@ -1936,7 +1992,112 @@ FileRole role_by_extension(Bytes path, bool header_is_public) {
 }
 
 // ============================================================================
-// Parsing one manifest.
+// The program table in use: the built-in plan table, or, for tests only, the
+// rows of a --table file.
+
+void use_builtin_table(State& state) {
+    for (u32 n = 1; n <= program_count; n += 1) {
+        u32 parents = program_rows[n - 1].parents;
+        u32 allowed = n == 1 ? 0 : bits_from_to(1, n - 1);
+        if ((parents & ~allowed) != 0) {
+            trap("program table: a parent is not numbered below its user");
+        }
+        state.table[n].name = from_c(program_rows[n - 1].name);
+        state.table[n].parents = parents;
+    }
+    state.table_count = program_count;
+}
+
+// Test only: replaces the table with a file of at most 30 lines, one program
+// per line in number order, `<name> <parent-name>...`; blank lines and lines
+// whose first byte is '#' are ignored. The parents need not be numbered
+// below their users, so that a test can provoke a cycle across programs.
+bool load_table(State& state, Bytes path, Bytes& why) {
+    Bytes text = {};
+    if (read_file(path, usize(1) << 16, text) != ReadResult::ok) {
+        why = literal("cannot be read");
+        return false;
+    }
+    Vec<Bytes> words = {};
+    Vec<u32> row_first = {};
+    Vec<u32> row_count = {};
+    usize position = 0;
+    while (position < text.count) {
+        usize end = find_byte(text, '\n', position);
+        Bytes line = slice(text, position, end - position);
+        position = end + 1;
+        if (line.count == 0 || line.data[0] == '#') {
+            continue;
+        }
+        u32 first = words.count;
+        split_words(line, words);
+        if (words.count == first) {
+            continue;
+        }
+        vec_push(row_first, first);
+        vec_push(row_count, words.count - first);
+    }
+    if (row_first.count == 0 || row_first.count > program_count) {
+        why = literal("must hold 1 to 30 programs");
+        return false;
+    }
+    state.table_count = row_first.count;
+    for (u32 n = 1; n <= state.table_count; n += 1) {
+        Bytes name = words.data[row_first.data[n - 1]];
+        if (!is_name(name)) {
+            why = literal("holds a program name that is not a name");
+            return false;
+        }
+        for (u32 m = 1; m < n; m += 1) {
+            if (same(state.table[m].name, name)) {
+                why = literal("names a program twice");
+                return false;
+            }
+        }
+        state.table[n].name = name;
+        state.table[n].parents = 0;
+    }
+    for (u32 n = 1; n <= state.table_count; n += 1) {
+        for (u32 w = 1; w < row_count.data[n - 1]; w += 1) {
+            Bytes parent = words.data[row_first.data[n - 1] + w];
+            u32 number = 0;
+            for (u32 m = 1; m <= state.table_count; m += 1) {
+                if (same(state.table[m].name, parent)) {
+                    number = m;
+                }
+            }
+            if (number == 0 || number == n) {
+                why = literal("names a parent that is no other program of the table");
+                return false;
+            }
+            state.table[n].parents |= bit(number);
+        }
+    }
+    return true;
+}
+
+// The table number of a program name, or 0.
+u32 program_number(const State& state, Bytes name) {
+    for (u32 n = 1; n <= state.table_count; n += 1) {
+        if (same(name, state.table[n].name)) {
+            return n;
+        }
+    }
+    return 0;
+}
+
+bool admits_parent(const State& state, u32 user, u32 parent) {
+    if (user == 0 || parent == 0 || user > state.table_count || parent > state.table_count) {
+        return false;
+    }
+    bool admitted = (state.table[user].parents & bit(parent)) != 0;
+    return admitted;
+}
+
+// ============================================================================
+// The reader: parsing one manifest's line syntax into the model. This is
+// the only code that reads a manifest's text; its syntax is superseded by
+// the TOML/JSON specification and is kept only until that reader lands.
 
 enum class Keyword : u8 { none, program, module, test, tool, header, source, link, link_word, parent, uses, data, generate };
 
@@ -2051,7 +2212,7 @@ Record new_record(ParseState& parse, RecordKind kind) {
     record.kind = kind;
     record.line = parse.line;
     record.block = parse.block;
-    record.text = parse.text;
+    record.display = parse.text;
     record.target_block = no_index;
     record.file = no_index;
     return record;
@@ -2096,7 +2257,7 @@ void parse_opener(ParseState& parse, BlockKind kind, const Bytes* words, u32 cou
     block.program = program.number;
     block.name = words[1];
     block.qualified = concatenate(concatenate(program.name, literal(".")), words[1]);
-    block.text = parse.text;
+    block.display = parse.text;
     block.line = parse.line;
     block.first_record = state.records.count;
     block.sequence = no_index;
@@ -2446,7 +2607,9 @@ void parse_manifest(State& state, Program& program, Bytes text) {
 }
 
 // ============================================================================
-// Semantic validation (MANIFEST.md section 3.1).
+// Validation of meaning (MANIFEST.md section 3.1), over the model only: local
+// checks per program, then references, then the order of every block by
+// Kahn's algorithm, then closures and the checks that need them.
 
 u64* closure_row(State& state, u32 block) {
     u64* row = state.closures + usize(block) * state.closure_words;
@@ -2561,7 +2724,7 @@ struct ProgramChecks {
 };
 
 void semantic_error(State& state, const Record& record, Error error) {
-    report(state, state.blocks.data[record.block].program, record.line, error, record.text);
+    report(state, state.blocks.data[record.block].program, record.line, error, record.display);
 }
 
 bool check_declared_path(State& state, Program& program, ProgramChecks& checks, Record& record) {
@@ -2603,95 +2766,40 @@ void check_include_name(State& state, ProgramChecks& checks, const Record& recor
     semantic_error(state, record, error);
 }
 
-// Resolves a parent, uses or generate reference of block `user`.
-bool resolve_reference(State& state, Program& program, u32 user, Record& record, BlockKind wanted) {
-    u32 target = no_index;
-    Error wrong_kind = wanted == BlockKind::tool ? Error::not_a_tool : Error::not_a_module;
-    if (record.reference_program.count > 0) {
-        if (same(record.reference_program, program.name)) {
-            semantic_error(state, record, Error::qualified_own_program);
-            return false;
-        }
-        u32 other = program_number(record.reference_program);
-        if (other == 0) {
-            semantic_error(state, record, Error::unknown_program);
-            return false;
-        }
-        if (!admits_parent(program.number, other)) {
-            semantic_error(state, record, Error::program_not_parent);
-            return false;
-        }
-        Program& parent = state.programs[other];
-        if (!parent.valid) {
-            semantic_error(state, record, Error::parent_program_invalid);
-            return false;
-        }
-        if (!table_find(parent.blocks, record.reference_name, target)) {
-            semantic_error(state, record, Error::unknown_block);
-            return false;
-        }
-    } else {
-        if (!table_find(program.blocks, record.reference_name, target)) {
-            semantic_error(state, record, Error::unknown_block);
-            return false;
-        }
-        if (target == user && record.kind == RecordKind::parent) {
-            semantic_error(state, record, Error::self_parent);
-            return false;
-        }
-    }
-    const Block& found = state.blocks.data[target];
-    if (found.kind != wanted) {
-        semantic_error(state, record, wrong_kind);
+// The @epochs step: one literal, the decimal identity kind 0 to 255; no
+// input; one header output and one C++ source output.
+bool epochs_step_well_formed(State& state, const Record& record, u32& kind) {
+    if (record.literal_count != 1 || record.input_count != 0 || record.output_count != 2) {
         return false;
     }
-    if (found.program == program.number && target >= user) {
-        semantic_error(state, record, Error::declared_later);
+    Bytes literal_word = state.generate_literals.data[record.first_literal];
+    u32 value = 0;
+    if (literal_word.count == 0 || literal_word.count > 3) {
         return false;
     }
-    if (found.sequence >= state.blocks.data[user].sequence) {
-        semantic_error(state, record, Error::cycle);
-        return false;
-    }
-    const Block& owner = state.blocks.data[user];
-    for (u32 r = owner.first_record; r < owner.first_record + owner.record_count; r += 1) {
-        const Record& earlier = state.records.data[r];
-        if (&earlier == &record) {
-            break;
-        }
-        if (earlier.kind == record.kind && earlier.target_block == target) {
-            semantic_error(state, record, Error::duplicate_reference);
+    for (usize i = 0; i < literal_word.count; i += 1) {
+        u8 digit = literal_word.data[i];
+        if (digit < '0' || digit > '9') {
             return false;
         }
+        value = value * 10 + u32(digit - '0');
     }
-    record.target_block = target;
-    return true;
+    if (value > 255) {
+        return false;
+    }
+    FileRole first = state.generate_outputs.data[record.first_output].role;
+    FileRole second = state.generate_outputs.data[record.first_output + 1].role;
+    bool one_each = (first == FileRole::public_header && second == FileRole::compile_cpp) ||
+                    (first == FileRole::compile_cpp && second == FileRole::public_header);
+    kind = value;
+    return one_each;
 }
 
-bool tool_builds_for_host(State& state, u32 tool) {
-    const Block& block = state.blocks.data[tool];
-    for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
-        const Record& record = state.records.data[r];
-        if (record.kind == RecordKind::source && is_compiled(record.role) &&
-            condition_applies(record.os, record.arch, host_target)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void check_generate(State& state, Program& program, ProgramChecks& checks, u32 module, Record& record) {
-    if (resolve_reference(state, program, module, record, BlockKind::tool)) {
-        u32 tool = record.target_block;
-        if (!tool_builds_for_host(state, tool)) {
-            semantic_error(state, record, Error::tool_not_host_buildable);
-        }
-        u32 limit = state.blocks.data[module].sequence;
-        for (u32 position = limit; position < state.sequence.count; position += 1) {
-            if (closure_has(state, tool, position)) {
-                semantic_error(state, record, Error::tool_depends_on_user);
-                break;
-            }
+void check_generate_local(State& state, Program& program, ProgramChecks& checks, Record& record) {
+    if (record.builtin_epochs) {
+        u32 kind = 0;
+        if (!epochs_step_well_formed(state, record, kind)) {
+            semantic_error(state, record, Error::bad_arguments);
         }
     }
     for (u32 i = 0; i < record.input_count; i += 1) {
@@ -2726,11 +2834,12 @@ void check_generate(State& state, Program& program, ProgramChecks& checks, u32 m
     }
 }
 
-void validate_program(State& state, Program& program) {
+// Files, include names, outputs and the required records of each block.
+void validate_local(State& state, Program& program) {
     u32 before = diagnostic_total(state);
     ProgramChecks checks = {};
     for (u32 b = program.first_block; b < program.first_block + program.block_count; b += 1) {
-        Block& block = state.blocks.data[b];
+        const Block& block = state.blocks.data[b];
         u32 headers = 0;
         u32 sources = 0;
         u32 generates = 0;
@@ -2753,17 +2862,14 @@ void validate_program(State& state, Program& program) {
                 check_declared_path(state, program, checks, record);
                 break;
             case RecordKind::link_word:
-                break;
             case RecordKind::parent:
-                resolve_reference(state, program, b, record, BlockKind::module);
                 break;
             case RecordKind::uses:
                 uses += 1;
-                resolve_reference(state, program, b, record, BlockKind::module);
                 break;
             case RecordKind::generate:
                 generates += 1;
-                check_generate(state, program, checks, b, record);
+                check_generate_local(state, program, checks, record);
                 break;
             }
         }
@@ -2776,13 +2882,215 @@ void validate_program(State& state, Program& program) {
             empty = sources == 0;
         }
         if (empty) {
-            report(state, program.number, block.line, Error::empty_block, block.text);
+            report(state, program.number, block.line, Error::empty_block, block.display);
         }
-        // the closure: a module and its transitive parents; a test or tool,
-        // the union of the closures of what it uses
-        u64* row = closure_row(state, b);
+    }
+    program.valid = diagnostic_total(state) == before;
+}
+
+// Resolves a parent, uses or generate reference of block `user`. A
+// referenced program must have passed its local checks.
+bool resolve_reference(State& state, Program& program, u32 user, Record& record, BlockKind wanted) {
+    u32 target = no_index;
+    Error wrong_kind = wanted == BlockKind::tool ? Error::not_a_tool : Error::not_a_module;
+    if (record.reference_program.count > 0) {
+        if (same(record.reference_program, program.name)) {
+            semantic_error(state, record, Error::qualified_own_program);
+            return false;
+        }
+        u32 other = program_number(state, record.reference_program);
+        if (other == 0) {
+            semantic_error(state, record, Error::unknown_program);
+            return false;
+        }
+        if (!admits_parent(state, program.number, other)) {
+            semantic_error(state, record, Error::program_not_parent);
+            return false;
+        }
+        Program& parent = state.programs[other];
+        if (!parent.valid) {
+            semantic_error(state, record, Error::parent_program_invalid);
+            return false;
+        }
+        if (!table_find(parent.blocks, record.reference_name, target)) {
+            semantic_error(state, record, Error::unknown_block);
+            return false;
+        }
+    } else {
+        if (!table_find(program.blocks, record.reference_name, target)) {
+            semantic_error(state, record, Error::unknown_block);
+            return false;
+        }
+        if (target == user && record.kind == RecordKind::parent) {
+            semantic_error(state, record, Error::self_parent);
+            return false;
+        }
+    }
+    const Block& found = state.blocks.data[target];
+    if (found.kind != wanted) {
+        semantic_error(state, record, wrong_kind);
+        return false;
+    }
+    if (found.program == program.number && target >= user) {
+        semantic_error(state, record, Error::declared_later);
+        return false;
+    }
+    const Block& owner = state.blocks.data[user];
+    for (u32 r = owner.first_record; r < owner.first_record + owner.record_count; r += 1) {
+        const Record& earlier = state.records.data[r];
+        if (&earlier == &record) {
+            break;
+        }
+        if (earlier.kind == record.kind && earlier.target_block == target) {
+            semantic_error(state, record, Error::duplicate_reference);
+            return false;
+        }
+    }
+    record.target_block = target;
+    return true;
+}
+
+bool tool_builds_for_host(State& state, u32 tool) {
+    const Block& block = state.blocks.data[tool];
+    for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
+        const Record& record = state.records.data[r];
+        if (record.kind == RecordKind::source && is_compiled(record.role) &&
+            condition_applies(record.os, record.arch, host_target)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void resolve_program(State& state, Program& program) {
+    u32 before = diagnostic_total(state);
+    for (u32 b = program.first_block; b < program.first_block + program.block_count; b += 1) {
+        const Block& block = state.blocks.data[b];
+        for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
+            Record& record = state.records.data[r];
+            if (record.kind == RecordKind::parent || record.kind == RecordKind::uses) {
+                resolve_reference(state, program, b, record, BlockKind::module);
+            } else if (record.kind == RecordKind::generate && !record.builtin_epochs) {
+                bool resolved = resolve_reference(state, program, b, record, BlockKind::tool);
+                if (resolved && !tool_builds_for_host(state, record.target_block)) {
+                    semantic_error(state, record, Error::tool_not_host_buildable);
+                }
+            }
+        }
+    }
+    if (diagnostic_total(state) != before) {
+        program.valid = false;
+    }
+}
+
+bool block_before(const State& state, u32 left, u32 right) {
+    u32 left_program = state.blocks.data[left].program;
+    u32 right_program = state.blocks.data[right].program;
+    if (left_program != right_program) {
+        return left_program < right_program;
+    }
+    return left < right;
+}
+
+// The global module sequence: Kahn's algorithm over every block of the
+// readable programs, an edge running from each referenced block (parent,
+// used module, generator tool) to the block that references it. Among the
+// blocks ready at each step the one first in (program number, declaration
+// order) is taken, so that with the plan's table the sequence is programs by
+// number and blocks in declaration order. The selection scans the ready
+// flags; the block count is bounded by block_limit per program. Blocks left
+// over lie on cycles and are reported, by name, as one `cycle`.
+void order_blocks(State& state) {
+    u32 count = state.blocks.count;
+    bool* member = take_array<bool>(usize(count) + 1);
+    bool* placed = take_array<bool>(usize(count) + 1);
+    u32* waiting = take_array<u32>(usize(count) + 1);  // unplaced referenced blocks per block
+    for (u32 n = 1; n <= program_count; n += 1) {
+        const Program& program = state.programs[n];
+        if (!program.loaded || !program.syntax_valid) {
+            continue;
+        }
+        for (u32 b = program.first_block; b < program.first_block + program.block_count; b += 1) {
+            member[b] = true;
+        }
+    }
+    for (u32 b = 0; b < count; b += 1) {
+        if (!member[b]) {
+            continue;
+        }
+        const Block& block = state.blocks.data[b];
+        for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
+            if (state.records.data[r].target_block != no_index) {
+                waiting[b] += 1;
+            }
+        }
+    }
+    for (;;) {
+        u32 chosen = no_index;
+        for (u32 b = 0; b < count; b += 1) {
+            if (member[b] && !placed[b] && waiting[b] == 0 &&
+                (chosen == no_index || block_before(state, b, chosen))) {
+                chosen = b;
+            }
+        }
+        if (chosen == no_index) {
+            break;
+        }
+        placed[chosen] = true;
+        state.blocks.data[chosen].sequence = state.sequence.count;
+        vec_push(state.sequence, chosen);
+        for (u32 b = 0; b < count; b += 1) {
+            if (!member[b] || placed[b]) {
+                continue;
+            }
+            const Block& block = state.blocks.data[b];
+            for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
+                if (state.records.data[r].target_block == chosen) {
+                    waiting[b] -= 1;
+                }
+            }
+        }
+    }
+    u32 first = no_index;
+    Text names = {};
+    for (u32 b = 0; b < count; b += 1) {
+        if (member[b] && !placed[b]) {
+            if (first == no_index || block_before(state, b, first)) {
+                first = b;
+            }
+        }
+    }
+    if (first == no_index) {
+        return;
+    }
+    for (u32 n = 1; n <= program_count; n += 1) {
+        for (u32 b = 0; b < count; b += 1) {
+            if (member[b] && !placed[b] && state.blocks.data[b].program == n) {
+                if (names.bytes.count > 0) {
+                    add(names, " ");
+                }
+                add(names, state.blocks.data[b].qualified);
+            }
+        }
+    }
+    const Block& block = state.blocks.data[first];
+    report(state, block.program, block.line, Error::cycle, finish(names));
+}
+
+// Closures in sequence order: a module and its transitive parents; a test or
+// tool, the union of the closures of the modules it uses.
+void compute_closures(State& state) {
+    state.closure_words = (state.sequence.count + 63) / 64;
+    if (state.closure_words == 0) {
+        state.closure_words = 1;
+    }
+    state.closures = take_array<u64>(usize(state.blocks.count + 1) * state.closure_words);
+    for (u32 position = 0; position < state.sequence.count; position += 1) {
+        u32 b = state.sequence.data[position];
+        const Block& block = state.blocks.data[b];
         if (block.kind == BlockKind::module) {
-            row[block.sequence >> 6] |= u64(1) << (block.sequence & 63);
+            u64* row = closure_row(state, b);
+            row[position >> 6] |= u64(1) << (position & 63);
         }
         for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
             const Record& record = state.records.data[r];
@@ -2792,7 +3100,32 @@ void validate_program(State& state, Program& program) {
             }
         }
     }
-    program.valid = diagnostic_total(state) == before;
+}
+
+// A generator tool's closure holds neither the generating module nor a later
+// module of the same program.
+void check_generator_closures(State& state) {
+    for (u32 position = 0; position < state.sequence.count; position += 1) {
+        u32 module = state.sequence.data[position];
+        const Block& block = state.blocks.data[module];
+        for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
+            const Record& record = state.records.data[r];
+            if (record.kind != RecordKind::generate || record.target_block == no_index) {
+                continue;
+            }
+            for (u32 p = 0; p < state.sequence.count; p += 1) {
+                if (!closure_has(state, record.target_block, p)) {
+                    continue;
+                }
+                u32 member = state.sequence.data[p];
+                bool later = state.blocks.data[member].program == block.program && member >= module;
+                if (later) {
+                    semantic_error(state, record, Error::tool_depends_on_user);
+                    break;
+                }
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -2829,8 +3162,8 @@ void load_program(State& state, u32 number, u32* worklist, u32& worklist_count) 
             if (record.reference_program.count == 0) {
                 continue;
             }
-            u32 other = program_number(record.reference_program);
-            if (other == 0 || other == number || !admits_parent(number, other)) {
+            u32 other = program_number(state, record.reference_program);
+            if (other == 0 || other == number || !admits_parent(state, number, other)) {
                 continue;
             }
             if (!state.programs[other].reached) {
@@ -2842,13 +3175,18 @@ void load_program(State& state, u32 number, u32* worklist, u32& worklist_count) 
     }
 }
 
+// Names and folders of every program of the table: a program named on the
+// command line, or every program under --parents-from-root, is read from R;
+// every other from P.
 void prepare_programs(State& state) {
-    for (u32 n = 1; n <= program_count; n += 1) {
+    for (u32 n = 1; n <= state.table_count; n += 1) {
         Program& program = state.programs[n];
         program.number = n;
-        program.name = from_c(program_rows[n - 1].name);
+        program.name = state.table[n].name;
+        bool from_root = program.named || state.options.parents_from_root;
+        program.from_parents = !from_root;
         Text folder = {};
-        add(folder, state.root);
+        add(folder, from_root ? state.root : state.parents_root);
         add(folder, "/mir/");
         add(folder, program.name);
         program.folder = finish(folder);
@@ -2860,13 +3198,12 @@ void prepare_programs(State& state) {
     }
 }
 
-// Reads every manifest reached from the requested programs, assigns the
-// global module sequence, validates in plan order. Returns false when any
-// error was reported.
+// Reads every manifest reached from the requested programs and validates the
+// model. Returns false when any error was reported.
 bool load_and_validate(State& state) {
     u32 worklist[program_count + 1] = {};
     u32 worklist_count = 0;
-    for (u32 n = 1; n <= program_count; n += 1) {
+    for (u32 n = 1; n <= state.table_count; n += 1) {
         if (state.programs[n].reached) {
             worklist[worklist_count] = n;
             worklist_count += 1;
@@ -2877,85 +3214,119 @@ bool load_and_validate(State& state) {
         load_program(state, worklist[next], worklist, worklist_count);
         next += 1;
     }
-    // the global sequence: programs by number, blocks in declaration order
-    for (u32 n = 1; n <= program_count; n += 1) {
-        Program& program = state.programs[n];
-        if (!program.loaded || !program.syntax_valid) {
-            continue;
-        }
-        for (u32 b = program.first_block; b < program.first_block + program.block_count; b += 1) {
-            state.blocks.data[b].sequence = state.sequence.count;
-            vec_push(state.sequence, b);
-        }
-    }
-    state.closure_words = (state.sequence.count + 63) / 64;
-    if (state.closure_words == 0) {
-        state.closure_words = 1;
-    }
-    state.closures = take_array<u64>(usize(state.blocks.count + 1) * state.closure_words);
-    for (u32 n = 1; n <= program_count; n += 1) {
+    for (u32 n = 1; n <= state.table_count; n += 1) {
         Program& program = state.programs[n];
         if (program.loaded && program.syntax_valid) {
-            validate_program(state, program);
+            validate_local(state, program);
         }
     }
+    for (u32 n = 1; n <= state.table_count; n += 1) {
+        Program& program = state.programs[n];
+        if (program.loaded && program.syntax_valid) {
+            resolve_program(state, program);
+        }
+    }
+    order_blocks(state);
+    compute_closures(state);
+    check_generator_closures(state);
     return diagnostic_total(state) == 0;
 }
 
-// ============================================================================
-// seed.lock: the compile, link and link-sanitize words of each target, and
-// the identity.
-
-void split_words(Bytes line, Vec<Bytes>& words) {
-    usize start = 0;
-    while (start < line.count) {
-        usize end = find_byte(line, ' ', start);
-        if (end > start) {
-            vec_push(words, slice(line, start, end - start));
-        }
-        start = end + 1;
+// "parents <commit>" from P/MAIN, "parents root" under --parents-from-root,
+// or "parents none" when no program came from P. False when a program came
+// from P and P/MAIN names no commit.
+bool settle_parents_line(State& state) {
+    if (state.options.parents_from_root) {
+        state.parents_line = literal("parents root");
+        return true;
     }
+    bool used = false;
+    for (u32 n = 1; n <= state.table_count; n += 1) {
+        if (state.programs[n].loaded && state.programs[n].from_parents) {
+            used = true;
+        }
+    }
+    Bytes text = {};
+    ReadResult result = read_file(join_path(state.parents_root, literal("MAIN")), 4096, text);
+    Vec<Bytes> words = {};
+    if (result == ReadResult::ok) {
+        split_words(slice(text, 0, find_byte(text, '\n', 0)), words);
+    }
+    if (words.count == 0) {
+        state.parents_line = literal("parents none");
+        return !used;
+    }
+    state.parents_line = concatenate(literal("parents "), words.data[0]);
+    return true;
 }
 
-bool read_seed_lock(State& state) {
-    Bytes path = join_path(state.root, literal("mir/boot/seed.lock"));
+// ============================================================================
+// Compiler locks: per target the compile, link and link-sanitize words, and
+// the target-free compiler, compiler-c, warnings, placement and identity.
+// Absent target-free records take the seed's values: compiler
+// $MIR_SEED/bin/clang++ with compiler-c $MIR_SEED/bin/clang, warnings
+// -Wall -Wextra -Werror, placement -ffile-compilation-dir=/mir. A present
+// compiler without compiler-c serves both.
+
+bool read_lock(State& state, Bytes path, bool is_seed_lock, Lock& lock) {
+    lock.path = path;
     Bytes text = {};
     ReadResult result = read_file(path, usize(1) << 30, text);
     if (result != ReadResult::ok) {
         Text message = {};
-        add(message, "seedbuild: cannot read ");
+        add(message, "seedbuild: cannot read the compiler lock ");
         add(message, path);
         add(message, "\n");
         emit_error(text_view(message));
         return false;
     }
+    bool has_warnings = false;
+    bool has_placement = false;
     usize position = 0;
     while (position < text.count) {
         usize end = find_byte(text, '\n', position);
         Bytes line = slice(text, position, end - position);
         position = end + 1;
-        if (starts_with(line, literal("identity "))) {
-            state.lock.identity = drop_front(line, 9);
-            continue;
-        }
-        bool compile = starts_with(line, literal("compile "));
-        bool link = starts_with(line, literal("link "));
-        bool link_sanitize = starts_with(line, literal("link-sanitize "));
-        if (!compile && !link && !link_sanitize) {
-            continue;
-        }
         Vec<Bytes> words = {};
         split_words(line, words);
-        if (words.count < 2) {
+        if (words.count == 0) {
             continue;
         }
-        // "link <path> <target>" records of symbolic links share the word
-        // `link`; only a second word naming a target makes link words.
+        Bytes keyword = words.data[0];
+        if (same(keyword, literal("identity")) && words.count == 2) {
+            lock.identity = words.data[1];
+            continue;
+        }
+        if (same(keyword, literal("compiler")) && words.count == 2) {
+            lock.compiler = words.data[1];
+            continue;
+        }
+        if (same(keyword, literal("compiler-c")) && words.count == 2) {
+            lock.compiler_c = words.data[1];
+            continue;
+        }
+        bool warnings = same(keyword, literal("warnings"));
+        bool placement = same(keyword, literal("placement"));
+        if (warnings || placement) {
+            Vec<Bytes>& into = warnings ? lock.warnings : lock.placement;
+            for (u32 i = 1; i < words.count; i += 1) {
+                vec_push(into, words.data[i]);
+            }
+            has_warnings = has_warnings || warnings;
+            has_placement = has_placement || placement;
+            continue;
+        }
+        bool compile = same(keyword, literal("compile"));
+        bool link = same(keyword, literal("link"));
+        bool link_sanitize = same(keyword, literal("link-sanitize"));
+        if ((!compile && !link && !link_sanitize) || words.count < 2) {
+            continue;
+        }
         u32 target = target_number(words.data[1]);
         if (target == no_index) {
             continue;
         }
-        TargetWords& entry = state.lock.targets[target];
+        TargetWords& entry = lock.targets[target];
         Vec<Bytes>* into = &entry.link;
         if (compile) {
             into = &entry.compile;
@@ -2977,13 +3348,37 @@ bool read_seed_lock(State& state) {
             }
         }
     }
-    if (state.lock.identity.count != 64) {
+    if (lock.identity.count != 64) {
         Text message = {};
         add(message, "seedbuild: ");
         add(message, path);
         add(message, " has no identity record\n");
         emit_error(text_view(message));
         return false;
+    }
+    if (lock.compiler.count == 0) {
+        lock.compiler = join_path(state.seed, literal("bin/clang++"));
+        if (lock.compiler_c.count == 0) {
+            lock.compiler_c = join_path(state.seed, literal("bin/clang"));
+        }
+    }
+    if (lock.compiler_c.count == 0) {
+        lock.compiler_c = lock.compiler;
+    }
+    if (!has_warnings) {
+        vec_push(lock.warnings, literal("-Wall"));
+        vec_push(lock.warnings, literal("-Wextra"));
+        vec_push(lock.warnings, literal("-Werror"));
+    }
+    if (!has_placement) {
+        vec_push(lock.placement, literal("-ffile-compilation-dir=/mir"));
+    }
+    if (!is_seed_lock) {
+        Bytes stem = file_part(path);
+        if (ends_with(stem, literal(".lock"))) {
+            stem = slice(stem, 0, stem.count - 5);
+        }
+        lock.suffix = concatenate(literal("-"), stem);
     }
     return true;
 }
@@ -3220,8 +3615,8 @@ void report_line(Error error, Bytes subject, Bytes detail) {
 // ============================================================================
 // Output trees.
 
-Tree& tree_for(State& state, u32 target, bool sanitize) {
-    u32 slot = target * 2 + (sanitize ? 1 : 0);
+Tree& tree_for(State& state, u32 target, bool sanitize, Lock* lock) {
+    u32 slot = ((target * 2) + (sanitize ? 1 : 0)) * 2 + (lock == state.seed_lock ? 0 : 1);
     if (state.trees[slot] != nullptr) {
         return *state.trees[slot];
     }
@@ -3229,11 +3624,13 @@ Tree& tree_for(State& state, u32 target, bool sanitize) {
     usize count = usize(state.blocks.count) + 1;
     (*tree).target = target;
     (*tree).sanitize = sanitize;
+    (*tree).lock = lock;
     Text name = {};
     add(name, from_c(target_rows[target].name));
     if (sanitize) {
         add(name, "-sanitize");
     }
+    add(name, (*lock).suffix);
     (*tree).name = finish(name);
     (*tree).directory = join_path(state.out, (*tree).name);
     (*tree).prepared = take_array<bool>(count);
@@ -3244,9 +3641,19 @@ Tree& tree_for(State& state, u32 target, bool sanitize) {
     (*tree).archive = take_array<Stage>(count);
     (*tree).image = take_array<Stage>(count);
     (*tree).image_relative = take_array<Bytes>(count);
-    (*tree).generated_placed = take_array<bool>(count);
     state.trees[slot] = tree;
     return *tree;
+}
+
+// OUT/<tree>/BUILD: the parents the tree was built against.
+bool write_build_record(State& state, Tree& tree) {
+    if (tree.record_written) {
+        return true;
+    }
+    tree.record_written = true;
+    Bytes content = concatenate(state.parents_line, literal("\n"));
+    bool written = make_directories(tree.directory) && write_file(join_path(tree.directory, literal("BUILD")), content, 0644u);
+    return written;
 }
 
 Bytes seed_tool(State& state, const char* name) {
@@ -3273,13 +3680,24 @@ Bytes view_directory(const Tree& tree, const Block& block) {
     return path;
 }
 
-Bytes generated_path(const Tree& tree, const Block& module, Bytes name) {
+// Where a generated output lives, the same for every tree:
+// OUT/gen/<program>/include/mir/<program>/<name> for a header,
+// OUT/gen/<program>/<module>/<name> for a source.
+Bytes generated_path(State& state, const Block& module, const GenerateOutput& output) {
+    Bytes program = state.programs[module.program].name;
     Text text = {};
-    add(text, tree.directory);
+    add(text, state.out);
     add(text, "/gen/");
-    add(text, module.qualified);
+    add(text, program);
+    if (output.role == FileRole::public_header) {
+        add(text, "/include/mir/");
+        add(text, program);
+    } else {
+        add(text, "/");
+        add(text, module.name);
+    }
     add(text, "/");
-    add(text, name);
+    add(text, output.name);
     Bytes path = finish(text);
     return path;
 }
@@ -3293,49 +3711,85 @@ Bytes generate_store_directory(State& state, const Record& record) {
     return path;
 }
 
-void push_words(Vec<Bytes>& words, const char* const* list, u32 count) {
+// The language words of the MIR dialect and of C, in one place. They change
+// when MIR's sources use libc++. `-nostdinc++` applies to Linux and macOS
+// targets only; on Windows targets it is an unused argument.
+const char* const cpp_language_words[] = {"-std=c++20", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
+                                          "-nostdinc", "-nostdinc++", "-ffp-contract=off", "-fno-fast-math",
+                                          "-fvisibility=hidden"};
+const char* const c_language_words[] = {"-std=c11", "-nostdinc", "-ffp-contract=off", "-fno-fast-math",
+                                        "-fvisibility=hidden"};
+const char* const asm_language_words[] = {"-nostdinc"};
+const char* const sanitize_words[] = {"-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                                      "-DMIR_SANITIZE=1"};
+constexpr u32 cpp_language_count = sizeof(cpp_language_words) / sizeof(cpp_language_words[0]);
+constexpr u32 c_language_count = sizeof(c_language_words) / sizeof(c_language_words[0]);
+constexpr u32 asm_language_count = sizeof(asm_language_words) / sizeof(asm_language_words[0]);
+constexpr u32 sanitize_count = sizeof(sanitize_words) / sizeof(sanitize_words[0]);
+
+void push_words(Vec<Bytes>& words, const char* const* list, u32 count, bool skip_nostdinc_cxx) {
     for (u32 i = 0; i < count; i += 1) {
-        vec_push(words, from_c(list[i]));
+        Bytes word = from_c(list[i]);
+        if (skip_nostdinc_cxx && same(word, literal("-nostdinc++"))) {
+            continue;
+        }
+        vec_push(words, word);
     }
 }
 
-// The compile words for one source after the program (section 3.3). A .S
-// file takes no optimization level, -g, -ffile-compilation-dir or dialect
-// word: under -Werror any of them may count as unused while assembling.
-void compile_words(State& state, const Tree& tree, FileRole role, Bytes name, Vec<Bytes>& words) {
-    const TargetWords& target = state.lock.targets[tree.target];
-    for (u32 i = 0; i < target.compile.count; i += 1) {
-        vec_push(words, target.compile.data[i]);
+void push_all(Vec<Bytes>& words, const Vec<Bytes>& more) {
+    for (u32 i = 0; i < more.count; i += 1) {
+        vec_push(words, more.data[i]);
     }
-    const char* const cpp_words[12] = {"-std=c++20", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
-                                       "-nostdinc", "-nostdinc++", "-ffp-contract=off", "-fno-fast-math",
-                                       "-fvisibility=hidden", "-Wall", "-Wextra", "-Werror"};
-    const char* const c_words[8] = {"-std=c11", "-nostdinc", "-ffp-contract=off", "-fno-fast-math",
-                                    "-fvisibility=hidden", "-Wall", "-Wextra", "-Werror"};
-    const char* const asm_words[4] = {"-nostdinc", "-Wall", "-Wextra", "-Werror"};
-    const char* const ordinary_level[1] = {"-O2"};
-    const char* const sanitize_level[2] = {"-O1", "-g"};
-    const char* const sanitize_words[3] = {"-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                                           "-DMIR_SANITIZE=1"};
+}
+
+// The compile words for one source after the driver (section 3.3). `view`
+// replaces @VIEW@ in the placement words; an empty `view` leaves @VIEW@, the
+// spelling the object key covers.
+void compile_words(const Tree& tree, FileRole role, Bytes name, Bytes view, Vec<Bytes>& words) {
+    const Lock& lock = *tree.lock;
+    const TargetWords& target = lock.targets[tree.target];
+    push_all(words, target.compile);
+    Bytes object = concatenate(concatenate(literal("obj/"), name), literal(".o"));
+    if (role == FileRole::assemble_raw) {
+        vec_push(words, literal("-c"));
+        vec_push(words, name);
+        vec_push(words, literal("-o"));
+        vec_push(words, object);
+        return;
+    }
     if (role == FileRole::compile_asm) {
-        push_words(words, asm_words, 4);
+        push_words(words, asm_language_words, asm_language_count, false);
+        push_all(words, lock.warnings);
         if (tree.sanitize) {
             vec_push(words, literal("-DMIR_SANITIZE=1"));
         }
     } else {
+        bool windows = target_rows[tree.target].os == Os::os_windows;
         if (role == FileRole::compile_cpp) {
-            push_words(words, cpp_words, 12);
+            push_words(words, cpp_language_words, cpp_language_count, windows);
         } else {
-            push_words(words, c_words, 8);
+            push_words(words, c_language_words, c_language_count, false);
+        }
+        push_all(words, lock.warnings);
+        if (target_rows[tree.target].arch == Arch::arch_aarch64) {
+            vec_push(words, literal("-ffixed-x18"));
         }
         if (tree.sanitize) {
-            push_words(words, sanitize_level, 2);
+            vec_push(words, literal("-O1"));
+            vec_push(words, literal("-g"));
         } else {
-            push_words(words, ordinary_level, 1);
+            vec_push(words, literal("-O2"));
         }
-        vec_push(words, literal("-ffile-compilation-dir=/mir"));
+        for (u32 i = 0; i < lock.placement.count; i += 1) {
+            Bytes word = lock.placement.data[i];
+            if (view.count > 0) {
+                word = replace_all(word, literal("@VIEW@"), view);
+            }
+            vec_push(words, word);
+        }
         if (tree.sanitize) {
-            push_words(words, sanitize_words, 3);
+            push_words(words, sanitize_words, sanitize_count, false);
         }
     }
     vec_push(words, literal("-I"));
@@ -3346,12 +3800,13 @@ void compile_words(State& state, const Tree& tree, FileRole role, Bytes name, Ve
     vec_push(words, literal("-c"));
     vec_push(words, name);
     vec_push(words, literal("-o"));
-    vec_push(words, concatenate(concatenate(literal("obj/"), name), literal(".o")));
+    vec_push(words, object);
 }
 
-const char* compiler_for(FileRole role) {
-    const char* name = role == FileRole::compile_cpp ? "clang++" : "clang";
-    return name;
+Bytes driver_for(const Tree& tree, FileRole role) {
+    const Lock& lock = *tree.lock;
+    Bytes driver = role == FileRole::compile_cpp ? lock.compiler : lock.compiler_c;
+    return driver;
 }
 
 // ============================================================================
@@ -3386,48 +3841,10 @@ void view_add(ViewBuilder& view, Bytes name, Bytes target, u32 file) {
     vec_push(view.entries, entry);
 }
 
-// Links a module's generated outputs into the tree's gen folder from the
-// store; its generate records are complete.
-bool place_generated(State& state, Tree& tree, u32 module) {
-    if (tree.generated_placed[module]) {
-        return true;
+void require_generated(const Record& record) {
+    if (record.generate_stage != Stage::ready) {
+        trap("prepare_block: a generate step is not complete");
     }
-    tree.generated_placed[module] = true;
-    const Block& block = state.blocks.data[module];
-    bool any = false;
-    for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
-        if (state.records.data[r].kind == RecordKind::generate) {
-            any = true;
-        }
-    }
-    if (!any) {
-        return true;
-    }
-    Text folder_text = {};
-    add(folder_text, tree.directory);
-    add(folder_text, "/gen/");
-    add(folder_text, block.qualified);
-    Bytes folder = finish(folder_text);
-    if (!remove_tree(folder) || !make_directories(folder)) {
-        return false;
-    }
-    for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
-        const Record& record = state.records.data[r];
-        if (record.kind != RecordKind::generate) {
-            continue;
-        }
-        if (record.generate_stage != Stage::ready) {
-            trap("place_generated: generate step not complete");
-        }
-        Bytes stored = generate_store_directory(state, record);
-        for (u32 o = 0; o < record.output_count; o += 1) {
-            Bytes name = state.generate_outputs.data[record.first_output + o].name;
-            if (!make_link(join_path(stored, name), join_path(folder, name))) {
-                return false;
-            }
-        }
-    }
-    return true;
 }
 
 // Builds a block's view in a tree, lists its compile items and computes
@@ -3453,18 +3870,15 @@ bool prepare_block(State& state, Tree& tree, u32 index) {
         if (!closure_has(state, index, position)) {
             continue;
         }
-        u32 module = state.sequence.data[position];
-        const Block& member = state.blocks.data[module];
+        const Block& member = state.blocks.data[state.sequence.data[position]];
         const Program& owner = state.programs[member.program];
-        if (!place_generated(state, tree, module)) {
-            view.failed = true;
-        }
         for (u32 r = member.first_record; r < member.first_record + member.record_count; r += 1) {
             const Record& record = state.records.data[r];
             if (record.kind == RecordKind::header) {
                 Bytes name = concatenate(literal("include/"), drop_front(record.argument, 8));
                 view_add(view, name, state.files.data[record.file].path, record.file);
             } else if (record.kind == RecordKind::generate) {
+                require_generated(record);
                 for (u32 o = 0; o < record.output_count; o += 1) {
                     const GenerateOutput& output = state.generate_outputs.data[record.first_output + o];
                     if (output.role != FileRole::public_header) {
@@ -3475,7 +3889,7 @@ bool prepare_block(State& state, Tree& tree, u32 index) {
                     add(name, owner.name);
                     add(name, "/");
                     add(name, output.name);
-                    Bytes target = generated_path(tree, member, output.name);
+                    Bytes target = generated_path(state, member, output);
                     view_add(view, finish(name), target, register_file(state, target));
                 }
             }
@@ -3498,13 +3912,14 @@ bool prepare_block(State& state, Tree& tree, u32 index) {
                 vec_push(tree.items, item);
             }
         } else if (record.kind == RecordKind::generate) {
+            require_generated(record);
             for (u32 o = 0; o < record.output_count; o += 1) {
                 const GenerateOutput& output = state.generate_outputs.data[record.first_output + o];
                 if (!is_compiled(output.role)) {
                     continue;
                 }
                 Bytes name = concatenate(literal("gen/"), output.name);
-                Bytes target = generated_path(tree, block, output.name);
+                Bytes target = generated_path(state, block, output);
                 view_add(view, name, target, register_file(state, target));
                 Item item = {};
                 item.block = index;
@@ -3547,16 +3962,18 @@ bool prepare_block(State& state, Tree& tree, u32 index) {
         report_line(Error::compile_failed, block.qualified, literal("(the view is incomplete)"));
         return false;
     }
-    // object keys
+    // object keys: the lock's identity, the driver's name, the words with
+    // @VIEW@ unreplaced, and the view digest
+    Bytes no_view = {};
     for (u32 i = tree.item_first[index]; i < tree.items.count; i += 1) {
         Item& item = tree.items.data[i];
         Vec<Bytes> words = {};
-        compile_words(state, tree, item.role, item.name, words);
+        compile_words(tree, item.role, item.name, no_view, words);
         Blake3 hasher = {};
         blake3_begin(hasher);
         hash_field(hasher, literal("seedbuild-object-1"));
-        hash_field(hasher, state.lock.identity);
-        hash_field(hasher, from_c(compiler_for(item.role)));
+        hash_field(hasher, (*tree.lock).identity);
+        hash_field(hasher, file_part(driver_for(tree, item.role)));
         for (u32 w = 0; w < words.count; w += 1) {
             hash_field(hasher, words.data[w]);
         }
@@ -3574,7 +3991,7 @@ bool prepare_block(State& state, Tree& tree, u32 index) {
 // its view, or a file of the seed's resource share directory.
 
 bool dependency_inside(State& state, const Tree& tree, u32 index, Bytes view, Bytes dependency) {
-    const TargetWords& target = state.lock.targets[tree.target];
+    const TargetWords& target = (*tree.lock).targets[tree.target];
     if (target.resource_share.count > 0 && starts_with(dependency, target.resource_share)) {
         return true;
     }
@@ -3680,24 +4097,28 @@ void finish_compile(State& state, Tree& tree, Item& item, const Job& job) {
         return;
     }
     Bytes object = join_path(view, concatenate(concatenate(literal("obj/"), item.name), literal(".o")));
-    Bytes depfile = join_path(view, concatenate(concatenate(literal("obj/"), item.name), literal(".d")));
-    Bytes dependencies = {};
-    if (read_file(depfile, usize(1) << 26, dependencies) != ReadResult::ok) {
-        report_line(Error::compile_failed, block.qualified, item.name);
-        emit(literal("  no dependency file was written\n"));
-        fail_item(tree, item);
-        return;
-    }
-    Bytes outside = {};
-    if (!check_dependencies(state, tree, item.block, view, dependencies, outside)) {
-        Text detail = {};
-        add(detail, item.name);
-        add(detail, " ");
-        add(detail, outside);
-        report_line(Error::outside_view, block.qualified, text_view(detail));
-        unlink_path(object);
-        fail_item(tree, item);
-        return;
+    // A .s file is not preprocessed and writes no dependency file: it reads
+    // nothing but itself, whose bytes the key covers.
+    if (item.role != FileRole::assemble_raw) {
+        Bytes depfile = join_path(view, concatenate(concatenate(literal("obj/"), item.name), literal(".d")));
+        Bytes dependencies = {};
+        if (read_file(depfile, usize(1) << 26, dependencies) != ReadResult::ok) {
+            report_line(Error::compile_failed, block.qualified, item.name);
+            emit(literal("  no dependency file was written\n"));
+            fail_item(tree, item);
+            return;
+        }
+        Bytes outside = {};
+        if (!check_dependencies(state, tree, item.block, view, dependencies, outside)) {
+            Text detail = {};
+            add(detail, item.name);
+            add(detail, " ");
+            add(detail, outside);
+            report_line(Error::outside_view, block.qualified, text_view(detail));
+            unlink_path(object);
+            fail_item(tree, item);
+            return;
+        }
     }
     if (!rename_path(object, store_object(state, item.key))) {
         report_line(Error::compile_failed, block.qualified, item.name);
@@ -3722,10 +4143,10 @@ void finish_compile(State& state, Tree& tree, Item& item, const Job& job) {
 // ============================================================================
 // Archives, import libraries, images (section 3.5).
 
-Bytes archive_relative(const Block& module) {
+Bytes archive_relative(State& state, const Block& module) {
     Text text = {};
     add(text, "lib/");
-    add(text, from_c(program_rows[module.program - 1].name));
+    add(text, state.programs[module.program].name);
     add(text, "/");
     add(text, module.name);
     add(text, ".a");
@@ -3798,7 +4219,7 @@ void archive_module(State& state, Tree& tree, u32 module) {
     const Block& block = state.blocks.data[module];
     Vec<u32> modules = {};
     vec_push(modules, module);
-    Bytes archive = join_path(tree.directory, archive_relative(block));
+    Bytes archive = join_path(tree.directory, archive_relative(state, block));
     bool written = write_archive(state, tree, block.qualified, modules, archive, block.qualified);
     tree.archive[module] = written ? Stage::ready : Stage::failed;
     if (!written) {
@@ -3854,7 +4275,7 @@ bool import_library(State& state, Tree& tree, const Record& record, Bytes& relat
     stem = slice(stem, 0, stem.count - 4);
     Text name = {};
     add(name, "implib/");
-    add(name, from_c(program_rows[block.program - 1].name));
+    add(name, state.programs[block.program].name);
     add(name, "/");
     add(name, stem);
     add(name, ".lib");
@@ -3887,8 +4308,8 @@ bool import_library(State& state, Tree& tree, const Record& record, Bytes& relat
     return made;
 }
 
-Bytes image_relative_path(const Tree& tree, const Block& block) {
-    Bytes program = from_c(program_rows[block.program - 1].name);
+Bytes image_relative_path(State& state, const Tree& tree, const Block& block) {
+    Bytes program = state.programs[block.program].name;
     Text text = {};
     if (block.kind == BlockKind::test) {
         add(text, "test/");
@@ -3916,6 +4337,8 @@ void fail_image(Tree& tree, u32 index, Error error, Bytes subject, Bytes detail)
     tree.failed += 1;
 }
 
+// Links a test or tool. On Linux the image starts in the C library's crt1,
+// which calls the `main` that MIR.Core defines.
 void link_image(State& state, Tree& tree, u32 index) {
     if (tree.image[index] != Stage::none) {
         return;
@@ -3975,7 +4398,7 @@ void link_image(State& state, Tree& tree, u32 index) {
         fail_image(tree, index, Error::link_failed, block.qualified, literal("(not linked: a dependency failed)"));
         return;
     }
-    Bytes relative = image_relative_path(tree, block);
+    Bytes relative = image_relative_path(state, tree, block);
     Bytes absolute = join_path(tree.directory, relative);
     Bytes temporary = concatenate(relative, literal(".new"));
     if (!make_directories(directory_part(absolute))) {
@@ -3983,20 +4406,15 @@ void link_image(State& state, Tree& tree, u32 index) {
         return;
     }
     unlink_path(join_path(tree.directory, temporary));
+    const Lock& lock = *tree.lock;
+    const TargetWords& target = lock.targets[tree.target];
     Vec<Bytes> words = {};
-    const TargetWords& target = state.lock.targets[tree.target];
-    for (u32 i = 0; i < target.link.count; i += 1) {
-        vec_push(words, target.link.data[i]);
-    }
+    push_all(words, target.link);
     vec_push(words, literal("-nostdlib++"));
     if (tree.sanitize) {
-        for (u32 i = 0; i < target.link_sanitize.count; i += 1) {
-            vec_push(words, target.link_sanitize.data[i]);
-        }
+        push_all(words, target.link_sanitize);
     }
-    for (u32 i = 0; i < link_words.count; i += 1) {
-        vec_push(words, link_words.data[i]);
-    }
+    push_all(words, link_words);
     vec_push(words, literal("-o"));
     vec_push(words, temporary);
     for (u32 k = 0; k < tree.item_count[index]; k += 1) {
@@ -4013,14 +4431,12 @@ void link_image(State& state, Tree& tree, u32 index) {
         }
         u32 module = state.sequence.data[position - 1];
         if (tree.archive[module] == Stage::ready) {
-            vec_push(words, archive_relative(state.blocks.data[module]));
+            vec_push(words, archive_relative(state, state.blocks.data[module]));
         }
     }
-    for (u32 i = 0; i < link_texts.count; i += 1) {
-        vec_push(words, link_texts.data[i]);
-    }
+    push_all(words, link_texts);
     Vec<Bytes> environment = {};
-    Job job = make_job(seed_tool(state, "clang++"), words, tree.directory, environment);
+    Job job = make_job(lock.compiler, words, tree.directory, environment);
     bool linked = run_one(state, job) && rename_path(join_path(tree.directory, temporary), absolute);
     if (!linked) {
         fail_image(tree, index, Error::link_failed, block.qualified, relative);
@@ -4097,6 +4513,10 @@ bool set_has(const u64* set, u32 position) {
 
 bool build_tree(State& state, Tree& tree, const Needs& needs) {
     u32 failures_before = tree.failed;
+    if (!write_build_record(state, tree)) {
+        report_line(Error::compile_failed, tree.name, literal("(the BUILD record cannot be written)"));
+        tree.failed += 1;
+    }
     u64* modules = planned_modules(state, needs);
     Vec<u32> plan = {};
     for (u32 position = 0; position < state.sequence.count; position += 1) {
@@ -4139,9 +4559,9 @@ bool build_tree(State& state, Tree& tree, const Needs& needs) {
                 continue;
             }
             Vec<Bytes> words = {};
-            compile_words(state, tree, item.role, item.name, words);
+            compile_words(tree, item.role, item.name, view, words);
             Vec<Bytes> environment = {};
-            Job job = make_job(seed_tool(state, compiler_for(item.role)), words, view, environment);
+            Job job = make_job(driver_for(tree, item.role), words, view, environment);
             vec_push(jobs, job);
             vec_push(job_items, item_index);
         }
@@ -4156,7 +4576,7 @@ bool build_tree(State& state, Tree& tree, const Needs& needs) {
             archive_module(state, tree, index);
         }
     }
-    for (u32 n = 1; n <= program_count; n += 1) {
+    for (u32 n = 1; n <= state.table_count; n += 1) {
         if (needs.library[n]) {
             archive_program(state, tree, n);
         }
@@ -4171,21 +4591,272 @@ bool build_tree(State& state, Tree& tree, const Needs& needs) {
 }
 
 // ============================================================================
-// Generators (section 3.4).
+// Epochs (section 3.7), over the model. In sequence order every referenced
+// block precedes its referrer, so one ascending pass computes them all.
+
+constexpr u8 epoch_record_codes[8] = {0, 1, 2, 3, 4, 5, 6, 7};  // RecordKind order
+
+void hash_u64(Blake3& hasher, u64 value) {
+    u8 bytes[8] = {};
+    for (u32 i = 0; i < 8; i += 1) {
+        bytes[i] = u8(value >> (8 * i));
+    }
+    blake3_update(hasher, bytes, 8);
+}
+
+void hash_byte(Blake3& hasher, u8 value) {
+    blake3_update(hasher, &value, 1);
+}
+
+bool compute_epochs(State& state) {
+    if (state.epochs_ready) {
+        return true;
+    }
+    state.epochs = take_array<u8>((usize(state.blocks.count) + 1) * 16);
+    u8 builtin_tool[32] = {};
+    Blake3 builtin = {};
+    blake3_begin(builtin);
+    hash_field(builtin, literal("@epochs"));
+    blake3_finish(builtin, builtin_tool);
+    for (u32 position = 0; position < state.sequence.count; position += 1) {
+        u32 index = state.sequence.data[position];
+        const Block& block = state.blocks.data[index];
+        Blake3 hasher = {};
+        blake3_begin(hasher);
+        hash_field(hasher, literal("seedbuild-epoch-2"));
+        hash_field(hasher, block.qualified);
+        hash_byte(hasher, u8(block.kind));
+        hash_u64(hasher, block.record_count);
+        for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
+            const Record& record = state.records.data[r];
+            hash_byte(hasher, epoch_record_codes[u32(record.kind)]);
+            hash_byte(hasher, u8(record.os));
+            hash_byte(hasher, u8(record.arch));
+            // a reference is its program and name, not a spelling of them
+            bool referring = record.kind == RecordKind::parent || record.kind == RecordKind::uses ||
+                             record.kind == RecordKind::generate;
+            Bytes no_argument = {};
+            hash_field(hasher, referring ? no_argument : record.argument);
+            hash_field(hasher, record.reference_program);
+            hash_field(hasher, record.reference_name);
+            if (record.file != no_index) {
+                const u8* digest = nullptr;
+                if (!file_digest(state, record.file, digest)) {
+                    report_line(Error::path_missing, block.qualified, record.argument);
+                    return false;
+                }
+                blake3_update(hasher, digest, 32);
+            }
+            if (record.kind == RecordKind::parent || record.kind == RecordKind::uses) {
+                blake3_update(hasher, state.epochs + usize(record.target_block) * 16, 16);
+            }
+            if (record.kind != RecordKind::generate) {
+                continue;
+            }
+            hash_u64(hasher, record.literal_count);
+            for (u32 i = 0; i < record.literal_count; i += 1) {
+                hash_field(hasher, state.generate_literals.data[record.first_literal + i]);
+            }
+            hash_u64(hasher, record.input_count);
+            for (u32 i = 0; i < record.input_count; i += 1) {
+                const GenerateInput& input = state.generate_inputs.data[record.first_input + i];
+                const u8* digest = nullptr;
+                if (!file_digest(state, input.file, digest)) {
+                    report_line(Error::path_missing, block.qualified, input.path);
+                    return false;
+                }
+                hash_field(hasher, input.path);
+                blake3_update(hasher, digest, 32);
+            }
+            hash_u64(hasher, record.output_count);
+            for (u32 o = 0; o < record.output_count; o += 1) {
+                hash_field(hasher, state.generate_outputs.data[record.first_output + o].name);
+            }
+            if (record.builtin_epochs) {
+                blake3_update(hasher, builtin_tool, 16);
+            } else {
+                blake3_update(hasher, state.epochs + usize(record.target_block) * 16, 16);
+            }
+        }
+        u8 full[32] = {};
+        blake3_finish(hasher, full);
+        __builtin_memcpy(state.epochs + usize(index) * 16, full, 16);
+    }
+    state.epochs_ready = true;
+    return true;
+}
+
+// ============================================================================
+// Generators (section 3.4). Each step runs once per build; its outputs are
+// stored under its key and linked into OUT/gen/, the same for every tree.
 
 bool generate_failed(Bytes subject, Error error, Bytes detail) {
     report_line(error, subject, detail);
     return false;
 }
 
-bool run_generate(State& state, Tree& host, Record& record) {
+Bytes generate_subject(const Block& module, const Record& record) {
+    Text text = {};
+    add(text, module.qualified);
+    add(text, " ");
+    add_decimal(text, record.ordinal);
+    Bytes subject = finish(text);
+    return subject;
+}
+
+// Links each output from the store into its OUT/gen/ place.
+bool place_generated(State& state, const Record& record) {
+    const Block& module = state.blocks.data[record.block];
+    Bytes stored = generate_store_directory(state, record);
+    for (u32 o = 0; o < record.output_count; o += 1) {
+        const GenerateOutput& output = state.generate_outputs.data[record.first_output + o];
+        Bytes place = generated_path(state, module, output);
+        unlink_path(place);
+        bool placed = make_directories(directory_part(place)) && make_link(join_path(stored, output.name), place);
+        if (!placed) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool outputs_stored(State& state, const Record& record) {
+    Bytes stored = generate_store_directory(state, record);
+    for (u32 o = 0; o < record.output_count; o += 1) {
+        Bytes name = state.generate_outputs.data[record.first_output + o].name;
+        if (file_kind_of(join_path(stored, name)) != FileKind::regular) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Moves the outputs out of `work` into a fresh store folder under the key.
+bool store_outputs(State& state, const Record& record, Bytes work, Bytes subject) {
+    Bytes stored = generate_store_directory(state, record);
+    Bytes incoming = concatenate(stored, literal(".new"));
+    if (!remove_tree(incoming) || !make_directories(incoming)) {
+        return generate_failed(subject, Error::generate_failed, literal("(the store folder cannot be made)"));
+    }
+    for (u32 o = 0; o < record.output_count; o += 1) {
+        Bytes name = state.generate_outputs.data[record.first_output + o].name;
+        if (!rename_path(join_path(work, name), join_path(incoming, name))) {
+            return generate_failed(subject, Error::generate_failed, name);
+        }
+    }
+    if (!remove_tree(stored) || !rename_path(incoming, stored)) {
+        return generate_failed(subject, Error::generate_failed, literal("(the outputs cannot be stored)"));
+    }
+    return true;
+}
+
+// The two files of an @epochs step: the header, and the source defining the
+// epoch of every module the request reaches, in global module sequence.
+void epochs_files(State& state, u32 kind, Text& header, Text& source) {
+    const char* declaration =
+        "namespace mir::epochs {\n"
+        "struct ModuleEpoch { const char* name; unsigned long long name_bytes; unsigned char name_identity[16]; "
+        "unsigned char epoch[16]; };\n"
+        "extern const ModuleEpoch modules[];\n"
+        "extern const unsigned long long module_count;\n";
+    add(header, from_c(declaration));
+    add(header, "}\n");
+    add(source, from_c(declaration));
+    add(source, "const ModuleEpoch modules[] = {\n");
+    u64 count = 0;
+    for (u32 position = 0; position < state.sequence.count; position += 1) {
+        u32 index = state.sequence.data[position];
+        const Block& block = state.blocks.data[index];
+        if (block.kind != BlockKind::module) {
+            continue;
+        }
+        Blake3 hasher = {};
+        blake3_begin(hasher);
+        hash_byte(hasher, u8(kind));
+        blake3_update(hasher, block.qualified.data, block.qualified.count);
+        u8 identity[32] = {};
+        blake3_finish(hasher, identity);
+        add(source, "    {\"");
+        add(source, block.qualified);
+        add(source, "\", ");
+        add_decimal(source, block.qualified.count);
+        add(source, ", {");
+        for (u32 i = 0; i < 16; i += 1) {
+            add(source, i == 0 ? literal("0x") : literal(", 0x"));
+            add_hex(source, identity + i, 1);
+        }
+        add(source, "}, {");
+        for (u32 i = 0; i < 16; i += 1) {
+            add(source, i == 0 ? literal("0x") : literal(", 0x"));
+            add_hex(source, state.epochs + usize(index) * 16 + i, 1);
+        }
+        add(source, "}},\n");
+        count += 1;
+    }
+    add(source, "};\n");
+    add(source, "const unsigned long long module_count = ");
+    add_decimal(source, count);
+    add(source, ";\n}\n");
+}
+
+bool run_epochs_generate(State& state, Record& record) {
+    const Block& module = state.blocks.data[record.block];
+    Bytes subject = generate_subject(module, record);
+    u32 kind = 0;
+    if (!epochs_step_well_formed(state, record, kind) || !compute_epochs(state)) {
+        return generate_failed(subject, Error::generate_failed, literal("@epochs"));
+    }
+    Text header = {};
+    Text source = {};
+    epochs_files(state, kind, header, source);
+    Blake3 hasher = {};
+    blake3_begin(hasher);
+    hash_field(hasher, literal("seedbuild-epochs-1"));
+    hash_field(hasher, text_view(header));
+    hash_field(hasher, text_view(source));
+    u8 full[32] = {};
+    blake3_finish(hasher, full);
+    __builtin_memcpy(record.generate_key, full, 16);
+    if (state.options.clean || !outputs_stored(state, record)) {
+        Text work_text = {};
+        add(work_text, state.out);
+        add(work_text, "/gen-work/");
+        add(work_text, module.qualified);
+        add(work_text, ".");
+        add_decimal(work_text, record.ordinal);
+        Bytes work = finish(work_text);
+        if (!remove_tree(work) || !make_directories(work)) {
+            return generate_failed(subject, Error::generate_failed, literal("(the work folder cannot be made)"));
+        }
+        for (u32 o = 0; o < record.output_count; o += 1) {
+            const GenerateOutput& output = state.generate_outputs.data[record.first_output + o];
+            Bytes content = output.role == FileRole::public_header ? text_view(header) : text_view(source);
+            if (!write_file(join_path(work, output.name), content, 0644u)) {
+                return generate_failed(subject, Error::generate_failed, output.name);
+            }
+        }
+        if (!store_outputs(state, record, work, subject)) {
+            return false;
+        }
+        Text line = {};
+        add(line, "generated ");
+        add(line, subject);
+        add(line, "\n");
+        emit_text(line);
+    }
+    if (!place_generated(state, record)) {
+        return generate_failed(subject, Error::generate_failed, literal("(the outputs cannot be placed)"));
+    }
+    record.generate_stage = Stage::ready;
+    return true;
+}
+
+// A tool step: <image> <literals...> --in <inputs...> --out <outputs...> in
+// a fresh folder holding the inputs at their manifest-relative paths.
+bool run_tool_generate(State& state, Tree& host, Record& record) {
     const Block& module = state.blocks.data[record.block];
     const Block& tool = state.blocks.data[record.target_block];
-    Text subject_text = {};
-    add(subject_text, module.qualified);
-    add(subject_text, " ");
-    add_decimal(subject_text, record.ordinal);
-    Bytes subject = finish(subject_text);
+    Bytes subject = generate_subject(module, record);
     Bytes image = join_path(host.directory, host.image_relative[record.target_block]);
     u32 image_file = register_file(state, image);
     const u8* tool_digest = nullptr;
@@ -4193,16 +4864,20 @@ bool run_generate(State& state, Tree& host, Record& record) {
         return generate_failed(subject, Error::generate_failed, tool.qualified);
     }
     Vec<Bytes> words = {};
+    for (u32 i = 0; i < record.literal_count; i += 1) {
+        vec_push(words, state.generate_literals.data[record.first_literal + i]);
+    }
+    vec_push(words, literal("--in"));
     for (u32 i = 0; i < record.input_count; i += 1) {
         vec_push(words, state.generate_inputs.data[record.first_input + i].path);
     }
-    vec_push(words, literal("--"));
+    vec_push(words, literal("--out"));
     for (u32 o = 0; o < record.output_count; o += 1) {
         vec_push(words, state.generate_outputs.data[record.first_output + o].name);
     }
     Blake3 hasher = {};
     blake3_begin(hasher);
-    hash_field(hasher, literal("seedbuild-generate-1"));
+    hash_field(hasher, literal("seedbuild-generate-2"));
     blake3_update(hasher, tool_digest, 32);
     for (u32 w = 0; w < words.count; w += 1) {
         hash_field(hasher, words.data[w]);
@@ -4218,19 +4893,16 @@ bool run_generate(State& state, Tree& host, Record& record) {
     u8 full[32] = {};
     blake3_finish(hasher, full);
     __builtin_memcpy(record.generate_key, full, 16);
-    Bytes stored = generate_store_directory(state, record);
-    bool complete = !state.options.clean;
-    for (u32 o = 0; o < record.output_count && complete; o += 1) {
-        Bytes name = state.generate_outputs.data[record.first_output + o].name;
-        complete = file_kind_of(join_path(stored, name)) == FileKind::regular;
-    }
-    if (complete) {
+    if (!state.options.clean && outputs_stored(state, record)) {
+        if (!place_generated(state, record)) {
+            return generate_failed(subject, Error::generate_failed, literal("(the outputs cannot be placed)"));
+        }
         record.generate_stage = Stage::ready;
         return true;
     }
     Text work_text = {};
-    add(work_text, host.directory);
-    add(work_text, "/run/");
+    add(work_text, state.out);
+    add(work_text, "/gen-work/");
     add(work_text, module.qualified);
     add(work_text, ".");
     add_decimal(work_text, record.ordinal);
@@ -4298,21 +4970,11 @@ bool run_generate(State& state, Tree& host, Record& record) {
             good = false;
         }
     }
-    if (!good) {
+    if (!good || !store_outputs(state, record, work, subject)) {
         return false;
     }
-    Bytes incoming = concatenate(stored, literal(".new"));
-    if (!remove_tree(incoming) || !make_directories(incoming)) {
-        return generate_failed(subject, Error::generate_failed, literal("(the store folder cannot be made)"));
-    }
-    for (u32 o = 0; o < record.output_count; o += 1) {
-        Bytes name = state.generate_outputs.data[record.first_output + o].name;
-        if (!rename_path(join_path(work, name), join_path(incoming, name))) {
-            return generate_failed(subject, Error::generate_failed, name);
-        }
-    }
-    if (!remove_tree(stored) || !rename_path(incoming, stored)) {
-        return generate_failed(subject, Error::generate_failed, literal("(the outputs cannot be stored)"));
+    if (!place_generated(state, record)) {
+        return generate_failed(subject, Error::generate_failed, literal("(the outputs cannot be placed)"));
     }
     Text line = {};
     add(line, "generated ");
@@ -4324,10 +4986,11 @@ bool run_generate(State& state, Tree& host, Record& record) {
     return true;
 }
 
-// Runs every generate step the plan's modules need, in ascending sequence
-// order, building each tool in the host tree first. A tool's closure
-// precedes the module it generates for, so one descending pass collects
-// every module involved and ascending order meets every prerequisite.
+// Runs every generate step that the plan's modules need, in ascending
+// sequence order. A tool is built in the x86_64-linux tree of the seed's
+// lock, never sanitized. A tool's closure precedes the module it generates
+// for, so one descending pass collects every module involved and ascending
+// order meets every prerequisite.
 bool run_generators(State& state, const Needs& needs) {
     u64* set = planned_modules(state, needs);
     for (u32 position = state.sequence.count; position > 0; position -= 1) {
@@ -4337,7 +5000,7 @@ bool run_generators(State& state, const Needs& needs) {
         const Block& block = state.blocks.data[state.sequence.data[position - 1]];
         for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
             const Record& record = state.records.data[r];
-            if (record.kind != RecordKind::generate) {
+            if (record.kind != RecordKind::generate || record.builtin_epochs) {
                 continue;
             }
             u64* row = closure_row(state, record.target_block);
@@ -4346,7 +5009,6 @@ bool run_generators(State& state, const Needs& needs) {
             }
         }
     }
-    Tree& host = tree_for(state, host_target, false);
     for (u32 position = 0; position < state.sequence.count; position += 1) {
         if (!set_has(set, position)) {
             continue;
@@ -4357,6 +5019,13 @@ bool run_generators(State& state, const Needs& needs) {
             if (record.kind != RecordKind::generate || record.generate_stage == Stage::ready) {
                 continue;
             }
+            if (record.builtin_epochs) {
+                if (!run_epochs_generate(state, record)) {
+                    return false;
+                }
+                continue;
+            }
+            Tree& host = tree_for(state, host_target, false, state.seed_lock);
             Needs tool_needs = make_needs(state);
             tool_needs.image[record.target_block] = true;
             build_tree(state, host, tool_needs);
@@ -4364,7 +5033,7 @@ bool run_generators(State& state, const Needs& needs) {
                 report_line(Error::generate_failed, block.qualified, literal("(its tool was not built)"));
                 return false;
             }
-            if (!run_generate(state, host, record)) {
+            if (!run_tool_generate(state, host, record)) {
                 return false;
             }
         }
@@ -4389,15 +5058,19 @@ void summary(const Tree& tree) {
     emit_text(text);
 }
 
-bool target_supported(State& state, Bytes& reason) {
+bool target_supported(State& state, const Lock& lock, Bytes& reason) {
     u32 target = state.options.target;
-    const TargetWords& words = state.lock.targets[target];
+    const TargetWords& words = lock.targets[target];
     if (!words.has_compile || !words.has_link) {
-        reason = literal("seed.lock has no compile or link record for the target");
+        reason = literal("the compiler lock has no compile or link record for the target");
         return false;
     }
     if (state.options.sanitize && !words.has_link_sanitize) {
-        reason = literal("seed.lock has no link-sanitize record for the target");
+        reason = literal("the compiler lock has no link-sanitize record for the target");
+        return false;
+    }
+    if (file_kind_of(lock.compiler) == FileKind::missing || file_kind_of(lock.compiler_c) == FileKind::missing) {
+        reason = literal("the compiler lock's compiler does not exist");
         return false;
     }
     return true;
@@ -4446,10 +5119,9 @@ int command_build(State& state, const Vec<Request>& requests) {
         }
     }
     if (!run_generators(state, needs)) {
-        summary(tree_for(state, host_target, false));
         return 1;
     }
-    Tree& tree = tree_for(state, target, state.options.sanitize);
+    Tree& tree = tree_for(state, target, state.options.sanitize, state.lock);
     bool built = build_tree(state, tree, needs);
     summary(tree);
     return built ? 0 : 1;
@@ -4488,7 +5160,7 @@ int command_test(State& state, const Vec<Request>& requests) {
     if (!run_generators(state, needs)) {
         return 1;
     }
-    Tree& tree = tree_for(state, target, state.options.sanitize);
+    Tree& tree = tree_for(state, target, state.options.sanitize, state.lock);
     bool built = build_tree(state, tree, needs);
     summary(tree);
     // run every linked test, at most --jobs at once, reported in plan order
@@ -4523,17 +5195,24 @@ int command_test(State& state, const Vec<Request>& requests) {
         Vec<Bytes> environment = {};
         vec_push(environment, concatenate(literal("MIR_TEST_DATA="), data));
         vec_push(environment, concatenate(literal("MIR_TEST_TMP="), scratch));
+        vec_push(environment, concatenate(literal("MIR_CORPUS="), join_path(state.home, literal("mir/corpus"))));
+        vec_push(environment, concatenate(literal("MIR_ORACLE="), join_path(state.home, literal("mir/bin/oracle"))));
         Vec<Bytes> words = {};
         Bytes program = image;
         if (target == emulated_target) {
             // LeakSanitizer needs ptrace, which qemu-user lacks
             program = literal("/usr/bin/qemu-aarch64");
             vec_push(words, image);
-            vec_push(environment, concatenate(literal("QEMU_LD_PREFIX="), state.lock.targets[target].sysroot));
+            vec_push(environment, concatenate(literal("QEMU_LD_PREFIX="), (*tree.lock).targets[target].sysroot));
             vec_push(environment, literal("ASAN_OPTIONS=detect_leaks=0"));
         }
+        push_all(environment, state.options.environment);
         if (state.options.has_filter) {
+            vec_push(words, literal("--filter"));
             vec_push(words, state.options.filter);
+        }
+        if (state.options.regenerate) {
+            vec_push(words, literal("--regenerate"));
         }
         Job job = make_job(program, words, folder, environment);
         vec_push(jobs, job);
@@ -4552,7 +5231,9 @@ int command_test(State& state, const Vec<Request>& requests) {
             add(line, block.qualified);
             add(line, " passed\n");
             emit_text(line);
-            remove_tree(scratch_folders.data[j]);
+            if (!state.options.regenerate) {
+                remove_tree(scratch_folders.data[j]);
+            }
             continue;
         }
         Bytes no_detail = {};
@@ -4619,57 +5300,24 @@ int command_list(State& state, const Vec<Request>& requests) {
     return 0;
 }
 
-// Epochs (section 3.7), in sequence order; a block's parents, used modules
-// and generator tools precede it, so one ascending pass computes them all.
 int command_epochs(State& state) {
-    u8* epochs = take_array<u8>((usize(state.blocks.count) + 1) * 16);
+    if (!compute_epochs(state)) {
+        return 1;
+    }
+    emit(concatenate(state.parents_line, literal("\n")));
     for (u32 position = 0; position < state.sequence.count; position += 1) {
         u32 index = state.sequence.data[position];
         const Block& block = state.blocks.data[index];
-        Blake3 hasher = {};
-        blake3_begin(hasher);
-        hash_field(hasher, literal("seedbuild-epoch-1"));
-        hash_field(hasher, block.qualified);
-        for (u32 r = block.first_record; r < block.first_record + block.record_count; r += 1) {
-            const Record& record = state.records.data[r];
-            hash_field(hasher, record.text);
-            if (record.file != no_index) {
-                const u8* digest = nullptr;
-                if (!file_digest(state, record.file, digest)) {
-                    report_line(Error::path_missing, block.qualified, record.argument);
-                    return 1;
-                }
-                blake3_update(hasher, digest, 32);
-            }
-            bool referring = record.kind == RecordKind::parent || record.kind == RecordKind::uses ||
-                             record.kind == RecordKind::generate;
-            if (referring) {
-                blake3_update(hasher, epochs + usize(record.target_block) * 16, 16);
-            }
-            if (record.kind == RecordKind::generate) {
-                for (u32 i = 0; i < record.input_count; i += 1) {
-                    const GenerateInput& input = state.generate_inputs.data[record.first_input + i];
-                    const u8* digest = nullptr;
-                    if (!file_digest(state, input.file, digest)) {
-                        report_line(Error::path_missing, block.qualified, input.path);
-                        return 1;
-                    }
-                    blake3_update(hasher, digest, 32);
-                }
-            }
+        if (block.kind != BlockKind::module) {
+            continue;
         }
-        u8 full[32] = {};
-        blake3_finish(hasher, full);
-        __builtin_memcpy(epochs + usize(index) * 16, full, 16);
-        if (block.kind == BlockKind::module) {
-            Text line = {};
-            add(line, "epoch ");
-            add(line, block.qualified);
-            add(line, " ");
-            add_hex(line, full, 16);
-            add(line, "\n");
-            emit_text(line);
-        }
+        Text line = {};
+        add(line, "epoch ");
+        add(line, block.qualified);
+        add(line, " ");
+        add_hex(line, state.epochs + usize(index) * 16, 16);
+        add(line, "\n");
+        emit_text(line);
     }
     return 0;
 }
@@ -4680,11 +5328,13 @@ int command_epochs(State& state) {
 void print_usage() {
     emit_error(literal(
         "usage: seedbuild build <program|program.block>... [options]\n"
-        "       seedbuild test <program|program.test>... [--filter <word>] [options]\n"
+        "       seedbuild test <program|program.test>... [--filter <word>] [--regenerate] [--env NAME=VALUE]... "
+        "[options]\n"
         "       seedbuild list <program>... [options]\n"
         "       seedbuild epochs <program>... [options]\n"
         "options: --target <x86_64-linux|aarch64-linux|x86_64-macos|aarch64-macos|x86_64-windows|aarch64-windows>\n"
-        "         --jobs <n> --sanitize --clean --out <OUT> --root <R>\n"));
+        "         --jobs <n> --sanitize --clean --out <OUT> --root <R> --parents <P> --parents-from-root\n"
+        "         --compiler <lock> --table <file> (tests of seedbuild only)\n"));
 }
 
 bool parse_decimal(Bytes text, u32& value) {
@@ -4720,6 +5370,7 @@ bool parse_options(State& state, int count, char** arguments) {
     } else {
         return false;
     }
+    bool testing = options.command == Command::test;
     options.target = host_target;
     options.jobs = 0;
     for (int i = 2; i < count; i += 1) {
@@ -4729,6 +5380,10 @@ bool parse_options(State& state, int count, char** arguments) {
             options.sanitize = true;
         } else if (same(word, literal("--clean"))) {
             options.clean = true;
+        } else if (same(word, literal("--parents-from-root"))) {
+            options.parents_from_root = true;
+        } else if (same(word, literal("--regenerate")) && testing) {
+            options.regenerate = true;
         } else if (same(word, literal("--target")) && has_value) {
             i += 1;
             options.target = target_number(from_c(arguments[i]));
@@ -4748,10 +5403,30 @@ bool parse_options(State& state, int count, char** arguments) {
             i += 1;
             options.root = from_c(arguments[i]);
             options.has_root = true;
-        } else if (same(word, literal("--filter")) && has_value && options.command == Command::test) {
+        } else if (same(word, literal("--parents")) && has_value) {
+            i += 1;
+            options.parents = from_c(arguments[i]);
+            options.has_parents = true;
+        } else if (same(word, literal("--compiler")) && has_value) {
+            i += 1;
+            options.compiler = from_c(arguments[i]);
+            options.has_compiler = true;
+        } else if (same(word, literal("--table")) && has_value) {
+            i += 1;
+            options.table = from_c(arguments[i]);
+            options.has_table = true;
+        } else if (same(word, literal("--filter")) && has_value && testing) {
             i += 1;
             options.filter = from_c(arguments[i]);
             options.has_filter = true;
+        } else if (same(word, literal("--env")) && has_value && testing) {
+            i += 1;
+            Bytes assignment = from_c(arguments[i]);
+            usize equals = find_byte(assignment, '=', 0);
+            if (equals == 0 || equals == assignment.count) {
+                return false;
+            }
+            vec_push(options.environment, assignment);
         } else if (word.count > 0 && word.data[0] == '-') {
             return false;
         } else {
@@ -4785,8 +5460,27 @@ Bytes absolute_from(Bytes path, Bytes base) {
     return normal;
 }
 
+// Reads the request's compiler lock and the seed's lock, one object when
+// they are the same file.
+bool read_locks(State& state, Bytes here) {
+    Bytes seed_path = join_path(state.seed, literal("seed.lock"));
+    Bytes named_path = state.options.has_compiler ? absolute_from(state.options.compiler, here) : seed_path;
+    if (!read_lock(state, seed_path, true, state.seed_lock_storage)) {
+        return false;
+    }
+    state.seed_lock = &state.seed_lock_storage;
+    if (same(named_path, seed_path)) {
+        state.lock = state.seed_lock;
+        return true;
+    }
+    if (!read_lock(state, named_path, false, state.named_lock)) {
+        return false;
+    }
+    state.lock = &state.named_lock;
+    return true;
+}
+
 int run(State& state, int count, char** arguments) {
-    check_program_table();
     state.words = take_array<Bytes>(usize(line_limit) + 1);
     state.read_buffer = take_array<u8>(read_buffer_bytes);
     if (!parse_options(state, count, arguments)) {
@@ -4796,9 +5490,21 @@ int run(State& state, int count, char** arguments) {
     Options& options = state.options;
     char* home = getenv("HOME");
     state.home = home != nullptr ? from_c(home) : literal("/");
+    char* seed = getenv("MIR_SEED");
+    state.seed = seed != nullptr ? from_c(seed) : join_path(state.home, literal("mir/seed"));
     Bytes here = current_directory();
     state.root = options.has_root ? absolute_from(options.root, here) : absolute_from(here, here);
-    prepare_programs(state);
+    state.parents_root = options.has_parents ? absolute_from(options.parents, here)
+                                             : join_path(state.home, literal("mir/main"));
+    if (options.has_table) {
+        Bytes why = {};
+        if (!load_table(state, absolute_from(options.table, here), why)) {
+            usage_error(Error::unknown_program, options.table, why);
+            return 2;
+        }
+    } else {
+        use_builtin_table(state);
+    }
     // the requested names: <program> or <program>.<block>
     Vec<Request> requests = {};
     for (u32 i = 0; i < options.names.count; i += 1) {
@@ -4812,7 +5518,7 @@ int run(State& state, int count, char** arguments) {
         }
         bool qualified = program_name.count > 0;
         Bytes requested_program = qualified ? program_name : block_name;
-        u32 number = program_number(requested_program);
+        u32 number = program_number(state, requested_program);
         if (number == 0) {
             usage_error(Error::unknown_program, name, no_detail);
             return 2;
@@ -4823,11 +5529,13 @@ int run(State& state, int count, char** arguments) {
             return 2;
         }
         state.programs[number].reached = true;
+        state.programs[number].named = true;
         Request request = {};
         request.program = number;
         request.block = qualified ? unresolved_block : whole_program;
         vec_push(requests, request);
     }
+    prepare_programs(state);
     if (options.has_out) {
         state.out = absolute_from(options.out, here);
     } else {
@@ -4838,10 +5546,13 @@ int run(State& state, int count, char** arguments) {
         add(out, "/out");
         state.out = finish(out);
     }
-    char* seed = getenv("MIR_SEED");
-    state.seed = seed != nullptr ? from_c(seed) : join_path(state.home, literal("mir/seed"));
     if (!load_and_validate(state)) {
         print_diagnostics(state);
+        return 2;
+    }
+    if (!settle_parents_line(state)) {
+        Bytes main_file = join_path(state.parents_root, literal("MAIN"));
+        usage_error(Error::parents_missing, main_file, literal("names no commit"));
         return 2;
     }
     for (u32 i = 0; i < requests.count; i += 1) {
@@ -4866,16 +5577,11 @@ int run(State& state, int count, char** arguments) {
     if (options.command == Command::epochs) {
         return command_epochs(state);
     }
-    Bytes compiler = seed_tool(state, "clang++");
-    if (file_kind_of(compiler) == FileKind::missing) {
-        usage_error(Error::unsupported_target, compiler, literal("no seed compiler; set MIR_SEED"));
-        return 2;
-    }
-    if (!read_seed_lock(state)) {
+    if (!read_locks(state, here)) {
         return 2;
     }
     Bytes reason = {};
-    if (!target_supported(state, reason)) {
+    if (!target_supported(state, *state.lock, reason)) {
         usage_error(Error::unsupported_target, from_c(target_rows[options.target].name), reason);
         return 2;
     }

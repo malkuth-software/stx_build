@@ -4,9 +4,10 @@
 # Run on the build host, under slot, from any directory:
 #   bash mir/boot/seedbuild.sh <out-dir>
 #
-# Compiles and links mir/boot/seedbuild.cpp in one command of the seed's
-# clang++ with the `compile x86_64-linux` and `link x86_64-linux` words of
-# mir/boot/seed.lock, the dialect's flags and -O2, writes <out-dir>/seedbuild
+# Compiles and links mir/boot/seedbuild.cpp in one command of the seed's C++
+# driver (the lock's `compiler` record, else $MIR_SEED/bin/clang++) with the
+# `compile x86_64-linux` and `link x86_64-linux` words of the seed's lock
+# $MIR_SEED/seed.lock, the dialect's flags and -O2, writes <out-dir>/seedbuild
 # through a temporary sibling, and prints nothing else on success. The seed is
 # $MIR_SEED (default $HOME/mir/seed).
 set -euo pipefail
@@ -17,10 +18,12 @@ fail() { printf 'seedbuild.sh: %s\n' "$*" >&2; exit 1; }
 out=$1
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 seed=${MIR_SEED:-$HOME/mir/seed}
-lock=$root/mir/boot/seed.lock
+lock=$seed/seed.lock
 
-[ -x "$seed/bin/clang++" ] || fail "no seed compiler at $seed/bin/clang++"
 [ -f "$lock" ] || fail "no lock at $lock"
+compiler=$(awk '$1 == "compiler" && NF == 2 { print $2; exit }' "$lock")
+compiler=${compiler:-$seed/bin/clang++}
+[ -x "$compiler" ] || fail "no seed compiler at $compiler"
 
 # The words of one record `<kind> x86_64-linux <words...>`, exactly one record.
 record_words() {
@@ -42,6 +45,6 @@ dialect=(-std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc 
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
 cd -- "$root"
-"$seed/bin/clang++" "${compile_words[@]}" "${link_words[@]}" "${dialect[@]}" -O2 \
+"$compiler" "${compile_words[@]}" "${link_words[@]}" "${dialect[@]}" -O2 \
     -ffile-compilation-dir=/mir -nostdlib++ mir/boot/seedbuild.cpp -o "$out/seedbuild.new"
 mv -f -- "$out/seedbuild.new" "$out/seedbuild"
