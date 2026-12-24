@@ -1,0 +1,24 @@
+format = 1
+
+[package]
+name = "core"
+kind = "mir-program"
+
+# x includes a header of a module it does not inherit; y climbs out of its
+# view into a's by a relative include.
+
+[[target]]
+kind = "library"
+name = "a"
+headers = ["include/mir/core/a.hpp"]
+sources = ["src/a.cpp"]
+
+[[target]]
+kind = "library"
+name = "x"
+sources = ["src/x.cpp"]
+
+[[target]]
+kind = "library"
+name = "y"
+sources = ["src/y.cpp"]

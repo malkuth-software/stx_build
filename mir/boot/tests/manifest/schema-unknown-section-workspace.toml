@@ -1,0 +1,8 @@
+format = 1
+
+[workspace]
+members = ["a"]
+
+[[target]]
+kind = "library"
+name = "a"

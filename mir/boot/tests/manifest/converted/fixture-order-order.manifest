@@ -1,0 +1,8 @@
+program order
+
+# A child program of core: built from --root while core comes from --parents.
+
+module m
+header include/mir/order/m.hpp
+source src/m.cpp
+parent core.c

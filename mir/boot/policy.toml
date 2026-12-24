@@ -1,0 +1,141 @@
+format = 1
+
+# The policy table (planning/MANIFEST.md section 4a): every compile word of
+# every C, C++ and preprocessed-assembly compile comes from these rows. A
+# compile takes, phase by phase (language, target, optimization,
+# instrument), the words of every row whose `when` admits it, in file order.
+# An absent slot does not constrain; an empty `when` admits every compile.
+#
+# Transcribed from seedbuild.cpp's table as the integrator left it at
+# eaaf2bd (no MIR_SANITIZE word). The mir-program rows are the kind's
+# dialect words, byte for byte; the `house` rows are STXlib's build at
+# 0b2c5d50, from its CMakeLists.txt (lines cited); strict arithmetic
+# constrains no `rules`. Nothing reads this file until the reader of the
+# TOML subset exists; seedbuild holds the same rows in its source until the
+# commit that converts the manifests.
+
+# mir-program: the dialect's language words, before strict arithmetic
+[[row]]
+phase = "language"
+when = { kind = "mir-program", language = "cpp" }
+words = ["-std=c++20", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-nostdinc"]
+
+# -nostdinc++ is an unused argument for the Windows targets
+[[row]]
+phase = "language"
+when = { kind = "mir-program", language = "cpp", os = ["linux", "macos"] }
+words = ["-nostdinc++"]
+
+[[row]]
+phase = "language"
+when = { kind = "mir-program", language = "c" }
+words = ["-std=c11", "-nostdinc"]
+
+[[row]]
+phase = "language"
+when = { kind = "mir-program", language = "asm_pp" }
+words = ["-nostdinc"]
+
+# packages: C++20 (CMakeLists.txt:10-12, :743, :1132, :1534) and C11
+[[row]]
+phase = "language"
+when = { kind = "package", language = "cpp" }
+words = ["-std=c++20"]
+
+[[row]]
+phase = "language"
+when = { kind = "package", language = "c" }
+words = ["-std=c11"]
+
+# strict arithmetic: every C and C++ compile of every kind under any rules
+# (in STXlib's build, CMakeLists.txt:300-310)
+[[row]]
+phase = "language"
+when = { language = ["cpp", "c"] }
+words = ["-ffp-contract=off", "-fno-fast-math"]
+
+# mir-program: hidden visibility, the dialect's last language word
+[[row]]
+phase = "language"
+when = { kind = "mir-program", language = ["cpp", "c"] }
+words = ["-fvisibility=hidden"]
+
+# house: -fno-math-errno (:309), -fstack-protector-strong (:321-323), the
+# warning set as warnings (:274, :289) with thread-safety (:289) and
+# dangling (:298) as errors, hidden visibility (:782-785, :1167-1170,
+# :1536-1539)
+[[row]]
+phase = "language"
+when = { kind = "package", rules = "house", language = ["cpp", "c"] }
+words = [
+  "-fno-math-errno",
+  "-fstack-protector-strong",
+  "-Wall",
+  "-Wextra",
+  "-Wpedantic",
+  "-Wconversion",
+  "-Wshadow",
+  "-Wthread-safety",
+  "-Werror=thread-safety",
+  "-Werror=dangling",
+  "-fvisibility=hidden",
+]
+
+# house: hidden inlines (VISIBILITY_INLINES_HIDDEN, :784, :1169, :1538), C++ only
+[[row]]
+phase = "language"
+when = { kind = "package", rules = "house", language = "cpp" }
+words = ["-fvisibility-inlines-hidden"]
+
+# house: position-independent code (POSITION_INDEPENDENT_CODE, :785, :1170,
+# :1539), which CMake spells for ELF and Mach-O targets only
+[[row]]
+phase = "language"
+when = { kind = "package", rules = "house", language = ["cpp", "c"], os = ["linux", "macos"] }
+words = ["-fPIC"]
+
+# packages built without exceptions (:391-394, :755, :1138, :1535)
+[[row]]
+phase = "language"
+when = { kind = "package", exceptions = false, language = "cpp" }
+words = ["-fno-exceptions"]
+
+# x18 reserved on every AArch64 target (plan rule 6)
+[[row]]
+phase = "target"
+when = { language = ["cpp", "c"], arch = "aarch64" }
+words = ["-ffixed-x18"]
+
+# packages: the frame pointer under instrumentation (:1139-1145, shadow
+# builds) and on Windows arm64 (:397-419)
+[[row]]
+phase = "target"
+when = { kind = "package", instrument = ["address_undefined", "thread", "profile"], language = ["cpp", "c"] }
+words = ["-fno-omit-frame-pointer"]
+
+[[row]]
+phase = "target"
+when = { kind = "package", instrument = "none", language = ["cpp", "c"], os = "windows", arch = "aarch64" }
+words = ["-fno-omit-frame-pointer"]
+
+# optimization: the release and sanitize profiles
+[[row]]
+phase = "optimization"
+when = { instrument = ["none", "profile"], language = ["cpp", "c"] }
+words = ["-O2"]
+
+[[row]]
+phase = "optimization"
+when = { instrument = ["address_undefined", "thread"], language = ["cpp", "c"] }
+words = ["-O1", "-g"]
+
+# instrumentation
+[[row]]
+phase = "instrument"
+when = { instrument = "address_undefined", language = ["cpp", "c"] }
+words = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+
+[[row]]
+phase = "instrument"
+when = { instrument = "thread", language = ["cpp", "c"] }
+words = ["-fsanitize=thread"]

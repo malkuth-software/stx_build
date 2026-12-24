@@ -1,0 +1,13 @@
+program core
+
+# A generator tool, a module made only of its outputs, and a test of them.
+
+tool gen
+source tools/gen.cpp
+
+module g
+generate gen tables.txt -> table.hpp table.cpp
+
+test g_test
+source tests/g_test.cpp
+uses g

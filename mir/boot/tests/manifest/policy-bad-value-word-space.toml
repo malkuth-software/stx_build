@@ -1,0 +1,6 @@
+format = 1
+
+[[row]]
+phase = "language"
+when = {}
+words = ["-g", "-O2 -g"]

@@ -1,0 +1,11 @@
+format = 1
+
+[package]
+name = "order"
+kind = "mir-program"
+
+[[target]]
+kind = "library"
+name = "b"
+headers = ["include/mir/order/b.hpp"]
+uses = ["core.a"]

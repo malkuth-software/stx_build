@@ -1,0 +1,7 @@
+core
+fixture-base-core
+fixture-cycle-core
+fixture-cycle-order
+fixture-gen-core
+fixture-order-order
+fixture-outside-core

@@ -1,0 +1,11 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "generate"
+name = "g"
+tool = "t"
+args = ["--in"]
+outputs = ["a.txt"]

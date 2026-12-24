@@ -1,0 +1,12 @@
+format = 1
+
+[package]
+name = "core"
+kind = "mir-program"
+
+[[target]]
+kind = "generate"
+name = "e"
+tool = "@epochs"
+args = ["256"]
+outputs = ["e.hpp", "e.cpp"]

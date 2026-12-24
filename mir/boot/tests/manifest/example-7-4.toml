@@ -1,0 +1,18 @@
+format = 1
+
+[package]
+name = "core"
+kind = "mir-program"
+
+[[target]]
+kind = "library"
+name = "number"
+headers = ["include/mir/core/number.hpp"]
+sources = ["src/number.cpp"]
+uses = ["stxlib.algorithms"]
+
+[[target]]
+kind = "test"
+name = "number_test"
+sources = ["tests/number_test.cpp"]
+uses = ["number"]

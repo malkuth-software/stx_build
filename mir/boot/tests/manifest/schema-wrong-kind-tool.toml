@@ -1,0 +1,14 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "library"
+name = "l"
+
+[[target]]
+kind = "generate"
+name = "g"
+tool = "l"
+outputs = ["a.txt"]

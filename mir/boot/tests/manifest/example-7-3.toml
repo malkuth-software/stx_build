@@ -1,0 +1,41 @@
+format = 1
+
+# Glyph tables: a host tool builds them from a text file; one source per system family.
+
+[package]
+name = "glyphs"
+
+[features]
+simd_kernels = true
+
+[[target]]
+kind = "tool"
+name = "table_gen"            # sources by convention: tools/table_gen/
+
+[[target]]
+kind = "generate"
+name = "tables"
+tool = "table_gen"
+args = ["--width", "16"]
+inputs = ["data/glyphs.txt"]
+outputs = ["glyph_table.cpp", "glyph_table.hpp"]
+
+[[target]]
+kind = "library"
+name = "glyphs"
+export = true
+sources = [
+  { tree = "src" },
+  { generated = "tables" },
+  { path = "platform/glyphs_windows.cpp", when = { os = "windows" } },
+  { path = "platform/glyphs_posix.cpp", when = { os = ["macos", "linux"] } },
+  { path = "platform/glyphs_avx2.cpp", when = { arch = "x86_64", features = { simd_kernels = true } } },
+]
+public_defines = ["GLYPHS_STATIC=1"]
+
+[[target]]
+kind = "test"
+name = "glyphs_test"          # sources by convention: tests/glyphs_test/
+uses = ["glyphs"]
+data = ["tests/glyphs_test/expected.txt"]
+runs = [{ labels = ["unit"], timeout = 30 }]

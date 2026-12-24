@@ -1,0 +1,29 @@
+program core
+
+# A small program named after MIR.Core: a .S and a .s source for x86-64 Linux
+# only, a module without parents, a test with data, and the program's tool.
+
+module a
+header include/mir/core/a.hpp
+source src/a.cpp
+source src/zero.S when os linux when arch x86_64
+source src/one.s when os linux when arch x86_64
+
+module b
+header include/mir/core/b.hpp
+source src/b.cpp
+parent a
+
+module c
+header include/mir/core/c.hpp
+source src/c.cpp
+
+test t
+source tests/t.cpp
+data tests/data/d.txt
+uses b
+uses c
+
+tool core
+source tools/main.cpp
+uses c

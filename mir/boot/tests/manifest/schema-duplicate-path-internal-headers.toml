@@ -1,0 +1,14 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "library"
+name = "a"
+internal_headers = ["src/x.h"]
+
+[[target]]
+kind = "library"
+name = "b"
+internal_headers = ["src/x.h"]

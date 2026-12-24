@@ -1,0 +1,12 @@
+format = 1
+
+[package]
+name = "p"
+
+[features]
+surface = { values = ["unsupported", "framebuffer"], default = "unsupported" }
+
+[[target]]
+kind = "library"
+name = "p"
+sources = [{ path = "src/fb.cpp", when = { os = "linux", features = { surface = ["framebuffer"] } } }]

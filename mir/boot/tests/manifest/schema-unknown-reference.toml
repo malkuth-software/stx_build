@@ -1,0 +1,9 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "library"
+name = "p"
+uses = ["b"]
