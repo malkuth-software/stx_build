@@ -9,16 +9,22 @@
 namespace mir::core {
 
 extern const Span<const TestCase> base_tests;
+extern const Span<const TestCase> os_tests;
 extern const Span<const TestCase> memory_tests;
 extern const Span<const TestCase> text_tests;
 extern const Span<const TestCase> simd_tests;
 extern const Span<const TestCase> hash_tests;
 extern const Span<const TestCase> test_tests;
 
+// The os tests start this program as a child; os_test_entry runs the child's
+// behaviour and returns true when the arguments ask for one.
+bool os_test_entry(Span<Bytes> arguments, int& exit_code);
+
 namespace {
 
 const Span<const TestCase>* const all_tables[] = {
     &base_tests,
+    &os_tests,
     &memory_tests,
     &text_tests,
     &simd_tests,
@@ -37,6 +43,10 @@ void write_to_standard_output(void* context, Bytes bytes) {
 } // namespace
 
 int run_all(Span<Bytes> arguments) {
+    int child_exit_code = 0;
+    if (os_test_entry(arguments, child_exit_code)) {
+        return child_exit_code;
+    }
     Bytes filter = {nullptr, 0};
     if (arguments.count > 1) {
         filter = arguments[1];
