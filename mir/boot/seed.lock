@@ -26,10 +26,10 @@ compile x86_64-macos --target=x86_64-apple-macos13 -resource-dir=/home/fable/mir
 link x86_64-macos --target=x86_64-apple-macos13 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/ld64.lld -fuse-ld=lld -nostdlib /home/fable/mir/seed/llvm/lib/clang/23/lib/darwin/libclang_rt.osx.x86_64.a
 compile aarch64-macos --target=aarch64-apple-macos13 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -Wdate-time -Werror=date-time
 link aarch64-macos --target=aarch64-apple-macos13 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/ld64.lld -fuse-ld=lld -nostdlib /home/fable/mir/seed/llvm/lib/clang/23/lib/darwin/libclang_rt.osx.arm64.a
-compile x86_64-windows --target=x86_64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -mno-incremental-linker-compatible -fms-omit-default-lib -Wdate-time -Werror=date-time
-link x86_64-windows --target=x86_64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/lld-link -fuse-ld=lld -nostdlib -Wl,/Brepro /home/fable/mir/seed/llvm/lib/clang/23/lib/x86_64-pc-windows-msvc/clang_rt.builtins.lib
-compile aarch64-windows --target=aarch64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -mno-incremental-linker-compatible -fms-omit-default-lib -Wdate-time -Werror=date-time
-link aarch64-windows --target=aarch64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/lld-link -fuse-ld=lld -nostdlib -Wl,/Brepro /home/fable/mir/seed/llvm/lib/clang/23/lib/aarch64-pc-windows-msvc/clang_rt.builtins.lib
+compile x86_64-windows --target=x86_64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -mno-incremental-linker-compatible -Wdate-time -Werror=date-time
+link x86_64-windows --target=x86_64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/lld-link -fuse-ld=lld -nostdlib -Wl,/Brepro -Wl,/nodefaultlib /home/fable/mir/seed/llvm/lib/clang/23/lib/x86_64-pc-windows-msvc/clang_rt.builtins.lib
+compile aarch64-windows --target=aarch64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -mno-incremental-linker-compatible -Wdate-time -Werror=date-time
+link aarch64-windows --target=aarch64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/lld-link -fuse-ld=lld -nostdlib -Wl,/Brepro -Wl,/nodefaultlib /home/fable/mir/seed/llvm/lib/clang/23/lib/aarch64-pc-windows-msvc/clang_rt.builtins.lib
 gap x86_64-macos compile and link words not yet exercised; the seed holds no SDK or C++ runtime and compiler-rt builtins only for this target; links take only MIR.Core's .tbd stubs through ld64.lld; ___chkstk_darwin is libSystem's, not a builtin
 gap aarch64-macos compile and link words not yet exercised; the seed holds no SDK or C++ runtime and compiler-rt builtins only for this target; links take only MIR.Core's .tbd stubs through ld64.lld; ___chkstk_darwin is libSystem's, not a builtin
 gap x86_64-windows compile and link words not yet exercised; the seed holds no SDK or C++ runtime and compiler-rt builtins only for this target; links take only import libraries made by bin/llvm-dlltool from MIR.Core's .def files, through lld-link; __chkstk and _fltused are the MSVC runtime's, not builtins
@@ -25711,4 +25711,4 @@ file d7e5ed8a2c5f100b641f0eb9720f7dcea9f368e53df6797b7ad462c808cf453c 174 sysroo
 file 89a70adcafc4b749f9590948e82c3a179a2bde9cd58c7b1c74694faefd6095e5 160 sysroots/linux-x64/usr/share/pkgconfig/xproto.pc
 file 0473f7317d18100a7fcb543fa97d68c23a4bc0e8f0fd10dcfabf2c0ed4eee045 239 sysroots/linux-x64/usr/share/pkgconfig/xtrans.pc
 file 7e8cff8e79b2ed4889a5ce8f00eb1a3445ce52d3624d09f8f30edfd67e2920c7 139 sysroots/linux-x64/usr/share/pkgconfig/xwaylandproto.pc
-identity 3a1da34f9da93c8454bf27d29ab08fb8e91be464f7545f60d40bbe798e8317a4
+identity 2e1ef83048dae2eeb0139188af143f71a3d5b2466d3b0ecbeb2e6159e361d181
