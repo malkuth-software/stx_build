@@ -132,4 +132,9 @@ inline constexpr u64 golden_limit = 64ull * 1024 * 1024;
 void check_golden(Test& test, Bytes name, Bytes actual, Site site);
 #define MIR_CHECK_GOLDEN(test, name, actual) ::mir::core::check_golden((test), (name), (actual), MIR_SITE)
 
+// check_golden with the data and regeneration directories given rather than
+// read from the environment (an empty `regenerate_directory` means compare):
+// the form check_golden calls, and the one a test of golden files itself uses.
+void check_golden_at(Test& test, Bytes data_directory, Bytes regenerate_directory, Bytes name, Bytes actual, Site site);
+
 } // namespace mir::core

@@ -16,7 +16,6 @@ namespace mir::core {
 // under `data_directory` (empty meaning MIR_TEST_DATA is not set). Declared
 // again, identically, in tests/test_test.cpp; the mangled name carries the
 // parameter types, so a mismatch fails at the link.
-void check_golden_at(Test& test, Bytes data_directory, Bytes regenerate_directory, Bytes name, Bytes actual, Site site);
 
 namespace {
 

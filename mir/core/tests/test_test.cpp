@@ -11,11 +11,8 @@
 
 namespace mir::core {
 
-// Defined in src/test_golden.cpp: check_golden with explicit directories, so
-// this test can regenerate into and compare from MIR_TEST_TMP (a test cannot
-// set its process's environment). The mangled name carries the parameter
-// types, so a mismatch fails at the link.
-void check_golden_at(Test& test, Bytes data_directory, Bytes regenerate_directory, Bytes name, Bytes actual, Site site);
+// check_golden_at (test.hpp) lets this test regenerate into and compare from
+// MIR_TEST_TMP, since a test cannot set its process's environment.
 
 namespace {
 
