@@ -256,10 +256,14 @@ prefix_records() {
     printf 'link x86_64-linux %s -fuse-ld=lld --rtlib=compiler-rt --unwindlib=none -Wl,--build-id=none\n' "$x64"
     printf 'compile-cxx x86_64-linux -nostdinc++ %s\n' "$x64_inc"
     printf 'link-cxx x86_64-linux %s\n' "$x64_lib"
+    printf 'link-sanitize x86_64-linux -fsanitize=address,undefined -fno-sanitize-recover=all -L%s/runtimes/linux-x64/lib -l:libc++abi.a -l:libunwind.a\n' "$S"
     printf 'compile aarch64-linux %s %s\n' "$a64" "$stable"
     printf 'link aarch64-linux %s -fuse-ld=lld --rtlib=%s --unwindlib=none -Wl,--build-id=none\n' "$a64" "$a64_rtlib"
     printf 'compile-cxx aarch64-linux -nostdinc++ %s\n' "$a64_inc"
     printf 'link-cxx aarch64-linux %s\n' "$a64_lib"
+    if [ "$a64_sanitizers" = yes ]; then
+        printf 'link-sanitize aarch64-linux -fsanitize=address,undefined -fno-sanitize-recover=all -L%s/runtimes/linux-arm64/lib -l:libc++abi.a -l:libunwind.a\n' "$S"
+    fi
     for arch in x86_64 aarch64; do
         printf 'compile %s-macos --target=%s-apple-macos13 -resource-dir=%s -nostdlibinc %s\n' "$arch" "$arch" "$resource" "$stable"
         printf 'link %s-macos --target=%s-apple-macos13 -resource-dir=%s -fuse-ld=lld -nostdlib\n' "$arch" "$arch" "$resource"

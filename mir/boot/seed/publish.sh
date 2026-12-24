@@ -60,7 +60,7 @@ pack() {
     printf '   %s %s bytes\n' "$archive" "$(stat -c %s -- "$out/$archive")"
 }
 
-members=(bin hostlib install.record llvm runtimes seed.lock sysroots)
+members=(bin hostlib install.record llvm runtimes seed.lock src sysroots)
 step "packing the seed"
 pack "$tag.tar.zst" "${members[@]}"
 assets=("$out/$tag.tar.zst" "$out/$tag.tar.zst.sha256")
