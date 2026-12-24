@@ -1,0 +1,17 @@
+lock-ok
+lock-not-canonical
+lock-invalid-unknown-member
+lock-invalid-missing-seal
+lock-invalid-format
+lock-invalid-declared
+lock-invalid-requested-two
+lock-invalid-rev
+lock-invalid-url-not-normalized
+lock-invalid-url-not-row0
+lock-invalid-two-entries
+lock-invalid-unsorted
+lock-invalid-package-name
+lock-limit
+lock-seal
+lock-stale-declared
+lock-writer-stxlib

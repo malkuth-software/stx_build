@@ -1,15 +1,19 @@
 // The manifest module's only uses of STXlib requests that are not yet on
 // mir/requests. Each request is used in exactly one function here, written
-// against the interface MANIFEST-MODULE.md states (from MANIFEST.md 10.2):
-//   R17 (S1) read_toml                  stxlib/json_toml.hpp
-//   R17 (J2) value_position, name_position   JsonDocument::position, name_position
-//   R16 (M1) check_members              stxlib::json_check_members
-//   R18 (W1) CanonicalWriter            JsonWriter's canonical mode
+// against the request's branch in MIR's clone of STXlib:
+//   R17 (S1) read_toml          read_json_toml        mir/json-toml ca2c36e5
+//   R17 (J2) value_position,    JsonDocument::position, name_position
+//            name_position, and JsonOptions::positions (read_canonical_json)
+//   R16 (M1) check_members      json_classify_members mir/json-members bd3685d4
+//   R18 (W1) CanonicalWriter    JsonWriterMode::canonical  mir/json-canonical b5de015b
+//   BLAKE3   blake3_identity    hash::blake3          mir/blake3 f387e5d7
 // When a request lands under other names, this file alone changes.
 
 #include "manifest_internal.hpp"
 
-#include "stxlib/json_toml.hpp" // R17: not yet on mir/requests
+#include "stxlib/casts.hpp"
+#include "stxlib/hash.hpp"      // BLAKE3: mir/blake3
+#include "stxlib/json_toml.hpp" // R17: mir/json-toml
 
 namespace mir::boot {
 
@@ -106,10 +110,8 @@ constexpr u64 accepted_formats[] = {1};
 
 void read_toml(const View<char> bytes, TomlRead& read) noexcept {
     const stxlib::JsonTomlLimits limits = manifest_toml_limits();
-    stxlib::JsonTomlVersion version{};
-    version.key = "format";
-    version.accepted = View<u64>(accepted_formats);
-    stxlib::JsonTomlReadResult result = stxlib::json_toml_read(bytes, limits, version);
+    const stxlib::JsonTomlVersion version = stxlib::JsonTomlVersion::line("format", View<u64>(accepted_formats));
+    stxlib::JsonTomlReadResult result = stxlib::read_json_toml(bytes, limits, version);
     stxlib::JsonDocument* document = result.document();
     if (document != nullptr) {
         read.outcome = TomlOutcome::tree;
@@ -135,30 +137,36 @@ void read_toml(const View<char> bytes, TomlRead& read) noexcept {
     read.failure.keypath.clear();
 }
 
+// J2: absent only for a document read without positions, which this
+// module never asks for; position 0 then.
 JsonPosition value_position(const JsonDocument& document, const JsonRef value) noexcept {
-    const JsonPosition position = document.position(value); // J2
-    return position;
+    const Optional<JsonPosition> position = document.position(value);
+    const JsonPosition none{};
+    return position.value_or(none);
 }
 
 JsonPosition name_position(const JsonDocument& document, const JsonRef member_value) noexcept {
-    const JsonPosition position = document.name_position(member_value); // J2
-    return position;
+    const Optional<JsonPosition> position = document.name_position(member_value);
+    const JsonPosition none{};
+    return position.value_or(none);
 }
 
 bool check_members(const JsonDocument& document, const JsonRef object, const View<MemberName> names,
                    MemberMatches& matches) noexcept {
-    stxlib::JsonMemberName set[name_capacity]{};
+    stxlib::JsonMemberRule rules[name_capacity]{};
     if (names.count() > name_capacity) return false;
     for (usize i = 0; i < names.count(); ++i) {
-        set[i].name = names[i].name;
-        set[i].required = names[i].required;
+        rules[i].name = names[i].name;
+        rules[i].required = names[i].required;
     }
-    const stxlib::JsonMemberCheck check = stxlib::json_check_members(
-        document, object, View<stxlib::JsonMemberName>(set, names.count()),
+    const stxlib::JsonMemberClasses classes = stxlib::json_classify_members(
+        document, object, View<stxlib::JsonMemberRule>(rules, names.count()),
         stxlib::MutableView<u32>(matches.member_names, member_capacity),
         stxlib::MutableView<u32>(matches.absent_required, name_capacity)); // M1
-    matches.members = check.members;
-    matches.absent = check.absent;
+    const stxlib::JsonMemberCounts* counts = classes.counts();
+    if (counts == nullptr) return false;
+    matches.members = (*counts).members;
+    matches.absent = (*counts).absent;
     for (u32 i = 0; i < matches.members; ++i) {
         if (matches.member_names[i] == stxlib::json_member_unknown) matches.member_names[i] = member_unknown;
     }
@@ -167,5 +175,50 @@ bool check_members(const JsonDocument& document, const JsonRef object, const Vie
 
 CanonicalWriter::CanonicalWriter(stxlib::Utf8String& output, const usize byte_limit) noexcept
     : writer_(output, byte_limit, stxlib::JsonWriterMode::canonical) {} // W1
+
+Identity blake3_identity(const View<char> bytes) noexcept {
+    const View<stxlib::Byte> input(stxlib::byte_view<const stxlib::Byte>(bytes.data()), bytes.count());
+    const stxlib::hash::Digest digest = stxlib::hash::blake3(input); // BLAKE3
+    Identity identity{};
+    for (usize i = 0; i < identity_bytes; ++i) identity.bytes[i] = digest.bytes[i];
+    return identity;
+}
+
+// The JSON reader of 2.7, step 1, with positions (J2) so that steps 2 and 3
+// can name byte offsets.
+void read_canonical_json(const View<char> bytes, CanonicalJson& read) noexcept {
+    stxlib::JsonLimits limits{};
+    limits.input_bytes = canonical_output_limit;
+    limits.depth = 9;
+    limits.values = 1048576;
+    limits.members = 65536;
+    limits.string_bytes = 4096;
+    limits.number_bytes = 16;
+    stxlib::JsonOptions options{};
+    options.duplicates = stxlib::JsonDuplicates::refuse;
+    options.refuse_nul = true;
+    options.positions = true; // J2
+    stxlib::JsonReadResult result = JsonDocument::read(bytes, limits, options);
+    JsonDocument* document = result.document();
+    if (document != nullptr) {
+        read.outcome = TomlOutcome::tree;
+        read.document = static_cast<JsonDocument&&>(*document);
+        return;
+    }
+    const stxlib::JsonFailure failure = *result.failure();
+    const stxlib::JsonError error = failure.error;
+    const bool fault = error == stxlib::JsonError::out_of_memory || error == stxlib::JsonError::invalid_limits ||
+                       error == stxlib::JsonError::block_too_small || error == stxlib::JsonError::misuse ||
+                       error == stxlib::JsonError::internal;
+    if (fault) {
+        read.outcome = TomlOutcome::fault;
+        read.fault = Optional<stxlib::ErrorRecord>::of(manifest_fault(
+            error == stxlib::JsonError::out_of_memory ? stxlib::ErrorKind::out_of_memory
+                                                      : stxlib::ErrorKind::internal_failure));
+        return;
+    }
+    read.outcome = TomlOutcome::failure;
+    read.offset = failure.position.byte_offset;
+}
 
 } // namespace mir::boot

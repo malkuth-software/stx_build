@@ -1,0 +1,1 @@
+{"data":{"t":["gen/expected.txt"]},"format":1,"sources":{"g":["gen/a.cpp",{"path":"gen/b.cpp","when":{"os":"linux"}}]},"target":[{"kind":"library","name":"extra","sources":["gen/extra.cpp"]}]}

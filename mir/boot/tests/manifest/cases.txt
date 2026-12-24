@@ -70,6 +70,10 @@ schema-duplicate-name
 schema-duplicate-name-profile
 schema-duplicate-output
 schema-duplicate-path
+schema-duplicate-path-input-generated
+schema-duplicate-path-input-literal
+schema-duplicate-path-input-tree-equal
+schema-duplicate-path-input-tree-nested
 schema-duplicate-path-internal-headers
 schema-duplicate-path-system-tree
 schema-duplicate-reference
@@ -103,10 +107,13 @@ schema-missing-key-package
 schema-missing-key-system-headers
 schema-missing-key-target-kind
 schema-order-header-outside-interface-keys
+schema-order-inputs-within-step
 schema-order-package-kind-first
 schema-order-sections-before-tables
 schema-order-target-kind-first
 schema-path-case-collision
+schema-path-case-collision-input-literal
+schema-path-case-collision-input-tree
 schema-path-case-collision-system-tree
 schema-qualified-own-package
 schema-reserved-name-env

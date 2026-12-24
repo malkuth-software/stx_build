@@ -487,6 +487,7 @@ struct Checker final {
     TextView package_name;
     TargetKind target_kind;     // the target being checked
     FilePosition file_position; // the list being checked
+    bool fragment;              // a fragment (6.2): its library holds no header roots
 };
 
 u8 kind_bit(const Checker& c) noexcept { return c.kind == ManifestKind::mir_program ? in_program : in_package; }
@@ -520,6 +521,8 @@ bool check_table(Checker& c, const JsonRef table, const View<KeySpec> keys, cons
         if (!skipped) {
             c.failures.push_key(key);
             if (name == member_unknown) return c.failures.fail_name(ManifestClass::unknown_key, value);
+            const bool header_root = key == TextView("system_headers") || key == TextView("internal_headers");
+            if (c.fragment && header_root) return c.failures.fail_name(ManifestClass::unknown_key, value);
             const KeySpec& spec = keys[name];
             if ((spec.admits & kind_bit(c)) == 0) {
                 return c.failures.fail_name(ManifestClass::mir_program_forbids, value);
@@ -2425,6 +2428,91 @@ bool fail_tree(Package& p, const WrittenTree& tree, const ManifestClass error_cl
     return c.failures.fail_value(error_class, tree.path);
 }
 
+// One step's inputs (3.14, P1 step 4, as ruled): literal paths, trees and
+// `{ generated, output }` entries, each compared with every earlier one of
+// the same step. An exact repeat, and a tree equal to or nested in another
+// tree, are duplicate-path; two that are so only under ASCII case folding
+// are path-case-collision; reported at the later. Nothing is compared
+// across steps.
+enum class InputForm : u8 {
+    literal,
+    tree,
+    generated,
+};
+
+struct StepInput final {
+    InputForm form{InputForm::literal};
+    TextView text{};    // the path, or the step
+    TextView output{};  // a generated entry's output
+    JsonRef node{};     // where a failure is reported
+};
+
+// The class of two inputs that collide; no_collision (a class no input
+// collision gives) when they do not.
+constexpr ManifestClass no_collision = ManifestClass::bad_value;
+
+ManifestClass input_collision(const StepInput& earlier, const StepInput& later) noexcept {
+    if (earlier.form != later.form) return no_collision;
+    if (later.form == InputForm::tree) {
+        const bool exact = path_at_or_below(later.text, earlier.text) || path_at_or_below(earlier.text, later.text);
+        if (exact) return ManifestClass::duplicate_path;
+        const bool folded = path_at_or_below_folded(later.text, earlier.text) ||
+                            path_at_or_below_folded(earlier.text, later.text);
+        if (folded) return ManifestClass::path_case_collision;
+        return no_collision;
+    }
+    const bool exact = later.text == earlier.text && later.output == earlier.output;
+    if (exact) return ManifestClass::duplicate_path;
+    const bool folded = equal_folded(later.text, earlier.text) && equal_folded(later.output, earlier.output);
+    if (folded) return ManifestClass::path_case_collision;
+    return no_collision;
+}
+
+bool check_step_inputs(Package& p, const JsonRef step) noexcept {
+    Checker& c = p.c;
+    const Optional<JsonRef> inputs = member_of(c.tree, step, "inputs");
+    if (!inputs.present()) return true;
+    stxlib::Vector<StepInput> seen{};
+    c.failures.push_key("inputs");
+    Optional<JsonRef> element = c.tree.first_child(*inputs.value());
+    u32 index = 0;
+    while (element.present()) {
+        const JsonRef entry = *element.value();
+        StepInput input{};
+        const Optional<JsonRef> path = literal_path(c, entry);
+        const Optional<JsonRef> tree = is_string(c.tree, entry) ? Optional<JsonRef>() : member_of(c.tree, entry, "tree");
+        const Optional<JsonRef> generated =
+            is_string(c.tree, entry) ? Optional<JsonRef>() : member_of(c.tree, entry, "generated");
+        if (path.present()) {
+            input.form = InputForm::literal;
+            input.text = string_of(c.tree, *path.value());
+            input.node = *path.value();
+        } else if (tree.present()) {
+            input.form = InputForm::tree;
+            input.text = string_of(c.tree, *tree.value());
+            input.node = *tree.value();
+        } else if (generated.present()) {
+            input.form = InputForm::generated;
+            input.text = string_of(c.tree, *generated.value());
+            const Optional<JsonRef> output = member_of(c.tree, entry, "output");
+            if (output.present()) input.output = string_of(c.tree, *output.value());
+            input.node = entry;
+        }
+        for (usize i = 0; i < seen.count(); ++i) {
+            const ManifestClass collision = input_collision(seen[i], input);
+            if (collision != no_collision) {
+                c.failures.push_index(index);
+                return c.failures.fail_value(collision, input.node);
+            }
+        }
+        if (seen.push(static_cast<StepInput&&>(input)).failed()) return fault_memory(c);
+        element = c.tree.next_sibling(entry);
+        index = index + 1;
+    }
+    c.failures.pop();
+    return true;
+}
+
 bool check_paths(Package& p) noexcept {
     Checker& c = p.c;
     PathSeen seen{};
@@ -2447,6 +2535,7 @@ bool check_paths(Package& p) noexcept {
             if (!check_list_paths(p, seen, files, "files", target, true, trees)) return false;
             c.failures.pop();
         }
+        if (p.targets[i].kind == TargetKind::generate && !check_step_inputs(p, node)) return false;
         c.failures.pop();
         c.failures.pop();
     }
@@ -2463,36 +2552,6 @@ bool check_paths(Package& p) noexcept {
                                 path_at_or_below_folded(earlier_text, later_text);
             if (folded) return fail_tree(p, trees[later], ManifestClass::path_case_collision);
         }
-    }
-    // A step's inputs are each declared at most once (3.9).
-    for (usize i = 0; i < p.targets.count(); ++i) {
-        if (p.targets[i].kind != TargetKind::generate) continue;
-        const Optional<JsonRef> inputs = member_of(c.tree, p.targets[i].node, "inputs");
-        if (!inputs.present()) continue;
-        PathSeen step_seen{};
-        c.failures.push_key("target");
-        c.failures.push_index(static_cast<u32>(i));
-        c.failures.push_key("inputs");
-        Optional<JsonRef> element = c.tree.first_child(*inputs.value());
-        u32 index = 0;
-        while (element.present()) {
-            const JsonRef entry = *element.value();
-            Optional<JsonRef> path = literal_path(c, entry);
-            if (!path.present()) path = member_of(c.tree, entry, "tree");
-            if (path.present()) {
-                const stxlib::HashInserted inserted = step_seen.exact.insert(string_of(c.tree, *path.value()));
-                if (refused(inserted)) return fault_memory(c);
-                if (inserted.outcome == stxlib::HashInsertion::present) {
-                    c.failures.push_index(index);
-                    return c.failures.fail_value(ManifestClass::duplicate_path, *path.value());
-                }
-            }
-            element = c.tree.next_sibling(entry);
-            index = index + 1;
-        }
-        c.failures.pop();
-        c.failures.pop();
-        c.failures.pop();
     }
     return true;
 }
@@ -2513,11 +2572,64 @@ bool check_package(Checker& c) noexcept {
 
 bool check_manifest_schema(FailureBuilder& failures, ManifestKind& kind) noexcept {
     Checker c{failures, failures.tree(), ManifestKind::package, TextView(), TargetKind::unknown,
-              FilePosition::sources};
+              FilePosition::sources, false};
     if (!check_root_kind(c)) return false;
     if (!check_root(c)) return false;
     if (!check_package(c)) return false;
     kind = c.kind;
+    return true;
+}
+
+// A fragment (6.2): its members data, format, sources and target, in
+// document order (bytewise, since the strict parser has read it): data and
+// sources map a target name to file entries at that position; target holds
+// target elements checked as a package's, without system_headers and
+// internal_headers. References, names and splice points are layer 3's.
+bool check_fragment_schema(FailureBuilder& failures) noexcept {
+    Checker c{failures, failures.tree(), ManifestKind::package, TextView(), TargetKind::unknown,
+              FilePosition::sources, true};
+    const JsonRef root = c.tree.root();
+    Optional<JsonRef> member = c.tree.first_child(root);
+    while (member.present()) {
+        const JsonRef value = *member.value();
+        const TextView name = c.tree.key(value);
+        member = c.tree.next_sibling(value);
+        c.failures.push_key(name);
+        const bool lists = name == TextView("data") || name == TextView("sources");
+        if (name == TextView("format")) {
+            if (!is_integer(c.tree, value)) return c.failures.fail_value(ManifestClass::wrong_type, value);
+            if (integer_of(c.tree, value) != 1) return c.failures.fail_value(ManifestClass::bad_value, value);
+        } else if (lists) {
+            if (!is_object(c.tree, value)) return c.failures.fail_value(ManifestClass::wrong_type, value);
+            Optional<JsonRef> target = c.tree.first_child(value);
+            while (target.present()) {
+                const JsonRef list = *target.value();
+                const TextView target_name = c.tree.key(list);
+                c.failures.push_key(target_name);
+                if (!is_name(target_name)) return c.failures.fail_name(ManifestClass::bad_name, list);
+                const FilePosition position = name == TextView("data") ? FilePosition::data : FilePosition::sources;
+                if (!check_file_list(c, list, position)) return false;
+                c.failures.pop();
+                target = c.tree.next_sibling(list);
+            }
+        } else if (name == TextView("target")) {
+            if (!is_array(c.tree, value)) return c.failures.fail_value(ManifestClass::wrong_type, value);
+            Optional<JsonRef> element = c.tree.first_child(value);
+            u32 index = 0;
+            while (element.present()) {
+                const JsonRef table = *element.value();
+                c.failures.push_index(index);
+                if (!is_object(c.tree, table)) return c.failures.fail_value(ManifestClass::wrong_type, table);
+                if (!check_target(c, table)) return false;
+                c.failures.pop();
+                element = c.tree.next_sibling(table);
+                index = index + 1;
+            }
+        } else {
+            return c.failures.fail_name(ManifestClass::unknown_section, value);
+        }
+        c.failures.pop();
+    }
     return true;
 }
 
