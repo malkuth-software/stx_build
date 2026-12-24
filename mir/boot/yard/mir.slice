@@ -10,6 +10,6 @@ Description=MIR build yard
 [Slice]
 CPUWeight=10
 IOWeight=10
-MemoryHigh=20G
-MemoryMax=24G
+MemoryHigh=10G
+MemoryMax=12G
 TasksMax=4096

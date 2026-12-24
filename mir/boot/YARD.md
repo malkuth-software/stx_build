@@ -40,7 +40,7 @@ The yard adds these:
 
 ## mir.slice
 
-All work of MIR on the host runs in the systemd user slice `mir.slice` of user `fable`'s manager (`user@1000.service`), whose control group is `/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/mir.slice`. It has `CPUWeight=10`, `IOWeight=10`, `MemoryHigh=20G`, `MemoryMax=24G` and `TasksMax=4096`. Against a unit at the default weight of 100, MIR receives one eleventh of contended processor time and disk; there is no `AllowedCPUs`, so MIR still uses every idle processor. Above 20 GiB the slice is throttled and reclaimed; at 24 GiB the kernel kills inside the slice, never outside it. Linger is enabled for `fable` (`loginctl enable-linger fable`), so the user manager and the slice outlive every ssh session.
+All work of MIR on the host runs in the systemd user slice `mir.slice` of user `fable`'s manager (`user@1000.service`), whose control group is `/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/mir.slice`. It has `CPUWeight=10`, `IOWeight=10`, `MemoryHigh=10G`, `MemoryMax=12G` and `TasksMax=4096`. Against a unit at the default weight of 100, MIR receives one eleventh of contended processor time and disk; there is no `AllowedCPUs`, so MIR still uses every idle processor. Above 10 GiB the slice is throttled and reclaimed; at 12 GiB the kernel kills inside the slice, never outside it. The ceiling is set so that the slice and the two runner slots (24 GiB each) fit in the host's 61 GiB together. Linger is enabled for `fable` (`loginctl enable-linger fable`), so the user manager and the slice outlive every ssh session.
 
 ## Tools
 
