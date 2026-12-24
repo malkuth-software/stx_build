@@ -42,6 +42,7 @@ enum class Stop : unsigned {
     loop,       // The head of the load's loop, or an inner loop on the way.
     length,     // The walk's own limit on instructions or blocks.
     unequal,    // The block above can run without the load's block: rule 11.
+    repeats,    // The block above can run again before the load's block does: rule 11.
     handler,    // An exception handler, or a jump that is not a branch.
     store,      // A store that may write what the load reads.
     call,       // A call or other effect that may write it.
@@ -89,6 +90,9 @@ struct Requests {
     Cost moved_carried{};
     Cost moved_lead{};
     Cost speculated{};
+    // Lasting leads not made because a reader needs the value in a fixed
+    // register.
+    Cost fixed{};
     // Moves within one stretch between calls, left to the schedulers.
     Cost local{};
     Cost unknown_lives{};
@@ -135,6 +139,10 @@ private:
         Cost lines{};
         // The most values of the load's bank live where it would be held.
         Cost peak{};
+        // Blocks off the dominator path that control may pass between the
+        // new place and the old, and the calls in them.
+        Cost between{};
+        Cost side_calls{};
         bool through_call{};
         bool speculative{};
         llvm::Instruction* place{};
@@ -181,6 +189,7 @@ private:
                                              const llvm::Instruction& op,Walk& state,bool legal);
     [[nodiscard]] std::optional<Stop> step(const llvm::LoadInst& load,const llvm::MemoryLocation& where,
                                            const llvm::BasicBlock& from,const llvm::BasicBlock& to,Walk& state);
+    [[nodiscard]] bool repeats(const llvm::BasicBlock& home,const llvm::BasicBlock& to);
     [[nodiscard]] std::optional<Stop> hold_over(const llvm::LoadInst& load,const llvm::Instruction& op,Walk& state);
     [[nodiscard]] Cost lines_of(const llvm::Instruction& op) const;
     void commit(llvm::LoadInst& load,const Walk& state);

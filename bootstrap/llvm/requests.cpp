@@ -18,7 +18,7 @@ using stx_priroda::Pressure;
 
 constexpr std::array<const char*,static_cast<std::size_t>(Origin::count)> origin_names{"computed","carried","enclosed"};
 constexpr std::array<const char*,static_cast<std::size_t>(Stop::count)> stop_names{
-    "birth","entry","loop","length","unequal","handler","store","call","unsafe","ordered","wide","cache","registers"};
+    "birth","entry","loop","length","unequal","repeats","handler","store","call","unsafe","ordered","wide","cache","registers"};
 
 [[nodiscard]] std::size_t octave(const Cost lead) noexcept {
     if (!lead) return 0U;
@@ -49,6 +49,43 @@ constexpr std::array<const char*,static_cast<std::size_t>(Stop::count)> stop_nam
 
 [[nodiscard]] Index live_in(const Pressure& live,const Bank bank) noexcept {
     return bank==Bank::vector?live.vector:live.integer;
+}
+
+// What reads the load, one letter each, for the table: a call argument (a),
+// a return (r), a PHI (p), a stored value (s), an address (m), a comparison
+// (c), anything else (o); upper case when the reader is in another block.
+void readers(const llvm::LoadInst& load,std::array<char,9>& out) {
+    out.fill('\0');
+    std::size_t k=0U;
+    for (const llvm::User* user : load.users()) {
+        if (k+1U>=out.size()) break;
+        const Instruction* reader=llvm::dyn_cast<Instruction>(user);
+        if (!reader) continue;
+        char c='o';
+        if (llvm::isa<llvm::CallBase>(*reader)) c='a';
+        else if (llvm::isa<llvm::ReturnInst>(*reader)) c='r';
+        else if (llvm::isa<llvm::PHINode>(*reader)) c='p';
+        else if (const llvm::StoreInst* store=llvm::dyn_cast<llvm::StoreInst>(reader)) c=(*store).getValueOperand()==&load?'s':'m';
+        else if (const llvm::LoadInst* next=llvm::dyn_cast<llvm::LoadInst>(reader)) c=(*next).getPointerOperand()==&load?'m':'o';
+        else if (llvm::isa<llvm::GetElementPtrInst>(*reader)) c='m';
+        else if (llvm::isa<llvm::CmpInst>(*reader)) c='c';
+        if ((*reader).getParent()!=load.getParent()) c=static_cast<char>(c-'a'+'A');
+        out[k++]=c;
+    }
+    if (!k) out[0]='-';
+}
+
+// Whether a reader needs the loaded value in a register fixed by others: a
+// call's operand (an argument register), a return (the result register) or
+// a PHI (the register the join holds the value in). Loaded just before such
+// a reader, the load writes that register itself. Held over a lead, the
+// register is wanted by other values in between and the value lands in
+// another one, so the reader needs a copy (docs/requests.md).
+[[nodiscard]] bool fixed_reader(const llvm::LoadInst& load) {
+    for (const llvm::User* user : load.users()) {
+        if (llvm::isa<llvm::CallBase,llvm::ReturnInst,llvm::PHINode>(user)) return true;
+    }
+    return false;
 }
 
 void raise(Pressure& live,const Bank bank) noexcept {
@@ -197,6 +234,29 @@ std::optional<Stop> Requester::passes(const llvm::LoadInst& load,const llvm::Mem
     return std::nullopt;
 }
 
+// Whether control can come back to the block above without passing the
+// load's block: around a loop, or a cycle LoopInfo does not name. Then the
+// block above runs more often than the load's, and the load would run more
+// often too (rule 11), although the load's block post-dominates it.
+bool Requester::repeats(const BasicBlock& home,const BasicBlock& to) {
+    constexpr std::size_t limit=256U;
+    between_.clear();
+    seen_.clear();
+    seen_.insert(&home);
+    for (const BasicBlock* next : llvm::successors(&to)) {
+        if (next==&to) return true;
+        if (seen_.insert(next).second) between_.push_back(next);
+    }
+    for (std::size_t k=0U;k<between_.size();++k) {
+        if (between_.size()>limit) return true;
+        for (const BasicBlock* next : llvm::successors(between_[k])) {
+            if (next==&to) return true;
+            if (seen_.insert(next).second) between_.push_back(next);
+        }
+    }
+    return false;
+}
+
 // From the start of block to the end of the block above, which is its
 // immediate dominator. Every block that control can pass through in between
 // is checked as if the load passed all of it.
@@ -204,6 +264,7 @@ std::optional<Stop> Requester::step(const llvm::LoadInst& load,const llvm::Memor
                                     const BasicBlock& from,const BasicBlock& to,Walk& state) {
     const BasicBlock& home=*load.getParent();
     if (!(*followers_).dominates(&home,&to)) return Stop::unequal;
+    if (repeats(home,to)) return Stop::repeats;
     if (from.isEHPad() || to.isEHPad()) return Stop::handler;
     const Instruction& end=*to.getTerminator();
     if (!branches(end) && !llvm::isa<llvm::InvokeInst>(end)) return Stop::handler;
@@ -229,7 +290,9 @@ std::optional<Stop> Requester::step(const llvm::LoadInst& load,const llvm::Memor
         if (&block==&to || &block==&from || !seen_.contains(&block)) continue;
         for (const Instruction& op : block) {
             if (std::optional<Stop> stop=passes(load,where,op,state,true)) return stop;
+            state.side_calls+=static_cast<Cost>(is_call(op));
         }
+        ++state.between;
     }
     return std::nullopt;
 }
@@ -408,7 +471,9 @@ void Requester::run(llvm::Function& function,Proofs& proofs,Lives& lives,const F
         // Within one stretch between calls the later schedulers order the
         // block again, so only a move across a block or a call lasts.
         const bool lasting=moves && (legal.placed || legal.through_call);
-        const bool committed=moving && lasting;
+        const bool fixed=lasting && fixed_reader(*load);
+        totals.fixed+=static_cast<Cost>(fixed);
+        const bool committed=moving && lasting && !fixed;
         ++totals.loads;
         totals.weight+=weight;
         ++totals.by_origin[at(origin)];
@@ -434,11 +499,14 @@ void Requester::run(llvm::Function& function,Proofs& proofs,Lives& lives,const F
             ++totals.local;
         }
         if (table) {
+            std::array<char,9> read{};
+            readers(*load,read);
             (*table)<<function.getName()<<'\t'<<origin_names[at(origin)]<<'\t'<<weight<<'\t'<<whole.lead<<'\t'
                     <<stop_names[at(whole.stop)]<<'\t'<<legal.lead<<'\t'<<stop_names[at(legal.stop)]<<'\t'
                     <<legal.placed<<'\t'<<static_cast<unsigned>(legal.through_call)<<'\t'<<whole.calls_passed<<'\t'
                     <<whole.calls_cleared<<'\t'<<whole.stores_passed<<'\t'<<whole.stores_cleared<<'\t'
-                    <<whole.blocks<<'\t'<<whole.unequal<<'\t'<<static_cast<unsigned>(committed)<<'\t'<<legal.peak<<'\n';
+                    <<whole.blocks<<'\t'<<whole.unequal<<'\t'<<static_cast<unsigned>(committed)<<'\t'<<legal.peak<<'\t'<<read.data()<<'\t'
+                    <<legal.between<<'\t'<<legal.side_calls<<'\n';
         }
         if (!committed) continue;
         ++totals.moved;
@@ -488,6 +556,6 @@ void print(llvm::raw_ostream& out,const Requests& data) {
        <<",\"moved\":"<<data.moved<<",\"moved_weight_x256\":"<<data.moved_weight
        <<",\"moved_blocks\":"<<data.moved_blocks<<",\"moved_calls\":"<<data.moved_calls
        <<",\"moved_carried\":"<<data.moved_carried<<",\"moved_lead\":"<<data.moved_lead
-       <<",\"speculated\":"<<data.speculated<<",\"unknown_lives\":"<<data.unknown_lives<<'}';
+       <<",\"speculated\":"<<data.speculated<<",\"fixed\":"<<data.fixed<<",\"unknown_lives\":"<<data.unknown_lives<<'}';
 }
 } // namespace stx_boot
