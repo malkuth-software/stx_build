@@ -149,3 +149,7 @@ The seed exists only on the build host and is published nowhere. `publish.sh` pr
 5. `identity <sha256>` over the preceding lines.
 
 The witness's scope is x86-64 Linux on the build host: a stage 1 built by it builds a stage 2 for x86-64 Linux, which must equal the seed's stage 2 for the same target. Nothing else is done with the witness until the `witness` module of the plan begins.
+
+## The host's glibc
+
+The seed's one stated requirement of a host is glibc at or above `glibc-minimum`, the highest `GLIBC_` symbol version any of its programs references (the Coordinator's ruling of 2026-12-24, option (a)). `install.sh` refuses a host below the floor, naming both versions, and leaves the seed unlocked. Self-containment is proven as: with the host's libstdc++ and libgcc_s unreachable and only glibc at or above the floor present, every seed tool runs, the driver's two-job paths included; `prove.sh` assembles a preprocessed `.S` file and compiles with `-save-temps` on both Linux targets every time it runs.

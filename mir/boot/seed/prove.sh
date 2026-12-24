@@ -133,6 +133,14 @@ build_assembly() {
         || fail "assembling q.S for $target"
     as_user "$seed_root/bin/clang++" "${words_c[@]}" -Werror -O2 -c -o "$work/q-$target.o" "$work/q.cpp" \
         || fail "compiling q.cpp for $target"
+    # The driver's other two-job path: -save-temps runs preprocessing,
+    # compilation and assembly as separate jobs, each a re-execution of the
+    # driver's own executable; it must run to completion.
+    step "compiling q.cpp for $target with -save-temps"
+    mkdir -p -- "$work/temps-$target" && chown "$run_uid:$run_gid" -- "$work/temps-$target" \
+        || fail "making the -save-temps directory for $target"
+    (cd "$work/temps-$target" && as_user "$seed_root/bin/clang++" "${words_c[@]}" -Werror -O2 -save-temps=cwd \
+        -c -o "$work/q-$target-temps.o" "$work/q.cpp") || fail "compiling q.cpp for $target with -save-temps"
     as_user "$seed_root/bin/clang++" "${words_l[@]}" -Werror -nostdlib++ -o "$work/q-$target" \
         "$work/q-$target.o" "$work/q-$target-asm.o" || fail "linking the assembly program for $target"
 }

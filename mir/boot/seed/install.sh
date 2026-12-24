@@ -319,6 +319,16 @@ printf '   %s\n' "${version_line%%$'\n'*}"
 step "writing seed.lock"
 bash "$here/lock.sh" --seed "$seed_root" > "$seed_root/seed.lock.part"
 mv -- "$seed_root/seed.lock.part" "$seed_root/seed.lock"
+# The seed's one stated requirement of a host: glibc at or above the floor its
+# programs reference. A host below it cannot run the seed; refuse it here.
+floor=$(sed -n 's/^glibc-minimum //p' "$seed_root/seed.lock")
+host_glibc=$(getconf GNU_LIBC_VERSION | sed -n 's/^glibc //p')
+[ -n "$floor" ] && [ -n "$host_glibc" ] || fail "cannot read the glibc floor or the host's glibc version"
+if [ "$(printf '%s\n%s\n' "$floor" "$host_glibc" | sort -V | head -n 1)" != "$floor" ]; then
+    rm -f -- "$seed_root/seed.lock"
+    fail "this host's glibc $host_glibc is below the seed's floor glibc-minimum $floor; the seed is left unlocked at $seed_root"
+fi
+printf '   host glibc %s, at or above the seed'"'"'s floor %s\n' "$host_glibc" "$floor"
 chmod -R a-w -- "$seed_root"
 grep -E '^(name|patchset|glibc-minimum|hostlib|identity) ' "$seed_root/seed.lock"
 step "installed; commit $seed_root/seed.lock as mir/boot/seed.lock, then run runtimes.sh"
