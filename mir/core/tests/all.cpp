@@ -10,6 +10,7 @@ namespace mir::core {
 
 extern const Span<const TestCase> base_tests;
 extern const Span<const TestCase> text_tests;
+extern const Span<const TestCase> simd_tests;
 extern const Span<const TestCase> test_tests;
 
 namespace {
@@ -17,6 +18,7 @@ namespace {
 const Span<const TestCase>* const all_tables[] = {
     &base_tests,
     &text_tests,
+    &simd_tests,
     &test_tests,
 };
 
