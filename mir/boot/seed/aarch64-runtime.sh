@@ -236,6 +236,14 @@ build_runtime() {
         cmake --install "$build" --component "$component" > /dev/null \
             || fail "installing the component $component failed; $build_root is left"
     done
+    # The export lists (.syms) belong to CMake's Unspecified component, which
+    # also carries files the driver does not use; take them from the build tree.
+    local syms
+    for syms in "$build"/compiler-rt/lib/aarch64-unknown-linux-gnu/*.a.syms; do
+        [ -f "$syms" ] || fail "the build made no .syms files; $build_root is left"
+        install -m 0644 -- "$syms" "$stage/lib/aarch64-unknown-linux-gnu/" \
+            || fail "cannot stage $syms; $build_root is left"
+    done
 
     # Collect exactly the driver's files from wherever the install put them.
     for name in "${installed_names[@]}"; do
