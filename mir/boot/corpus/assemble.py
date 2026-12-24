@@ -193,9 +193,10 @@ FLAG_VARIABLES: dict[str, str] = {
 
 
 def launcher(places: common.Places, kind: str) -> str:
-    """A CMake launcher list running the installed record.py for one kind of command."""
-    record: Path = places.installed / 'record.py'
-    value: str = ';'.join([sys.executable, '-I', str(record), kind, '--'])
+    """The CMake launcher for one kind of command: one wrapper script, a single path, so that a
+    project forwarding its launcher variables to a nested configure (GUI.Forms' stx package)
+    passes one word and not a list."""
+    value: str = str(places.wrappers / ('record-' + kind))
     return value
 
 
@@ -412,21 +413,22 @@ def write_wrapper(path: Path, text: str) -> None:
 
 def write_wrappers(places: common.Places) -> None:
     """The scripts the builds name, in $MIR_YARD/corpus/work/bin/:
+    record-compile, record-link  the compiler and linker launchers: record.py for that kind;
     record-ar  CMAKE_AR: the seed's llvm-ar through record.py (`archive`);
-    clang-scan-deps  CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS: the seed's clang-scan-deps launched as the
-               seed's own wrappers launch their tools (mir/boot/SEED.md, "The wrappers"), with
-               exactly PATH=/usr/bin:/bin and LD_LIBRARY_PATH naming the seed's hostlib/, so that
-               the unwrapped binary never runs against the host's C++ library."""
+    clang-scan-deps  CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS: the seed's own launcher of it
+               (mir/boot/SEED.md), so that the real binary never runs against the host's C++
+               library."""
     record: Path = places.installed / 'record.py'
     if not record.is_file():
         common.fail('no installed launcher at ' + str(record) + ': run mir/boot/corpus/install.sh first')
-    hostlib: str = str(places.seed / 'hostlib')
+    for kind in ('compile', 'link'):
+        write_wrapper(places.wrappers / ('record-' + kind),
+                      '#!/bin/sh\nexec ' + sys.executable + ' -I ' + str(record) + ' ' + kind + ' -- "$@"\n')
     write_wrapper(places.wrappers / 'record-ar',
                   '#!/bin/sh\nexec ' + sys.executable + ' -I ' + str(record) + ' archive -- '
                   + str(places.seed / 'bin' / 'llvm-ar') + ' "$@"\n')
     write_wrapper(places.wrappers / 'clang-scan-deps',
-                  '#!/bin/sh\nLD_LIBRARY_PATH=' + hostlib + ' exec /usr/bin/env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH='
-                  + hostlib + ' ' + str(places.seed / 'llvm' / 'bin' / 'clang-scan-deps') + ' "$@"\n')
+                  '#!/bin/sh\nexec ' + str(places.seed / 'bin' / 'clang-scan-deps') + ' "$@"\n')
 
 
 # ---------------------------------------------------------------------------------------------
