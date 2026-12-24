@@ -3835,8 +3835,6 @@ const PolicyRow policy_rows[] = {
      "-fsanitize=address,undefined -fno-sanitize-recover=all"},
     {PolicyPhase::instrument, policy_any_kind, policy_any_rules, policy_any_exceptions, policy_thread,
      policy_c_family, policy_any_system, policy_any_architecture, "-fsanitize=thread"},
-    {PolicyPhase::instrument, policy_mir_program, policy_any_rules, policy_any_exceptions, policy_sanitized,
-     policy_c_family | policy_asm, policy_any_system, policy_any_architecture, "-DMIR_SANITIZE=1"},
 };
 constexpr u32 policy_row_count = sizeof(policy_rows) / sizeof(policy_rows[0]);
 

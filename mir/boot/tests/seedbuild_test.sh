@@ -410,12 +410,10 @@ v2_words() {
     else
         printf 'optimization -O1 -g\n'
     fi
-    if [ "$instrument" = none ]; then
+    if [ "$instrument" = none ] || [ "$language" = asm ]; then
         printf 'instrument\n'
-    elif [ "$language" = asm ]; then
-        printf 'instrument -DMIR_SANITIZE=1\n'
     else
-        printf 'instrument -fsanitize=address,undefined -fno-sanitize-recover=all -DMIR_SANITIZE=1\n'
+        printf 'instrument -fsanitize=address,undefined -fno-sanitize-recover=all\n'
     fi
 }
 policy_same=1
