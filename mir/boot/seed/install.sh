@@ -6,15 +6,14 @@
 #
 # Copies (never links) the owner's Clang 23.1.7 cut gf2, its two runtime trees
 # and its two sysroots from the read-only tapeout into the seed directory,
-# copies into lib/ every host object the compiler loads (glibc's loader, C
-# library and mathematics library, the C++ library and the unwinder), builds
-# the static launchers of bin/ from wrapper.cpp with the seed itself, writes
-# seed.lock with lock.sh, and makes the whole seed read-only. Reads the
+# copies into lib/ the host C++ library and unwinder the compiler loads,
+# builds the static launchers of bin/ from wrapper.cpp with the seed itself,
+# writes seed.lock with lock.sh, and makes the whole seed read-only. Reads the
 # tapeout only. On failure the seed directory is left incomplete: it holds
 # install.record and no seed.lock, and the next run replaces it.
 #
-# The seed then runs on any x86-64 Linux kernel: no program of it loads
-# anything from the host.
+# The seed then needs of the host only glibc, its loader and the kernel: the
+# platform's glibc at or above the lock's glibc-minimum (SEED.md).
 set -euo pipefail
 shopt -s inherit_errexit
 umask 022
@@ -24,24 +23,18 @@ tapeout=/home/fable/tapeout
 replace=no
 here=$(cd "$(dirname "$0")" && pwd -P)
 
-# The host objects the compiler loads, copied into lib/ under their sonames.
-# The loader, the C library and the mathematics library come from one glibc
-# package and must stay one version; the loader is the one in lib/.
-lib_sonames=(ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6 libstdc++.so.6)
-glibc_sonames=(ld-linux-x86-64.so.2 libc.so.6 libm.so.6)
-loader=ld-linux-x86-64.so.2
+# The host objects the compiler loads besides glibc, copied into lib/ under
+# their sonames. glibc's loader and C library stay the platform's: they must
+# be one version, and a seed program started through a copied loader would
+# see that loader as its executable (SEED.md).
+lib_sonames=(libgcc_s.so.1 libstdc++.so.6)
+# The objects a wrapped program may load from outside the seed: glibc's.
+glibc_names=" linux-vdso.so.1 ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2 libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 "
 # The wrapped programs; each runs under its own name, which selects the driver
 # mode of clang and clang++, the flavour of lld and the personality of the
 # multi-call utilities.
 wrapped=(clang clang++ clang-scan-deps ld.lld ld64.lld lld-link llvm-ar llvm-dlltool llvm-nm
     llvm-objcopy llvm-objdump llvm-ranlib llvm-readelf llvm-symbolizer)
-# The driver run by the loader sees the loader as its executable, so it takes
-# lib/ for its install directory: from there its default resource directory
-# is lib/../lib/clang/23 and its linkers lib/ld.lld, lib/ld64.lld and
-# lib/lld-link. These links put the real resource directory and the
-# launchers there, for commands that do not name -resource-dir and --ld-path
-# themselves; the lock's words name both.
-lib_links=(clang ../llvm/lib/clang ld.lld ../bin/ld.lld ld64.lld ../bin/ld64.lld lld-link ../bin/lld-link)
 
 fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 step() { printf '== %s\n' "$*"; }
@@ -145,12 +138,11 @@ while read -r name arrow path rest; do
     fi
 done < <(env -i PATH=/usr/bin:/bin ldd "$src_llvm/bin/clang-23")
 for name in "${!host_path[@]}"; do
-    case " ${lib_sonames[*]} " in
-        *" $name "*) ;;
-        *) case ${host_path[$name]} in
-               "$src_llvm"/*) ;;
-               *) fail "bin/clang-23 loads $name from ${host_path[$name]}, which is not in the seed's lib list" ;;
-           esac ;;
+    case " ${lib_sonames[*]} " in *" $name "*) continue ;; esac
+    case $glibc_names in *" $name "*) continue ;; esac
+    case ${host_path[$name]} in
+        "$src_llvm"/*) ;;
+        *) fail "bin/clang-23 loads $name from ${host_path[$name]}, which is neither the seed's nor glibc's" ;;
     esac
 done
 
@@ -180,10 +172,6 @@ for soname in "${lib_sonames[@]}"; do
     host_version[$soname]=$(dpkg-query -W -f='${Version}' "${host_package[$soname]}")
     [ -n "${host_version[$soname]}" ] || fail "no version for ${host_package[$soname]}"
     printf '   %s -> %s (%s %s)\n' "$soname" "${host_real[$soname]}" "${host_package[$soname]}" "${host_version[$soname]}"
-done
-for soname in "${glibc_sonames[@]}"; do
-    [ "${host_package[$soname]} ${host_version[$soname]}" = "${host_package[$loader]} ${host_version[$loader]}" ] \
-        || fail "$soname comes from ${host_package[$soname]} ${host_version[$soname]}, the loader from ${host_package[$loader]} ${host_version[$loader]}"
 done
 
 # ---------------------------------------------------------------------------
@@ -239,24 +227,20 @@ if [ ! -e "$a64_lib/ld-linux-aarch64.so.1" ]; then
     ln -s aarch64-linux-gnu/ld-linux-aarch64.so.1 "$a64_lib/ld-linux-aarch64.so.1"
 fi
 
-step "copying the host objects the compiler loads into lib/"
+step "copying the host C++ library and unwinder into lib/"
 mkdir -p -- "$seed_root/lib"
 for soname in "${lib_sonames[@]}"; do
     cp -- "${host_real[$soname]}" "$seed_root/lib/$soname"
     cmp -s -- "${host_real[$soname]}" "$seed_root/lib/$soname" || fail "the copy of ${host_real[$soname]} differs"
     printf 'hostlib %s %s %s\n' "$soname" "${host_package[$soname]}" "${host_version[$soname]}" >> "$seed_root/install.record"
 done
-for ((i = 0; i < ${#lib_links[@]}; i += 2)); do
-    ln -s -- "${lib_links[i + 1]}" "$seed_root/lib/${lib_links[i]}"
-done
 
-# Runs a program of llvm/bin through the seed's own loader and objects, under
-# the name of its launcher, in an empty environment but PATH. $1: the name.
+# Runs a program of llvm/bin as its launcher will, in an environment of PATH
+# and the seed's lib/ only. $1: the name.
 seed_run() {
     local name=$1
     shift
-    env -i PATH=/usr/bin:/bin "$seed_root/lib/$loader" --library-path "$seed_root/lib" \
-        --argv0 "$seed_root/bin/$name" "$seed_root/llvm/bin/$name" "$@"
+    env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$seed_root/lib" "$seed_root/llvm/bin/$name" "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -299,27 +283,24 @@ for soname in "${lib_sonames[@]}"; do
     [ "$found" = "$soname" ] || fail "lib/$soname carries soname '$found'"
 done
 
-# Through the seed's loader every object a wrapped program loads is in the
-# seed: lib/, or llvm/lib/ by the run path. The loader lists itself and the
-# vDSO without "=>".
+# In the launchers' environment every object a wrapped program loads is the
+# seed's (lib/, or llvm/lib/ by the run path) or glibc's.
 step "checking what each wrapped program loads"
 for name in "${wrapped[@]}"; do
     real=$(realpath -e -- "$seed_root/llvm/bin/$name")
     while read -r lib arrow path rest; do
         if [ "$arrow" != "=>" ]; then
-            case $lib in
-                linux-vdso.so.1|*/"$loader") continue ;;
-            esac
             path=$lib
         fi
-        [ "$path" != "not" ] || fail "$name: $lib not found through the seed's loader"
+        [ "$path" != "not" ] || fail "$name: $lib not found in the launchers' environment"
         # The run path $ORIGIN/../lib is reported unnormalized.
         case $path in /*) path=$(realpath -m -- "$path") ;; esac
         case $path in
             "$seed_root"/llvm/lib/*|"$seed_root"/lib/*) continue ;;
         esac
-        fail "$name loads $lib from $path, outside the seed"
-    done < <(env -i PATH=/usr/bin:/bin "$seed_root/lib/$loader" --library-path "$seed_root/lib" --list "$real")
+        case $glibc_names in *" $lib "*) continue ;; esac
+        fail "$name loads $lib from $path, which is neither the seed's nor glibc's"
+    done < <(env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$seed_root/lib" ldd "$real")
 done
 
 step "starting each launcher"
