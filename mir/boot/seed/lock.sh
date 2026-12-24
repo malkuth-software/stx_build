@@ -30,6 +30,16 @@ done
 case $seed_root in /?*) ;; *) fail "the seed directory must be absolute: $seed_root" ;; esac
 cd -- "$seed_root" || fail "no seed at $seed_root"
 
+# src/ holds the source the seed's own additions are built from
+# (aarch64-runtime.sh); it is recorded like every other tree once it exists.
+source_name=llvm-runtimes-23.1.7
+if [ -d src ]; then
+    tops+=(src)
+    other_src=$(find src -mindepth 1 -maxdepth 1 ! -name "$source_name" -printf '%f ')
+    [ -z "$other_src" ] || fail "src/ holds more than $source_name ($other_src); revise the source records"
+    [ -d "src/$source_name" ] || fail "src/ exists without src/$source_name"
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
@@ -166,10 +176,47 @@ resource=$S/llvm/lib/clang/23
     || fail "missing compiler-rt builtins for x86_64-unknown-linux-gnu"
 [ -f sysroots/linux-arm64/usr/lib/gcc/aarch64-linux-gnu/13/libgcc.a ] \
     || fail "missing the AArch64 sysroot's libgcc.a"
-# The gap records below state which runtimes the seed lacks; refuse to state
-# them if the seed has changed.
-other_rt=$(find llvm/lib/clang/23/lib -mindepth 1 -maxdepth 1 ! -name x86_64-unknown-linux-gnu -printf '%f ')
-[ -z "$other_rt" ] || fail "compiler-rt exists for more than x86-64 Linux ($other_rt); revise the gap records"
+# The link and gap records below state which runtimes the seed holds; refuse
+# to state them if the seed holds compiler-rt for a target they do not know.
+other_rt=$(find llvm/lib/clang/23/lib -mindepth 1 -maxdepth 1 ! -name x86_64-unknown-linux-gnu \
+    ! -name aarch64-unknown-linux-gnu -printf '%f ')
+[ -z "$other_rt" ] || fail "compiler-rt exists for more than x86-64 and AArch64 Linux ($other_rt); revise the gap records"
+
+# The AArch64 compiler-rt, built into the seed by aarch64-runtime.sh, decides
+# by its presence the AArch64 compiler runtime and the AArch64 gap. Each group
+# of files is present whole or absent whole.
+a64_rt=llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu
+a64_builtin_files=(libclang_rt.builtins.a clang_rt.crtbegin.o clang_rt.crtend.o)
+a64_sanitizer_files=(libclang_rt.asan.a libclang_rt.asan_cxx.a libclang_rt.asan_static.a
+    libclang_rt.ubsan_standalone.a libclang_rt.ubsan_standalone_cxx.a)
+
+# Prints yes when every named file is in $a64_rt, no when none is; fails on a
+# part.
+a64_group_present() {
+    local what=$1 name present=0
+    shift
+    for name in "$@"; do
+        if [ -f "$a64_rt/$name" ]; then
+            present=$((present + 1))
+        fi
+    done
+    if [ "$present" -eq "$#" ]; then
+        printf 'yes'
+    elif [ "$present" -eq 0 ]; then
+        printf 'no'
+    else
+        fail "$a64_rt holds $present of the $# $what files; rerun aarch64-runtime.sh"
+    fi
+}
+a64_builtins=$(a64_group_present builtin "${a64_builtin_files[@]}")
+a64_sanitizers=$(a64_group_present sanitizer "${a64_sanitizer_files[@]}")
+[ "$a64_sanitizers" = no ] || [ "$a64_builtins" = yes ] \
+    || fail "$a64_rt holds the sanitizer runtimes without the builtins; rerun aarch64-runtime.sh"
+if [ "$a64_builtins" = yes ]; then
+    a64_rtlib=compiler-rt
+else
+    a64_rtlib=libgcc
+fi
 
 # The libc++ include words of one runtime tree: the directory of its
 # __config_site first when it is a separate per-target directory, then
@@ -210,7 +257,7 @@ prefix_records() {
     printf 'compile-cxx x86_64-linux -nostdinc++ %s\n' "$x64_inc"
     printf 'link-cxx x86_64-linux %s\n' "$x64_lib"
     printf 'compile aarch64-linux %s %s\n' "$a64" "$stable"
-    printf 'link aarch64-linux %s -fuse-ld=lld --rtlib=libgcc --unwindlib=none -Wl,--build-id=none\n' "$a64"
+    printf 'link aarch64-linux %s -fuse-ld=lld --rtlib=%s --unwindlib=none -Wl,--build-id=none\n' "$a64" "$a64_rtlib"
     printf 'compile-cxx aarch64-linux -nostdinc++ %s\n' "$a64_inc"
     printf 'link-cxx aarch64-linux %s\n' "$a64_lib"
     for arch in x86_64 aarch64; do
@@ -228,7 +275,11 @@ prefix_records() {
 
 gap_records() {
     local arch
-    printf 'gap aarch64-linux the seed holds no compiler-rt for aarch64-unknown-linux-gnu: links take the sysroot'\''s static libgcc.a (--rtlib=libgcc) and no sanitizer runtime exists for this target\n'
+    if [ "$a64_builtins" = no ]; then
+        printf 'gap aarch64-linux the seed holds no compiler-rt for aarch64-unknown-linux-gnu: links take the sysroot'\''s static libgcc.a (--rtlib=libgcc) and no sanitizer runtime exists for this target\n'
+    elif [ "$a64_sanitizers" = no ]; then
+        printf 'gap aarch64-linux the seed holds no sanitizer runtime for aarch64-unknown-linux-gnu\n'
+    fi
     for arch in x86_64 aarch64; do
         printf 'gap %s-macos compile and link words not yet exercised; the seed holds no SDK, compiler-rt or C++ runtime for this target; links take only MIR.Core'\''s .tbd stubs through ld64.lld\n' "$arch"
     done
@@ -253,6 +304,18 @@ prefix_records > "$work/prefix"
 gap_records > "$work/gap"
 emit_records > "$work/records"
 
+# The source record: the SHA-256 of the file and symlink records below
+# src/<name>/, in the lock's order, each with its LF.
+: > "$work/source"
+if [ -d "src/$source_name" ]; then
+    awk -v p="src/$source_name/" '
+        $1 == "file" && index($4, p) == 1 { print; next }
+        $1 == "symlink" && index($2, p) == 1 { print }
+    ' "$work/records" > "$work/source-records"
+    [ -s "$work/source-records" ] || fail "src/$source_name holds no file"
+    printf 'source %s %s\n' "$source_name" "$(sha256sum < "$work/source-records" | cut -c 1-64)" > "$work/source"
+fi
+
 {
     printf 'seed 1\n'
     printf 'name gf2-clang-23.1.7\n'
@@ -260,6 +323,7 @@ emit_records > "$work/records"
     cat "$work/runtimes"
     printf 'glibc-minimum %s\n' "$glibc"
     cat "$work/hostlib"
+    cat "$work/source"
     cat "$work/date"
     cat "$work/prefix"
     cat "$work/gap"
