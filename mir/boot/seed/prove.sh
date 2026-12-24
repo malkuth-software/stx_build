@@ -137,8 +137,6 @@ build_assembly() {
     # compilation and assembly as separate jobs, each a re-execution of the
     # driver's own executable; it must run to completion.
     step "compiling q.cpp for $target with -save-temps"
-    mkdir -p -- "$work/temps-$target" && chown "$run_uid:$run_gid" -- "$work/temps-$target" \
-        || fail "making the -save-temps directory for $target"
     (cd "$work/temps-$target" && as_user "$seed_root/bin/clang++" "${words_c[@]}" -Werror -O2 -save-temps=cwd \
         -c -o "$work/q-$target-temps.o" "$work/q.cpp") || fail "compiling q.cpp for $target with -save-temps"
     as_user "$seed_root/bin/clang++" "${words_l[@]}" -Werror -nostdlib++ -o "$work/q-$target" \
@@ -310,7 +308,10 @@ mir_proof_value:
     .section .note.GNU-stack, "", %progbits
 ASSEMBLY
 printf 'extern "C" int mir_proof_value(int n);\nint main(int argc, char **) { return mir_proof_value(argc); }\n' > "$work/q.cpp"
-chown "$run_uid:$run_gid" -- "$work" "$work/p.cpp" "$work/q.S" "$work/q.cpp"
+# The -save-temps working directories; made here, since inside the namespace
+# only builtins run (the host's coreutils load the hidden libgcc_s).
+mkdir -p -- "$work/temps-x86_64-linux" "$work/temps-aarch64-linux"
+chown "$run_uid:$run_gid" -- "$work" "$work/p.cpp" "$work/q.S" "$work/q.cpp" "$work/temps-x86_64-linux" "$work/temps-aarch64-linux"
 
 # Every path at which the loader could find a hidden object: where the
 # unwrapped compiler finds it, every entry of the loader cache for x86-64,
