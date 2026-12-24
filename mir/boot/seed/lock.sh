@@ -7,16 +7,17 @@
 #
 # Writes to standard output only, and only once the whole lock is computed;
 # a failure prints nothing there and names its cause on standard error.
-# Reads the seed; changes nothing. The date and the hostlib records come from
-# install.record, written by install.sh, so that repeated runs print the same
-# lock until the seed is installed again.
+# Reads the seed; changes nothing but asks the seed's driver which builtins
+# archive it takes for each macOS and Windows target. The date and the hostlib
+# records come from install.record, written by install.sh, so that repeated
+# runs print the same lock until the seed is installed again.
 set -euo pipefail
 shopt -s inherit_errexit
 
 seed_root=/home/fable/mir/seed
 mode=lock
 tab=$'\t'
-tops=(llvm runtimes sysroots hostlib bin)
+tops=(llvm runtimes sysroots lib bin)
 
 fail() { printf 'lock.sh: %s\n' "$*" >&2; exit 1; }
 
@@ -31,7 +32,7 @@ case $seed_root in /?*) ;; *) fail "the seed directory must be absolute: $seed_r
 cd -- "$seed_root" || fail "no seed at $seed_root"
 
 # src/ holds the source the seed's own additions are built from
-# (aarch64-runtime.sh); it is recorded like every other tree once it exists.
+# (runtimes.sh); it is recorded like every other tree once it exists.
 source_name=llvm-runtimes-23.1.7
 if [ -d src ]; then
     tops+=(src)
@@ -133,7 +134,8 @@ runtimes_records() {
 # ---------------------------------------------------------------------------
 # The minimum glibc: the highest GLIBC_ version any of the seed's own programs
 # or the shared objects they load requires, read from each ELF file's
-# version-needs section with the seed's llvm-readelf.
+# version-needs section with the seed's llvm-readelf. The glibc carried in
+# lib/ must define it.
 
 glibc_minimum() {
     local f magic
@@ -157,17 +159,37 @@ glibc_minimum() {
                 }
             }
         ' "$work/version-info" >> "$work/glibc"
-    done < <(find llvm/bin hostlib -type f -print0; find llvm/lib -maxdepth 1 -type f -print0)
+    done < <(find llvm/bin lib -type f -print0; find llvm/lib -maxdepth 1 -type f -print0)
     [ -s "$work/glibc" ] || fail "no GLIBC_ version found in any ELF file of the seed"
     LC_ALL=C sort -t . -k1,1n -k2,2n -k3,3n -u "$work/glibc" | tail -n 1
 }
 
+# Fails unless one of the carried glibc objects (the loader, libc.so.6,
+# libm.so.6) defines the version GLIBC_$1.
+glibc_carried_defines() {
+    local wanted=$1 object
+    : > "$work/libc-versions"
+    for object in lib/ld-linux-x86-64.so.2 lib/libc.so.6 lib/libm.so.6; do
+        "$seed_root/bin/llvm-readelf" --version-info "$object" >> "$work/libc-versions" \
+            || fail "llvm-readelf cannot read $object"
+    done
+    awk -v wanted="GLIBC_$wanted" '
+        /^Version definition section/ { inside = 1; next }
+        inside && (/^[^ \t]/ || /^[ \t]*$/) { inside = 0 }
+        inside && /Name:/ { for (i = 1; i <= NF; i += 1) if ($i == wanted) found = 1 }
+        END { exit found ? 0 : 1 }
+    ' "$work/libc-versions" || fail "the glibc in lib/ does not define GLIBC_$wanted, which the seed's programs need"
+}
+
 # ---------------------------------------------------------------------------
-# The command words. The program is the wrapper bin/clang (C) or bin/clang++
-# (C++). Each target has compile words and link words, because a link option
-# in a compile command is an unused argument and -Werror makes it an error;
-# the C++ library's words are separate again, for programs that use it.
-# Nothing is taken from the environment.
+# The command words. The program is the launcher bin/clang (C) or bin/clang++
+# (C++), named by the compiler and compiler-c records. Each target has compile
+# words and link words, because a link option in a compile command is an
+# unused argument and -Werror makes it an error; the C++ library's words are
+# separate again, for programs that use it. The driver runs under the seed's
+# loader and so cannot find its own directory: every record names the
+# resource directory, and every link record the linker, by --ld-path to its
+# launcher. Nothing is taken from the environment.
 
 S=$seed_root
 resource=$S/llvm/lib/clang/23
@@ -176,11 +198,38 @@ resource=$S/llvm/lib/clang/23
     || fail "missing compiler-rt builtins for x86_64-unknown-linux-gnu"
 [ -f sysroots/linux-arm64/usr/lib/gcc/aarch64-linux-gnu/13/libgcc.a ] \
     || fail "missing the AArch64 sysroot's libgcc.a"
+# The builtins archive the driver takes for each macOS and Windows target, as
+# it names it itself (runtimes.sh installs them there), and whether it is
+# present. Both macOS targets may name one universal archive.
+declare -A builtins_of builtins_present
+other_targets=(x86_64-apple-macos13 aarch64-apple-macos13 x86_64-pc-windows-msvc aarch64-pc-windows-msvc)
+known_rt=" x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu "
+for triple in "${other_targets[@]}"; do
+    archive=$("$S/bin/clang" "--target=$triple" "-resource-dir=$resource" --rtlib=compiler-rt -print-libgcc-file-name) \
+        || fail "the driver names no builtins archive for $triple"
+    case $archive in
+        "$resource"/lib/?*/?*) ;;
+        *) fail "the driver names $archive for $triple, outside $resource/lib" ;;
+    esac
+    builtins_of[$triple]=$archive
+    builtins_present[$triple]=no
+    if [ -f "$archive" ]; then
+        builtins_present[$triple]=yes
+    fi
+    relative=${archive#"$resource"/lib/}
+    known_rt="$known_rt${relative%%/*} "
+done
+
 # The link and gap records below state which runtimes the seed holds; refuse
 # to state them if the seed holds compiler-rt for a target they do not know.
-other_rt=$(find llvm/lib/clang/23/lib -mindepth 1 -maxdepth 1 ! -name x86_64-unknown-linux-gnu \
-    ! -name aarch64-unknown-linux-gnu -printf '%f ')
-[ -z "$other_rt" ] || fail "compiler-rt exists for more than x86-64 and AArch64 Linux ($other_rt); revise the gap records"
+other_rt=""
+for entry in llvm/lib/clang/23/lib/*; do
+    case $known_rt in
+        *" ${entry##*/} "*) ;;
+        *) other_rt="$other_rt${entry##*/} " ;;
+    esac
+done
+[ -z "$other_rt" ] || fail "compiler-rt exists for targets the lock does not know ($other_rt); revise the gap records"
 
 # The AArch64 compiler-rt, built into the seed by aarch64-runtime.sh, decides
 # by its presence the AArch64 compiler runtime and the AArch64 gap. Each group
@@ -246,6 +295,23 @@ stable='-Wdate-time -Werror=date-time'
 x64="--target=x86_64-unknown-linux-gnu --sysroot=$S/sysroots/linux-x64 -resource-dir=$resource"
 a64="--target=aarch64-unknown-linux-gnu --sysroot=$S/sysroots/linux-arm64 -resource-dir=$resource"
 
+# The archive word of one macOS or Windows link record: the builtins archive
+# by absolute path when the seed holds it, else nothing. $1: triple.
+builtins_word() {
+    if [ "${builtins_present[$1]}" = yes ]; then
+        printf ' %s' "${builtins_of[$1]}"
+    fi
+}
+
+# The target-free records: the programs, the dialect's warning words, and the
+# words that make embedded paths independent of where a build ran.
+compiler_records() {
+    printf 'compiler %s/bin/clang++\n' "$S"
+    printf 'compiler-c %s/bin/clang\n' "$S"
+    printf 'warnings -Wall -Wextra -Werror\n'
+    printf 'placement -ffile-compilation-dir=/mir\n'
+}
+
 prefix_records() {
     local arch x64_inc x64_lib a64_inc a64_lib
     x64_inc=$(cxx_includes runtimes/linux-x64)
@@ -253,27 +319,32 @@ prefix_records() {
     a64_inc=$(cxx_includes runtimes/linux-arm64)
     a64_lib=$(cxx_links runtimes/linux-arm64)
     printf 'compile x86_64-linux %s %s\n' "$x64" "$stable"
-    printf 'link x86_64-linux %s -fuse-ld=lld --rtlib=compiler-rt --unwindlib=none -Wl,--build-id=none\n' "$x64"
+    printf 'link x86_64-linux %s --ld-path=%s/bin/ld.lld --rtlib=compiler-rt --unwindlib=none -Wl,--build-id=none\n' "$x64" "$S"
     printf 'compile-cxx x86_64-linux -nostdinc++ %s\n' "$x64_inc"
     printf 'link-cxx x86_64-linux %s\n' "$x64_lib"
     printf 'link-sanitize x86_64-linux -fsanitize=address,undefined -fno-sanitize-recover=all -L%s/runtimes/linux-x64/lib -l:libc++abi.a -l:libunwind.a\n' "$S"
     printf 'compile aarch64-linux %s %s\n' "$a64" "$stable"
-    printf 'link aarch64-linux %s -fuse-ld=lld --rtlib=%s --unwindlib=none -Wl,--build-id=none\n' "$a64" "$a64_rtlib"
+    printf 'link aarch64-linux %s --ld-path=%s/bin/ld.lld --rtlib=%s --unwindlib=none -Wl,--build-id=none\n' "$a64" "$S" "$a64_rtlib"
     printf 'compile-cxx aarch64-linux -nostdinc++ %s\n' "$a64_inc"
     printf 'link-cxx aarch64-linux %s\n' "$a64_lib"
     if [ "$a64_sanitizers" = yes ]; then
         printf 'link-sanitize aarch64-linux -fsanitize=address,undefined -fno-sanitize-recover=all -L%s/runtimes/linux-arm64/lib -l:libc++abi.a -l:libunwind.a\n' "$S"
     fi
+    # On Mach-O and COFF -fuse-ld=lld stays beside --ld-path: it tells the
+    # driver that the linker is lld, which changes the arguments it passes.
     for arch in x86_64 aarch64; do
-        printf 'compile %s-macos --target=%s-apple-macos13 -resource-dir=%s -nostdlibinc %s\n' "$arch" "$arch" "$resource" "$stable"
-        printf 'link %s-macos --target=%s-apple-macos13 -resource-dir=%s -fuse-ld=lld -nostdlib\n' "$arch" "$arch" "$resource"
+        printf 'compile %s-macos --target=%s-apple-macos13 -resource-dir=%s %s\n' "$arch" "$arch" "$resource" "$stable"
+        printf 'link %s-macos --target=%s-apple-macos13 -resource-dir=%s --ld-path=%s/bin/ld64.lld -fuse-ld=lld -nostdlib%s\n' \
+            "$arch" "$arch" "$resource" "$S" "$(builtins_word "$arch-apple-macos13")"
     done
     # lld-link takes /Brepro, not the MinGW driver's --no-insert-timestamp;
     # the compiler stamps COFF objects with the time unless told
-    # -mno-incremental-linker-compatible.
+    # -mno-incremental-linker-compatible, and names libcmt as a default
+    # library in each object unless told -fms-omit-default-lib.
     for arch in x86_64 aarch64; do
-        printf 'compile %s-windows --target=%s-pc-windows-msvc -resource-dir=%s -nostdlibinc -mno-incremental-linker-compatible %s\n' "$arch" "$arch" "$resource" "$stable"
-        printf 'link %s-windows --target=%s-pc-windows-msvc -resource-dir=%s -fuse-ld=lld -nostdlib -Wl,/Brepro\n' "$arch" "$arch" "$resource"
+        printf 'compile %s-windows --target=%s-pc-windows-msvc -resource-dir=%s -mno-incremental-linker-compatible -fms-omit-default-lib %s\n' "$arch" "$arch" "$resource" "$stable"
+        printf 'link %s-windows --target=%s-pc-windows-msvc -resource-dir=%s --ld-path=%s/bin/lld-link -fuse-ld=lld -nostdlib -Wl,/Brepro%s\n' \
+            "$arch" "$arch" "$resource" "$S" "$(builtins_word "$arch-pc-windows-msvc")"
     done
 }
 
@@ -284,13 +355,18 @@ gap_records() {
     elif [ "$a64_sanitizers" = no ]; then
         printf 'gap aarch64-linux the seed holds no sanitizer runtime for aarch64-unknown-linux-gnu\n'
     fi
+    local held
     for arch in x86_64 aarch64; do
-        printf 'gap %s-macos compile and link words not yet exercised; the seed holds no SDK, compiler-rt or C++ runtime for this target; links take only MIR.Core'\''s .tbd stubs through ld64.lld\n' "$arch"
+        held="no compiler-rt"
+        [ "${builtins_present[$arch-apple-macos13]}" = no ] || held="compiler-rt builtins only"
+        printf 'gap %s-macos compile and link words not yet exercised; the seed holds no SDK or C++ runtime and %s for this target; links take only MIR.Core'\''s .tbd stubs through ld64.lld; ___chkstk_darwin is libSystem'\''s, not a builtin\n' "$arch" "$held"
     done
     for arch in x86_64 aarch64; do
-        printf 'gap %s-windows compile and link words not yet exercised; the seed holds no SDK, compiler-rt or C++ runtime for this target; links take only import libraries made by bin/llvm-dlltool from MIR.Core'\''s .def files, through lld-link\n' "$arch"
+        held="no compiler-rt"
+        [ "${builtins_present[$arch-pc-windows-msvc]}" = no ] || held="compiler-rt builtins only"
+        printf 'gap %s-windows compile and link words not yet exercised; the seed holds no SDK or C++ runtime and %s for this target; links take only import libraries made by bin/llvm-dlltool from MIR.Core'\''s .def files, through lld-link; __chkstk and _fltused are the MSVC runtime'\''s, not builtins\n' "$arch" "$held"
     done
-    printf 'gap host the seed'\''s own programs run only on x86-64 Linux with glibc at or above glibc-minimum\n'
+    printf 'gap host the seed'\''s own programs run only on x86-64 Linux, on the glibc loader and libraries carried in lib/\n'
 }
 
 # ---------------------------------------------------------------------------
@@ -300,10 +376,12 @@ gap_records() {
 grep '^date ' install.record > "$work/date" || fail "install.record has no date"
 [ "$(grep -c '^' "$work/date")" -eq 1 ] || fail "install.record has several dates"
 grep '^hostlib ' install.record | LC_ALL=C sort > "$work/hostlib" || fail "install.record has no hostlib records"
-[ "$(grep -c '^' "$work/hostlib")" -eq 2 ] || fail "install.record must hold two hostlib records"
+[ "$(grep -c '^' "$work/hostlib")" -eq 5 ] || fail "install.record must hold five hostlib records"
 
 runtimes_records > "$work/runtimes"
 glibc=$(glibc_minimum)
+glibc_carried_defines "$glibc"
+compiler_records > "$work/compiler"
 prefix_records > "$work/prefix"
 gap_records > "$work/gap"
 emit_records > "$work/records"
@@ -329,6 +407,7 @@ fi
     cat "$work/hostlib"
     cat "$work/source"
     cat "$work/date"
+    cat "$work/compiler"
     cat "$work/prefix"
     cat "$work/gap"
     cat "$work/records"
