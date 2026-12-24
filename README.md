@@ -17,4 +17,4 @@ The design, with the owner's words first, is `planning/DESIGN.md` on the [`stx_b
 
 Work in progress is on branches: `compiler`, `fences`, `layout`, `patches`, `registers`, `requests` and `sim`. The histories of the two earlier repositories are kept: stx_analysis is this repository's own history, and stx_priroda's comes in under `priroda/`, with its branches as `priroda/*`.
 
-Licensed under the Apache License 2.0 ([LICENSE](LICENSE)).
+Licensed under Apache-2.0 WITH LLVM-exception, the licence Clang uses ([LICENSE](LICENSE)). The exception keeps attribution requirements from reaching programs merely because compiling them embeds runtime code.
