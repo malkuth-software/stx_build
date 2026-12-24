@@ -27,6 +27,7 @@ The legal walk stops at the first of:
 | Stop | Meaning |
 |---|---|
 | unequal | the block above can run without the load's block. Rule 11: work rises above a branch only if every way out needs it, so the load's block must post-dominate the block it goes to |
+| repeats | control can come back to the block above without passing the load's block, around a loop or a cycle LoopInfo does not name. The block above then runs more often than the load's, although the load's block post-dominates it, and the load would run on every turn (rule 11) |
 | store, call | a store, call or other effect that LLVM's alias analysis (BasicAA, scoped no-alias, TBAA) cannot prove leaves the location alone |
 | unsafe | an instruction that may not return (`isGuaranteedToTransferExecutionToSuccessor`), with no proof from `isSafeToSpeculativelyExecute` that the load cannot fault above it. The proof is asked again at the final place. Where it holds, the load's UB-implying metadata is dropped |
 | ordered | a volatile or atomic access, or a fence |
@@ -57,6 +58,38 @@ A moved load holds a register from its new place to its old one. Prefetch instru
 - at every call passed, the values live across it plus one must not exceed the most live across any call of the function as it came, nor the registers the call preserves (10 integer, x19 to x28; 8 vector for values of 64 bits or less, d8 to d15; none for wider vectors). So a move never makes the function save one more preserved register at its entry.
 
 These are counts, not an interference check: the allocator can still give a held value a register the function did not otherwise save. The static counts of spills, reloads and instructions against d are the check of this price.
+
+## Readers in a fixed register
+
+A load whose reader is a call's operand, a return or a PHI is not led. Loaded beside such a reader, the load writes the register the reader fixes (an argument register, the result register, the register the join holds the value in). Held over a lead, that register is wanted by other values in between and the value lands in another one, so the reader needs a copy. The lead's own work is unchanged; the copy is added work, and so are the tails the branch folder can no longer merge once their copies differ.
+
+## Where the added instructions came from
+
+The twelve judge files were compiled by d and by d with the switch and stopped after each machine stage (`-stop-after`); instructions and COPYs were summed per function at each stage. With the repeat check in place (398 leads):
+
+| Stage | Instructions added | COPYs added |
+|---|---|---|
+| instruction selection | +237 | +237: each led value crosses a block edge and gets a virtual copy there |
+| register coalescer | −234 | −231 |
+| register assignment and rewriting | −11 | 0 |
+| branch folder (tail merging) | +55 | +6 |
+| block placement (with its tail duplication) | −30 | |
+| later passes, to the object | +6 | |
+
+After allocation the leads cost nothing: the twelve files held 8 fewer instructions than d. The excess came from the branch folder, 39 of the 55 in one function (`Verifier::visitMDNode`), and disappeared there with tail merging switched off in both builds. Copies left by the allocator were in functions whose led loads fed calls, returns or PHIs. With those loads no longer led (307 leads):
+
+| Stage | Instructions added | COPYs added |
+|---|---|---|
+| instruction selection | +214 | +204 |
+| register coalescer | −200 | −198 |
+| register assignment and rewriting | −15 | −1 |
+| branch folder | +2 | 0 |
+| block placement | −13 | |
+| later passes, to the object | −2 | |
+
+COPYs become machine moves before block placement, so the last rows count instructions only. In the objects, register-to-register moves rose by 12 with 398 leads and by 1 with 307.
+
+The loads that went missing from the objects (31 with 398 leads) were mostly the duplicates tail duplication made: with tail duplication switched off in both builds, 6 went missing instead of 30.
 
 ## What it showed
 
