@@ -2,9 +2,9 @@
 
 // Private to MIR.Core's `number` sources: the format table, the unpacked
 // form of an operand and the one rounding routine, defined in
-// number_float.cpp and shared with number_text.cpp, so that literal parsing
-// rounds through the same code as arithmetic. Nothing outside src/number_*
-// includes this header.
+// number_float.cpp, for any later number source (literal conversion, held
+// for now) to round through the same code as arithmetic. Nothing outside
+// src/number_* includes this header.
 
 #include "mir/core/number.hpp"
 

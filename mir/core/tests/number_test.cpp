@@ -1,35 +1,40 @@
-// Tests of MIR.Core module 8, `number`, first half. References, in order of
-// weight: (1) the hardware, through the records mir/core/tools/float_oracle.c
-// produced on x86-64 and AArch64, committed under tests/data; (2) Berkeley
-// TestFloat's testfloat_gen output, committed as tests/data/testfloat.txt;
-// (3) identities that hold exactly, Figueroa's theorem on innocuous double
-// rounding, and an exact integer verification of square roots; plus the
-// hand-checked hard cases of number_vectors.cpp. Fixed-width integers are
-// checked against native 64-bit arithmetic, against 256-bit arithmetic
-// written here bit by bit, and against bitwise long division.
+// Tests of MIR.Core module 8, `number`. References, in order of weight: (1)
+// the hardware and its emulations, through the records
+// mir/core/tools/float_oracle.c produced, committed under tests/data; (2)
+// Berkeley TestFloat's testfloat_gen output with -checkNaNs, committed as
+// tests/data/testfloat.txt once it is in the corpus; (3) identities that
+// hold exactly, Figueroa's theorem on innocuous double rounding, and an
+// exact integer verification of square roots; plus the hand-checked hard
+// cases of number_vectors.cpp. Fixed-width integers are checked against
+// native 64-bit arithmetic, against 256-bit arithmetic written here bit by
+// bit, and against bitwise long division; BigInt against FixedInt and
+// against q * b + r == a.
 //
-// Every reference file is read through MIR_TEST_DATA, a string literal the
-// build defines as the directory of the data files; a missing or empty file
-// is a recorded failure.
+// The witness of each format (core brief, amendment core-10):
+//
+//     format      x86-64 rules                      AArch64 rules
+//     binary16    F16C conversions (hardware)       FCVT conversions under qemu;
+//                                                   arithmetic under qemu -cpu max
+//                                                   (FEAT_FP16, an emulated witness)
+//     binary32    SSE hardware                      qemu
+//     binary64    SSE hardware                      qemu
+//     x87         x87 hardware                      (no such format)
+//     binary128   TestFloat with -checkNaNs alone   TestFloat with -checkNaNs alone
+//
+// Every format is also checked by (3). The data files are found under the
+// directory the environment variable MIR_TEST_DATA names, at
+// tests/data/<file> inside it (seedbuild delivers each declared data file
+// under its manifest-relative path); an unset variable or a missing or
+// empty file is a recorded failure. The TestFloat case checks nothing
+// unless MIR_TESTFLOAT is set.
 
 #include "mir/core/number.hpp"
 #include "mir/core/os.hpp"
 #include "mir/core/test.hpp"
 
-#ifndef MIR_TEST_DATA
-#error "number_test.cpp needs MIR_TEST_DATA, a string literal naming mir/core/tests/data"
-#endif
+#include "number_vectors.hpp"
 
 namespace mir::core {
-
-// Defined in number_vectors.cpp, declared identically there.
-struct NumberVector {
-    const char* source;
-    u8 rules;
-    const char* record;
-};
-
-extern const Span<const NumberVector> number_vectors;
 
 namespace {
 
@@ -59,17 +64,17 @@ u128 mask_128(u32 width) {
     return (u128{1} << width) - 1;
 }
 
-Text text_of(const char* string) {
+Bytes text_of(const char* string) {
     usize count = 0;
     while (string[count] != 0) {
         count += 1;
     }
-    Text text = {reinterpret_cast<const u8*>(string), count};
+    Bytes text = {reinterpret_cast<const u8*>(string), count};
     return text;
 }
 
-bool token_is(Text token, const char* expected) {
-    Text other = text_of(expected);
+bool token_is(Bytes token, const char* expected) {
+    Bytes other = text_of(expected);
     if (token.count != other.count) {
         return false;
     }
@@ -86,7 +91,7 @@ bool is_space(u8 byte) {
 }
 
 // The next space-separated token of `line` from `position`; empty at the end.
-Text next_token(Text line, usize& position) {
+Bytes next_token(Bytes line, usize& position) {
     while (position < line.count && is_space(line[position])) {
         position += 1;
     }
@@ -94,12 +99,12 @@ Text next_token(Text line, usize& position) {
     while (position < line.count && !is_space(line[position])) {
         position += 1;
     }
-    Text token = {line.data + start, position - start};
+    Bytes token = {line.data + start, position - start};
     return token;
 }
 
 // The next line of `all` from `position`, without its terminator.
-bool next_line(Text all, usize& position, Text& line) {
+bool next_line(Bytes all, usize& position, Bytes& line) {
     if (position >= all.count) {
         return false;
     }
@@ -107,7 +112,7 @@ bool next_line(Text all, usize& position, Text& line) {
     while (position < all.count && all[position] != '\n') {
         position += 1;
     }
-    Text found = {all.data + start, position - start};
+    Bytes found = {all.data + start, position - start};
     line = found;
     if (position < all.count) {
         position += 1;
@@ -117,7 +122,7 @@ bool next_line(Text all, usize& position, Text& line) {
 
 // Hexadecimal digits, either case, '.' ignored (TestFloat separates the
 // halves of wide values with it); at most 32 digits.
-bool parse_hex(Text token, u128& value) {
+bool parse_hex(Bytes token, u128& value) {
     u128 result = 0;
     u32 digits = 0;
     for (usize i = 0; i < token.count; i += 1) {
@@ -144,7 +149,7 @@ bool parse_hex(Text token, u128& value) {
     return true;
 }
 
-bool parse_decimal_small(Text token, u32& value) {
+bool parse_decimal_small(Bytes token, u32& value) {
     if (token.count == 0 || token.count > 3) {
         return false;
     }
@@ -190,6 +195,36 @@ bool load_data(Bytes path, DataFile& data) {
 void release_data(DataFile& data) {
     (void)os::unmap(data.mapping);
     (void)os::close(data.file);
+}
+
+// Appends `bytes` to path[0..length), false when it would not fit.
+bool append_path(u8 (&path)[os::path_limit], usize& length, Bytes bytes) {
+    if (bytes.count > os::path_limit - 1 - length) {
+        return false;
+    }
+    for (usize i = 0; i < bytes.count; i += 1) {
+        path[length + i] = bytes[i];
+    }
+    length += bytes.count;
+    return true;
+}
+
+// Opens and maps <MIR_TEST_DATA>/tests/data/<name>; false (nothing left
+// open) when the variable is unset, the path does not fit or the file
+// cannot be mapped.
+bool load_named_data(const char* name, DataFile& data) {
+    u8 path[os::path_limit] = {};
+    MutableBytes into = {path, os::path_limit - 1};
+    Result<usize> directory = os::environment(literal("MIR_TEST_DATA"), into);
+    if (directory.status != Status::ok) {
+        return false;
+    }
+    usize length = directory.value;
+    if (!append_path(path, length, literal("/tests/data/")) || !append_path(path, length, text_of(name))) {
+        return false;
+    }
+    Bytes full = {path, length};
+    return load_data(full, data);
 }
 
 // ---- Fixed-width integers: references -------------------------------------------------
@@ -606,11 +641,14 @@ void test_divide_u128(Test& test) {
 
 // ---- Floating point: records and their evaluation ---------------------------------
 
-enum class Operation : u8 { add, sub, mul, div, fma, sqrt, rem, cvt, rint, rintx, cmpq, cmps, toint, fromint };
-constexpr u32 operation_count = 14;
+enum class Operation : u8 {
+    add, sub, mul, div, fma, sqrt, rem, cvt, rint, rintx, cmpq, cmps, toint, fromint, minnum, maxnum, minimum, maximum, minx86, maxx86,
+};
+constexpr u32 operation_count = 20;
 
 constexpr const char* operation_names[operation_count] = {
     "add", "sub", "mul", "div", "fma", "sqrt", "rem", "cvt", "rint", "rintx", "cmpq", "cmps", "toint", "fromint",
+    "minnum", "maxnum", "minimum", "maximum", "minx86", "maxx86",
 };
 
 u32 operand_count(Operation operation) {
@@ -624,6 +662,12 @@ u32 operand_count(Operation operation) {
     case Operation::rem:
     case Operation::cmpq:
     case Operation::cmps:
+    case Operation::minnum:
+    case Operation::maxnum:
+    case Operation::minimum:
+    case Operation::maximum:
+    case Operation::minx86:
+    case Operation::maxx86:
         return 2;
     case Operation::sqrt:
     case Operation::cvt:
@@ -657,7 +701,7 @@ struct Outcome {
     u8 flags;
 };
 
-bool parse_format(Text token, FloatFormat& format) {
+bool parse_format(Bytes token, FloatFormat& format) {
     if (token.count != 1) {
         return false;
     }
@@ -671,7 +715,7 @@ bool parse_format(Text token, FloatFormat& format) {
     }
 }
 
-bool parse_mode(Text token, Rounding& rounding) {
+bool parse_mode(Bytes token, Rounding& rounding) {
     if (token_is(token, "ne")) { rounding = Rounding::nearest_even; return true; }
     if (token_is(token, "tz")) { rounding = Rounding::toward_zero; return true; }
     if (token_is(token, "up")) { rounding = Rounding::upward; return true; }
@@ -680,7 +724,7 @@ bool parse_mode(Text token, Rounding& rounding) {
     return false;
 }
 
-bool parse_operation(Text token, Operation& operation) {
+bool parse_operation(Bytes token, Operation& operation) {
     for (u32 i = 0; i < operation_count; i += 1) {
         if (token_is(token, operation_names[i])) {
             operation = static_cast<Operation>(i);
@@ -691,16 +735,16 @@ bool parse_operation(Text token, Operation& operation) {
 }
 
 // s16, s32, s64, u32, u64 and so on.
-bool parse_integer_type(Text token, u32& width, Interpret& interpret) {
+bool parse_integer_type(Bytes token, u32& width, Interpret& interpret) {
     if (token.count < 2 || (token[0] != 's' && token[0] != 'u')) {
         return false;
     }
     interpret = token[0] == 's' ? Interpret::as_signed : Interpret::as_unsigned;
-    Text digits = {token.data + 1, token.count - 1};
+    Bytes digits = {token.data + 1, token.count - 1};
     return parse_decimal_small(digits, width) && width >= 1 && width <= 128;
 }
 
-bool parse_order(Text token, FloatOrder& order) {
+bool parse_order(Bytes token, FloatOrder& order) {
     if (token_is(token, "lt")) { order = FloatOrder::less; return true; }
     if (token_is(token, "eq")) { order = FloatOrder::equal; return true; }
     if (token_is(token, "gt")) { order = FloatOrder::greater; return true; }
@@ -708,7 +752,7 @@ bool parse_order(Text token, FloatOrder& order) {
     return false;
 }
 
-bool parse_operand(Text token, bool present, u128& value) {
+bool parse_operand(Bytes token, bool present, u128& value) {
     if (!present) {
         value = 0;
         return token_is(token, "-");
@@ -717,7 +761,7 @@ bool parse_operand(Text token, bool present, u128& value) {
 }
 
 // "op format mode a b c aux result flags".
-bool parse_record(Text line, Record& record) {
+bool parse_record(Bytes line, Record& record) {
     usize position = 0;
     Record parsed = {};
     parsed.to = FloatFormat::binary16;
@@ -731,7 +775,7 @@ bool parse_record(Text line, Record& record) {
     if (!parse_operand(next_token(line, position), true, parsed.a)) return false;
     if (!parse_operand(next_token(line, position), operands >= 2, parsed.b)) return false;
     if (!parse_operand(next_token(line, position), operands >= 3, parsed.c)) return false;
-    Text aux = next_token(line, position);
+    Bytes aux = next_token(line, position);
     if (parsed.operation == Operation::cvt) {
         if (!parse_format(aux, parsed.to)) return false;
     } else if (parsed.operation == Operation::toint || parsed.operation == Operation::fromint) {
@@ -739,7 +783,7 @@ bool parse_record(Text line, Record& record) {
     } else if (!token_is(aux, "-")) {
         return false;
     }
-    Text result = next_token(line, position);
+    Bytes result = next_token(line, position);
     if (parsed.operation == Operation::cmpq || parsed.operation == Operation::cmps) {
         if (!parse_order(result, parsed.order)) return false;
     } else if (!parse_hex(result, parsed.result)) {
@@ -779,6 +823,12 @@ Outcome evaluate(const Record& record, const FloatRules& rules) {
     case Operation::cvt: return from_result(float_convert(a, record.to, rounding, rules));
     case Operation::rint: return from_result(float_round_to_integral(a, rounding, rules, false));
     case Operation::rintx: return from_result(float_round_to_integral(a, rounding, rules, true));
+    case Operation::minnum: return from_result(float_min_num(a, b, rules));
+    case Operation::maxnum: return from_result(float_max_num(a, b, rules));
+    case Operation::minimum: return from_result(float_minimum(a, b, rules));
+    case Operation::maximum: return from_result(float_maximum(a, b, rules));
+    case Operation::minx86: return from_result(float_min_x86(a, b));
+    case Operation::maxx86: return from_result(float_max_x86(a, b));
     case Operation::cmpq:
     case Operation::cmps: {
         FloatComparison comparison = record.operation == Operation::cmpq ? float_compare_quiet(a, b) : float_compare_signaling(a, b);
@@ -824,32 +874,50 @@ void check_by_operation(Test& test, const u32 (&mismatches)[operation_count]) {
     MIR_CHECK(test, mismatches[static_cast<u32>(Operation::cmps)] == 0);
     MIR_CHECK(test, mismatches[static_cast<u32>(Operation::toint)] == 0);
     MIR_CHECK(test, mismatches[static_cast<u32>(Operation::fromint)] == 0);
+    MIR_CHECK(test, mismatches[static_cast<u32>(Operation::minnum)] == 0);
+    MIR_CHECK(test, mismatches[static_cast<u32>(Operation::maxnum)] == 0);
+    MIR_CHECK(test, mismatches[static_cast<u32>(Operation::minimum)] == 0);
+    MIR_CHECK(test, mismatches[static_cast<u32>(Operation::maximum)] == 0);
+    MIR_CHECK(test, mismatches[static_cast<u32>(Operation::minx86)] == 0);
+    MIR_CHECK(test, mismatches[static_cast<u32>(Operation::maxx86)] == 0);
 }
 
 // ---- Reference (1): the hardware --------------------------------------------------------
 
-void check_oracle_file(Test& test, Bytes path, const FloatRules& rules) {
+void check_oracle_file(Test& test, const char* name, const FloatRules& rules) {
     DataFile data = {};
-    bool loaded = load_data(path, data);
+    bool loaded = load_named_data(name, data);
     MIR_CHECK(test, loaded);
     if (!loaded) {
         return;
     }
-    Text all = data.mapping.bytes;
+    Bytes all = data.mapping.bytes;
     usize position = 0;
-    Text line = {nullptr, 0};
+    Bytes line = {nullptr, 0};
     u32 records = 0;
     u32 malformed = 0;
     u32 mismatches[operation_count] = {};
     while (next_line(all, position, line)) {
         usize start = 0;
-        Text first = next_token(line, start);
+        Bytes first = next_token(line, start);
         if (first.count == 0 || first[0] == '#') {
             continue;
         }
         Record record = {};
         if (!parse_record(line, record)) {
             malformed += 1;
+            continue;
+        }
+        // The x86 oracle computes binary32 and binary64 remainders with x87
+        // FPREM1 (SSE has none), so a NaN result there follows the x87 NaN
+        // choice, not the rule of those formats: such records witness only
+        // numeric results.
+        bool x87_witness_of_nan = record.operation == Operation::rem && record.format != FloatFormat::x87_extended &&
+                                  (float_class(make_float(record.a, record.format)) == FloatClass::quiet_nan ||
+                                   float_class(make_float(record.a, record.format)) == FloatClass::signaling_nan ||
+                                   float_class(make_float(record.b, record.format)) == FloatClass::quiet_nan ||
+                                   float_class(make_float(record.b, record.format)) == FloatClass::signaling_nan);
+        if (x87_witness_of_nan) {
             continue;
         }
         records += 1;
@@ -865,11 +933,16 @@ void check_oracle_file(Test& test, Bytes path, const FloatRules& rules) {
 }
 
 void test_float_oracle_x86_64(Test& test) {
-    check_oracle_file(test, literal(MIR_TEST_DATA "/float_oracle_x86_64.txt"), float_rules_x86_64);
+    check_oracle_file(test, "float_oracle_x86_64.txt", float_rules_x86_64);
 }
 
 void test_float_oracle_aarch64(Test& test) {
-    check_oracle_file(test, literal(MIR_TEST_DATA "/float_oracle_aarch64.txt"), float_rules_aarch64);
+    check_oracle_file(test, "float_oracle_aarch64.txt", float_rules_aarch64);
+}
+
+// binary16 arithmetic under qemu -cpu max (FEAT_FP16), an emulated witness.
+void test_float_oracle_aarch64_fp16(Test& test) {
+    check_oracle_file(test, "float_oracle_aarch64_fp16.txt", float_rules_aarch64);
 }
 
 // ---- Reference (2): Berkeley TestFloat -----------------------------------------------------
@@ -878,9 +951,12 @@ void test_float_oracle_aarch64(Test& test) {
 // by a line "@ <function> <rounding> <tininess>" (function as testfloat_gen
 // names it, rounding one of rnear_even rminMag rmin rmax rnear_maxMag,
 // tininess before or after), each case "operands... result flags" in
-// testfloat_gen's hexadecimal, flags in SoftFloat's bit order. NaN results
-// are compared as NaNs (TestFloat's own NaN choice is a build option), and
-// an integer result only when `invalid` was not raised.
+// testfloat_gen's hexadecimal, flags in SoftFloat's bit order. Generated
+// with TestFloat's default 8086-SSE specialization and checked as with
+// -checkNaNs: NaN results bit for bit under that specialization's rules
+// (first NaN operand quieted, a, b, c for mulAdd, default NaN negative,
+// extF80 by the larger significand); an integer result is compared
+// only when `invalid` was not raised. Meant for binary128 alone (core-10).
 struct TestFloatBlock {
     bool valid;
     Operation operation;
@@ -894,7 +970,7 @@ struct TestFloatBlock {
     FloatRules rules;
 };
 
-bool testfloat_type(Text name, FloatFormat& format, bool& integer, u32& width, Interpret& interpret) {
+bool testfloat_type(Bytes name, FloatFormat& format, bool& integer, u32& width, Interpret& interpret) {
     integer = false;
     if (token_is(name, "f16")) { format = FloatFormat::binary16; return true; }
     if (token_is(name, "f32")) { format = FloatFormat::binary32; return true; }
@@ -910,30 +986,30 @@ bool testfloat_type(Text name, FloatFormat& format, bool& integer, u32& width, I
 }
 
 // Splits `function` at its first underscore.
-void split_name(Text function, Text& head, Text& rest) {
+void split_name(Bytes function, Bytes& head, Bytes& rest) {
     usize i = 0;
     while (i < function.count && function[i] != '_') {
         i += 1;
     }
-    Text first = {function.data, i};
+    Bytes first = {function.data, i};
     head = first;
     if (i < function.count) {
-        Text second = {function.data + i + 1, function.count - i - 1};
+        Bytes second = {function.data + i + 1, function.count - i - 1};
         rest = second;
     } else {
-        Text none = {function.data + function.count, 0};
+        Bytes none = {function.data + function.count, 0};
         rest = none;
     }
 }
 
-TestFloatBlock parse_testfloat_header(Text line) {
+TestFloatBlock parse_testfloat_header(Bytes line) {
     TestFloatBlock block = {};
     block.valid = false;
     usize position = 0;
     next_token(line, position); // "@"
-    Text function = next_token(line, position);
-    Text rounding = next_token(line, position);
-    Text tininess = next_token(line, position);
+    Bytes function = next_token(line, position);
+    Bytes rounding = next_token(line, position);
+    Bytes tininess = next_token(line, position);
     if (token_is(rounding, "rnear_even")) block.rounding = Rounding::nearest_even;
     else if (token_is(rounding, "rminMag")) block.rounding = Rounding::toward_zero;
     else if (token_is(rounding, "rmin")) block.rounding = Rounding::downward;
@@ -943,16 +1019,18 @@ TestFloatBlock parse_testfloat_header(Text line) {
     Tininess detect = Tininess::after_rounding;
     if (token_is(tininess, "before")) detect = Tininess::before_rounding;
     else if (!token_is(tininess, "after")) return block;
-    FloatRules rules = {detect, NanPropagation::first_nan_operand, NanSign::negative, FmaInfZeroNan::raise_invalid, IntegerOverflow::indefinite};
+    FloatRules rules = {detect, NanPropagation::first_nan_operand, NanPropagation::larger_significand, NanSign::negative,
+                        FmaInfZeroNan::raise_invalid, FmaNanOrder::abc, IntegerOverflow::indefinite,
+                        X87Noncanonical::pseudo_denormal_value};
     block.rules = rules;
 
-    Text head = {nullptr, 0};
-    Text rest = {nullptr, 0};
+    Bytes head = {nullptr, 0};
+    Bytes rest = {nullptr, 0};
     split_name(function, head, rest);
     bool integer = false;
     if (!testfloat_type(head, block.format, integer, block.width, block.interpret)) return block;
-    Text verb = {nullptr, 0};
-    Text tail = {nullptr, 0};
+    Bytes verb = {nullptr, 0};
+    Bytes tail = {nullptr, 0};
     split_name(rest, verb, tail);
     if (integer) {
         // <int>_to_<float>
@@ -1011,13 +1089,8 @@ u8 flags_from_softfloat(u128 flags) {
     return mapped;
 }
 
-bool is_nan_bits(u128 bits, FloatFormat format) {
-    FloatClass kind = float_class(make_float(bits, format));
-    return kind == FloatClass::quiet_nan || kind == FloatClass::signaling_nan;
-}
-
 // Returns false for a malformed case.
-bool check_testfloat_case(const TestFloatBlock& block, Text line, bool& agrees) {
+bool check_testfloat_case(const TestFloatBlock& block, Bytes line, bool& agrees) {
     usize position = 0;
     u32 operands = operand_count(block.operation);
     u128 values[3] = {0, 0, 0};
@@ -1056,28 +1129,30 @@ bool check_testfloat_case(const TestFloatBlock& block, Text line, bool& agrees) 
             agrees = agrees && outcome.bits == expected;
         }
         return true;
-    default: {
-        FloatFormat result_format = block.operation == Operation::cvt ? block.to : block.format;
-        if (is_nan_bits(expected, result_format)) {
-            agrees = agrees && is_nan_bits(outcome.bits, result_format);
-        } else {
-            agrees = agrees && outcome.bits == expected;
-        }
+    default:
+        agrees = agrees && outcome.bits == expected;
         return true;
-    }
     }
 }
 
+// Checks nothing unless MIR_TESTFLOAT is set; then a missing file is one
+// recorded failure, at the check of `loaded` below.
 void test_float_testfloat(Test& test) {
+    u8 ignored[8] = {};
+    MutableBytes into = {ignored, sizeof(ignored)};
+    Result<usize> requested = os::environment(literal("MIR_TESTFLOAT"), into);
+    if (requested.status == Status::missing) {
+        return;
+    }
     DataFile data = {};
-    bool loaded = load_data(literal(MIR_TEST_DATA "/testfloat.txt"), data);
-    MIR_CHECK(test, loaded);
+    bool loaded = load_named_data("testfloat.txt", data);
+    MIR_CHECK(test, loaded); // tests/data/testfloat.txt is missing
     if (!loaded) {
         return;
     }
-    Text all = data.mapping.bytes;
+    Bytes all = data.mapping.bytes;
     usize position = 0;
-    Text line = {nullptr, 0};
+    Bytes line = {nullptr, 0};
     TestFloatBlock block = {};
     block.valid = false;
     u32 cases = 0;
@@ -1085,7 +1160,7 @@ void test_float_testfloat(Test& test) {
     u32 mismatches[operation_count] = {};
     while (next_line(all, position, line)) {
         usize start = 0;
-        Text first = next_token(line, start);
+        Bytes first = next_token(line, start);
         if (first.count == 0 || first[0] == '#') {
             continue;
         }
@@ -1578,9 +1653,13 @@ void test_float_class_and_defaults(Test& test) {
     MIR_CHECK(test, float_default_nan(FloatFormat::x87_extended, float_rules_x86_64).bits == ((u128{0xFFFF} << 64) | (u128{0xC} << 60)));
     // The rules records as declared.
     MIR_CHECK(test, float_rules_x86_64.tininess == Tininess::after_rounding && float_rules_x86_64.propagation == NanPropagation::first_nan_operand);
-    MIR_CHECK(test, float_rules_x86_64.default_nan_sign == NanSign::negative && float_rules_x86_64.integer_overflow == IntegerOverflow::indefinite);
+    MIR_CHECK(test, float_rules_x86_64.default_nan_sign == NanSign::negative && float_rules_x86_64.int_conversion_overflow == IntegerOverflow::indefinite);
     MIR_CHECK(test, float_rules_aarch64.tininess == Tininess::before_rounding && float_rules_aarch64.propagation == NanPropagation::signaling_first);
-    MIR_CHECK(test, float_rules_aarch64.default_nan_sign == NanSign::positive && float_rules_aarch64.integer_overflow == IntegerOverflow::saturate);
+    MIR_CHECK(test, float_rules_aarch64.default_nan_sign == NanSign::positive && float_rules_aarch64.int_conversion_overflow == IntegerOverflow::saturate);
+    MIR_CHECK(test, float_rules_x86_64.x87_propagation == NanPropagation::larger_significand);
+    MIR_CHECK(test, float_rules_x86_64.fma_inf_zero_nan == FmaInfZeroNan::raise_invalid && float_rules_x86_64.fma_nan_order == FmaNanOrder::abc);
+    MIR_CHECK(test, float_rules_x86_64.x87_noncanonical == X87Noncanonical::pseudo_denormal_value);
+    MIR_CHECK(test, float_rules_aarch64.fma_inf_zero_nan == FmaInfZeroNan::raise_invalid_default_nan && float_rules_aarch64.fma_nan_order == FmaNanOrder::cab);
 }
 
 // Every binary16 value converted to the integer widths at and around every
@@ -1663,6 +1742,425 @@ void test_float_to_fixed_binary16(Test& test) {
     MIR_CHECK(test, mismatches == 0);
 }
 
+// ---- Minimum, maximum, exponents, neighbours, signs, total order ------------------------------
+
+const FloatRules* const both_rules[2] = {&float_rules_x86_64, &float_rules_aarch64};
+
+u128 sign_of(const TestFormat& f) {
+    return u128{1} << (f.width - 1);
+}
+
+// minNum, maxNum, minimum, maximum against total order, which agrees with
+// the numeric order (-0 below +0) on canonical numbers; MINSD and MAXSD
+// against the instruction's rule written out.
+void test_float_min_max(Test& test) {
+    Generator generator = {0x0B01'0008'0000'0010};
+    u32 failures[3] = {};
+    for (u32 fi = 0; fi < 5; fi += 1) {
+        const TestFormat& f = test_formats[fi];
+        for (u32 r = 0; r < 2; r += 1) {
+            const FloatRules& rules = *both_rules[r];
+            for (u32 round = 0; round < 3000; round += 1) {
+                Float a = make_float(special_float(f, generator), f.format);
+                Float b = make_float(second_float(f, a.bits, generator), f.format);
+                FloatClass ka = float_class(a);
+                FloatClass kb = float_class(b);
+                FloatResult min_num = float_min_num(a, b, rules);
+                FloatResult max_num = float_max_num(a, b, rules);
+                FloatResult minimum_value = float_minimum(a, b, rules);
+                FloatResult maximum_value = float_maximum(a, b, rules);
+                bool signaling = ka == FloatClass::signaling_nan || kb == FloatClass::signaling_nan;
+                bool agrees = true;
+                if (is_number_class(ka) && is_number_class(kb)) {
+                    i32 order = float_total_order(a, b);
+                    Float lesser = order <= 0 ? a : b;
+                    Float greater = order >= 0 ? a : b;
+                    agrees = min_num.value.bits == lesser.bits && max_num.value.bits == greater.bits;
+                    agrees = agrees && minimum_value.value.bits == lesser.bits && maximum_value.value.bits == greater.bits;
+                    agrees = agrees && (min_num.flags.bits | max_num.flags.bits | minimum_value.flags.bits | maximum_value.flags.bits) == 0;
+                } else if (ka == FloatClass::quiet_nan && is_number_class(kb)) {
+                    agrees = min_num.value.bits == b.bits && max_num.value.bits == b.bits && min_num.flags.bits == 0;
+                    agrees = agrees && is_nan_class(float_class(minimum_value.value)) && minimum_value.flags.bits == 0;
+                } else if (kb == FloatClass::quiet_nan && is_number_class(ka)) {
+                    agrees = min_num.value.bits == a.bits && max_num.value.bits == a.bits && max_num.flags.bits == 0;
+                    agrees = agrees && is_nan_class(float_class(maximum_value.value)) && maximum_value.flags.bits == 0;
+                } else if ((is_nan_class(ka) || is_nan_class(kb)) && ka != FloatClass::invalid_encoding && kb != FloatClass::invalid_encoding) {
+                    u8 expected = signaling ? float_invalid : 0;
+                    agrees = is_nan_class(float_class(min_num.value)) && min_num.flags.bits == expected;
+                    agrees = agrees && is_nan_class(float_class(minimum_value.value)) && minimum_value.flags.bits == expected;
+                }
+                if (!agrees) failures[0] += 1;
+                // MINSD/MAXSD: b unless a is strictly less (greater); b for any NaN or two zeros.
+                if (f.explicit_integer) continue; // MINSD and MAXSD have no x87 form
+                FloatResult min_x86 = float_min_x86(a, b);
+                FloatResult max_x86 = float_max_x86(a, b);
+                bool unordered = !is_number_class(ka) || !is_number_class(kb);
+                if (unordered) {
+                    bool x86 = min_x86.value.bits == b.bits && max_x86.value.bits == b.bits;
+                    x86 = x86 && min_x86.flags.bits == float_invalid && max_x86.flags.bits == float_invalid;
+                    if (!x86) failures[1] += 1;
+                } else {
+                    FloatOrder order = float_compare_quiet(a, b).order;
+                    Float expected_min = order == FloatOrder::less ? a : b;
+                    Float expected_max = order == FloatOrder::greater ? a : b;
+                    bool x86 = min_x86.value.bits == expected_min.bits && max_x86.value.bits == expected_max.bits;
+                    x86 = x86 && (min_x86.flags.bits | max_x86.flags.bits) == 0;
+                    if (!x86) failures[2] += 1;
+                }
+            }
+        }
+    }
+    MIR_CHECK(test, failures[0] == 0);
+    MIR_CHECK(test, failures[1] == 0);
+    MIR_CHECK(test, failures[2] == 0);
+}
+
+// scaleB against multiplication by an exact power of two (one rounding
+// either way), then the far ends; logB and ilogb against the binade test
+// 1 <= |a| * 2^-e < 2 done with scaleB on normal results.
+void test_float_exponents(Test& test) {
+    Generator generator = {0x0B01'0008'0000'0011};
+    u32 failures[4] = {};
+    for (u32 fi = 0; fi < 5; fi += 1) {
+        const TestFormat& f = test_formats[fi];
+        Float one = make_float(compose(f, false, static_cast<u32>(f.bias), 0), f.format);
+        Float two = make_float(compose(f, false, static_cast<u32>(f.bias) + 1, 0), f.format);
+        for (u32 r = 0; r < 2; r += 1) {
+            const FloatRules& rules = *both_rules[r];
+            for (u32 round = 0; round < 3000; round += 1) {
+                Float a = make_float(special_float(f, generator), f.format);
+                FloatClass kind = float_class(a);
+                Rounding rounding = all_roundings[round % 5];
+                i32 n = static_cast<i32>(random_below(generator, static_cast<u32>(2 * f.bias - 1))) - (f.bias - 1);
+                Float power = make_float(compose(f, false, static_cast<u32>(f.bias + n), 0), f.format);
+                FloatResult scaled = float_scale_b(a, n, rounding, rules);
+                FloatResult product = float_mul(a, power, rounding, rules);
+                if (!is_nan_class(float_class(product.value)) && !same_result(scaled, product)) failures[0] += 1;
+                FloatResult far_up = float_scale_b(a, 1 << 20, rounding, rules);
+                FloatResult far_down = float_scale_b(a, -(1 << 20), rounding, rules);
+                if (is_finite_nonzero_class(kind)) {
+                    bool ends = (far_up.flags.bits & float_overflow) != 0 && (far_down.flags.bits & float_underflow) != 0;
+                    if (!ends) failures[0] += 1;
+                }
+                Result<i32> exponent = float_ilogb(a);
+                FloatResult log = float_log_b(a, rules);
+                if (is_finite_nonzero_class(kind)) {
+                    FloatResult normalized = float_scale_b(float_abs(a), -exponent.value, Rounding::nearest_even, rules);
+                    bool binade = exponent.status == Status::ok && normalized.flags.bits == 0;
+                    binade = binade && float_compare_quiet(normalized.value, one).order != FloatOrder::less;
+                    binade = binade && float_compare_quiet(normalized.value, two).order == FloatOrder::less;
+                    FixedInt integer = fixed_from_i64(exponent.value, 32);
+                    FloatResult expected = fixed_to_float(integer, Interpret::as_signed, f.format, Rounding::nearest_even, rules);
+                    binade = binade && same_result(log, expected);
+                    if (!binade) failures[1] += 1;
+                } else if (kind == FloatClass::positive_zero || kind == FloatClass::negative_zero) {
+                    bool zero = exponent.status == Status::invalid && exponent.value == float_ilogb_zero;
+                    zero = zero && log.value.bits == (compose(f, true, f.top, 0)) && log.flags.bits == float_divide_by_zero;
+                    if (!zero) failures[2] += 1;
+                } else if (kind == FloatClass::positive_infinity || kind == FloatClass::negative_infinity) {
+                    bool infinite = exponent.status == Status::invalid && exponent.value == float_ilogb_infinity;
+                    infinite = infinite && log.value.bits == compose(f, false, f.top, 0) && log.flags.bits == 0;
+                    if (!infinite) failures[2] += 1;
+                } else if (is_nan_class(kind)) {
+                    bool nan = exponent.status == Status::invalid && exponent.value == float_ilogb_nan;
+                    nan = nan && is_nan_class(float_class(log.value));
+                    if (!nan) failures[3] += 1;
+                }
+            }
+        }
+    }
+    MIR_CHECK(test, failures[0] == 0);
+    MIR_CHECK(test, failures[1] == 0);
+    MIR_CHECK(test, failures[2] == 0);
+    MIR_CHECK(test, failures[3] == 0);
+}
+
+// For the interchange formats nextUp is the next encoding up the
+// sign-magnitude line: +x + 1, -x - 1, and -0 goes to the smallest positive
+// subnormal; nextDown the mirror. Every format: the two are inverse on
+// finite values, and quiet but for signaling NaNs.
+void test_float_next(Test& test) {
+    Generator generator = {0x0B01'0008'0000'0012};
+    u32 failures[3] = {};
+    for (u32 fi = 0; fi < 5; fi += 1) {
+        const TestFormat& f = test_formats[fi];
+        u128 sign = sign_of(f);
+        for (u32 r = 0; r < 2; r += 1) {
+            const FloatRules& rules = *both_rules[r];
+            for (u32 round = 0; round < 4000; round += 1) {
+                Float a = make_float(special_float(f, generator), f.format);
+                FloatClass kind = float_class(a);
+                FloatResult up = float_next_up(a, rules);
+                FloatResult down = float_next_down(a, rules);
+                bool finite = is_number_class(kind) && kind != FloatClass::positive_infinity && kind != FloatClass::negative_infinity;
+                if (!f.explicit_integer && is_number_class(kind)) {
+                    bool negative = (a.bits & sign) != 0;
+                    u128 magnitude = a.bits & ~sign;
+                    u128 expected_up = 0;
+                    u128 expected_down = 0;
+                    if (kind == FloatClass::positive_infinity) {
+                        expected_up = a.bits;
+                        expected_down = a.bits - 1;
+                    } else if (kind == FloatClass::negative_infinity) {
+                        expected_up = a.bits - 1;
+                        expected_down = a.bits;
+                    } else if (magnitude == 0) {
+                        expected_up = 1;
+                        expected_down = sign | 1;
+                    } else if (negative) {
+                        expected_up = a.bits - 1;
+                        expected_down = a.bits + 1;
+                    } else {
+                        expected_up = a.bits + 1;
+                        expected_down = a.bits - 1;
+                    }
+                    bool agrees = up.value.bits == expected_up && down.value.bits == expected_down;
+                    agrees = agrees && (up.flags.bits | down.flags.bits) == 0;
+                    if (!agrees) failures[0] += 1;
+                }
+                if (finite) {
+                    FloatComparison back = float_compare_quiet(float_next_down(up.value, rules).value, a);
+                    FloatComparison above = float_compare_quiet(up.value, a);
+                    bool inverse = back.order == FloatOrder::equal && above.order == FloatOrder::greater;
+                    inverse = inverse && float_compare_quiet(down.value, a).order == FloatOrder::less;
+                    if (!inverse) failures[1] += 1;
+                }
+                if (kind == FloatClass::signaling_nan) {
+                    if (up.flags.bits != float_invalid || !is_nan_class(float_class(up.value))) failures[2] += 1;
+                }
+                if (kind == FloatClass::quiet_nan) {
+                    if (up.flags.bits != 0 || !is_nan_class(float_class(up.value))) failures[2] += 1;
+                }
+            }
+        }
+    }
+    MIR_CHECK(test, failures[0] == 0);
+    MIR_CHECK(test, failures[1] == 0);
+    MIR_CHECK(test, failures[2] == 0);
+}
+
+// The sign operations touch the sign bit alone; total order is
+// antisymmetric, zero only on identical encodings, agrees with the numeric
+// order where that is strict, and puts the classes in the order of IEEE
+// 754-2019 5.10.
+void test_float_signs_and_total_order(Test& test) {
+    Generator generator = {0x0B01'0008'0000'0013};
+    u32 failures[3] = {};
+    for (u32 fi = 0; fi < 5; fi += 1) {
+        const TestFormat& f = test_formats[fi];
+        u128 sign = sign_of(f);
+        for (u32 round = 0; round < 4000; round += 1) {
+            Float a = make_float(special_float(f, generator), f.format);
+            Float b = make_float(second_float(f, a.bits, generator), f.format);
+            bool bits = float_abs(a).bits == (a.bits & ~sign) && float_negate(a).bits == (a.bits ^ sign);
+            bits = bits && float_copy_sign(a, b).bits == ((a.bits & ~sign) | (b.bits & sign));
+            bits = bits && float_negate(a).format == f.format;
+            if (!bits) failures[0] += 1;
+            i32 ab = float_total_order(a, b);
+            i32 ba = float_total_order(b, a);
+            bool order = ab == -ba && (ab == 0) == (a.bits == b.bits);
+            FloatOrder numeric = float_compare_quiet(a, b).order;
+            bool numbers = is_number_class(float_class(a)) && is_number_class(float_class(b));
+            if (numbers && numeric == FloatOrder::less) order = order && ab < 0;
+            if (numbers && numeric == FloatOrder::greater) order = order && ab > 0;
+            if (!order) failures[1] += 1;
+        }
+        // -qNaN < -sNaN < -inf < -1 < -min subnormal < -0 < +0 < +min subnormal < +1 < +inf < +sNaN < +qNaN.
+        u128 quiet = u128{1} << (f.precision - 2);
+        u128 ladder[12] = {
+            compose(f, true, f.top, quiet), compose(f, true, f.top, 1), compose(f, true, f.top, 0),
+            compose(f, true, static_cast<u32>(f.bias), 0), compose(f, true, 0, 1), compose(f, true, 0, 0),
+            compose(f, false, 0, 0), compose(f, false, 0, 1), compose(f, false, static_cast<u32>(f.bias), 0),
+            compose(f, false, f.top, 0), compose(f, false, f.top, 1), compose(f, false, f.top, quiet),
+        };
+        for (u32 i = 0; i + 1 < 12; i += 1) {
+            if (float_total_order(make_float(ladder[i], f.format), make_float(ladder[i + 1], f.format)) >= 0) failures[2] += 1;
+        }
+    }
+    MIR_CHECK(test, failures[0] == 0);
+    MIR_CHECK(test, failures[1] == 0);
+    MIR_CHECK(test, failures[2] == 0);
+}
+
+// ---- BigInt ----------------------------------------------------------------------------------
+
+// Storage for the BigInt tests, owned by them; one test runs at a time.
+constexpr u32 big_test_limbs = 4096;
+u64 big_storage_a[big_test_limbs];
+u64 big_storage_b[big_test_limbs];
+u64 big_storage_c[big_test_limbs];
+u64 big_storage_d[big_test_limbs];
+u64 big_storage_e[big_test_limbs];
+u8 big_text_storage[8192];
+
+Span<u64> storage_of(u64 (&limbs)[big_test_limbs]) {
+    Span<u64> span = {limbs, big_test_limbs};
+    return span;
+}
+
+// The two's-complement image modulo 2^128 of a BigInt known to fit.
+u128 big_twos(BigInt value) {
+    u128 magnitude = 0;
+    if (value.count >= 1) magnitude = value.limbs[0];
+    if (value.count >= 2) magnitude = magnitude | (static_cast<u128>(value.limbs[1]) << 64);
+    if (value.negative) magnitude = u128{0} - magnitude;
+    return magnitude;
+}
+
+// Exact sums, products and quotients of 64-bit values fit 128 bits, where
+// FixedInt is exact; shifts below 64 bits too.
+void test_big_against_fixed(Test& test) {
+    Generator generator = {0x0B01'0008'0000'0014};
+    u32 failures = 0;
+    for (u32 round = 0; round < 20000; round += 1) {
+        i64 x = static_cast<i64>(next_value(generator) >> (1 + random_below(generator, 63)));
+        i64 y = static_cast<i64>(next_value(generator) >> (1 + random_below(generator, 63)));
+        if ((next_value(generator) & 1) != 0) x = -x;
+        if ((next_value(generator) & 1) != 0) y = -y;
+        if (round == 0) x = -9223372036854775807 - 1;
+        if (round == 1) y = 0;
+        u64 a_limb[1] = {};
+        u64 b_limb[1] = {};
+        Span<u64> a_span = {a_limb, 1};
+        Span<u64> b_span = {b_limb, 1};
+        BigInt a = big_from_i64(x, a_span).value;
+        BigInt b = big_from_i64(y, b_span).value;
+        FixedInt fa = fixed_from_i64(x, 128);
+        FixedInt fb = fixed_from_i64(y, 128);
+        bool agrees = big_twos(big_add(a, b, storage_of(big_storage_a)).value) == fixed_add(fa, fb).bits;
+        agrees = agrees && big_twos(big_sub(a, b, storage_of(big_storage_b)).value) == fixed_sub(fa, fb).bits;
+        agrees = agrees && big_twos(big_mul(a, b, storage_of(big_storage_c)).value) == fixed_mul(fa, fb).bits;
+        i32 order = big_compare(a, b);
+        agrees = agrees && order == fixed_compare(fa, fb, Interpret::as_signed);
+        Result<BigDivision> division = big_divide(a, b, storage_of(big_storage_d), storage_of(big_storage_e), storage_of(big_storage_a));
+        if (y == 0) {
+            agrees = agrees && division.status == Status::invalid;
+        } else {
+            agrees = agrees && division.status == Status::ok;
+            agrees = agrees && big_twos(division.value.quotient) == fixed_divide(fa, fb, Interpret::as_signed).value.bits;
+            agrees = agrees && big_twos(division.value.remainder) == fixed_remainder(fa, fb, Interpret::as_signed).value.bits;
+        }
+        u32 shift = random_below(generator, 64);
+        Result<BigInt> left = big_shift_left(a, shift, storage_of(big_storage_b));
+        agrees = agrees && big_twos(left.value) == fixed_shift_left(fa, shift).value.bits;
+        Result<BigInt> right = big_shift_right(a, shift, storage_of(big_storage_c));
+        u128 magnitude = x < 0 ? u128{0} - fa.bits : fa.bits;
+        u128 shifted = magnitude >> shift;
+        agrees = agrees && big_twos(right.value) == (x < 0 ? u128{0} - shifted : shifted);
+        agrees = agrees && (right.value.count != 0 || !right.value.negative);
+        if (!agrees) failures += 1;
+    }
+    MIR_CHECK(test, failures == 0);
+}
+
+// Multi-limb values: a == q * b + r, |r| < |b|, r zero or of a's sign, q of
+// the sign a * b has; and (a + b) - b == a.
+void test_big_division_identity(Test& test) {
+    Generator generator = {0x0B01'0008'0000'0015};
+    u32 failures = 0;
+    for (u32 round = 0; round < 600; round += 1) {
+        u32 a_count = 1 + random_below(generator, 40);
+        u32 b_count = 1 + random_below(generator, a_count + 2);
+        for (u32 i = 0; i < a_count; i += 1) big_storage_a[i] = next_value(generator);
+        for (u32 i = 0; i < b_count; i += 1) big_storage_b[i] = next_value(generator) >> random_below(generator, 64);
+        if (big_storage_a[a_count - 1] == 0) big_storage_a[a_count - 1] = 1;
+        if (big_storage_b[b_count - 1] == 0) big_storage_b[b_count - 1] = 3;
+        if (round % 7 == 0) big_storage_b[b_count - 1] = ~u64{0}; // normalization shift 0
+        BigInt a = {big_storage_a, a_count, (round & 1) != 0};
+        BigInt b = {big_storage_b, b_count, (round & 2) != 0};
+        Result<BigDivision> division = big_divide(a, b, storage_of(big_storage_c), storage_of(big_storage_d), storage_of(big_storage_e));
+        bool agrees = division.status == Status::ok;
+        BigInt q = division.value.quotient;
+        BigInt r = division.value.remainder;
+        u64 product_storage[96] = {};
+        u64 sum_storage[100] = {};
+        Span<u64> product_span = {product_storage, 96};
+        Span<u64> sum_span = {sum_storage, 100};
+        BigInt product = big_mul(q, b, product_span).value;
+        BigInt back = big_add(product, r, sum_span).value;
+        agrees = agrees && big_compare(back, a) == 0;
+        agrees = agrees && big_compare_magnitude(r, b) < 0;
+        agrees = agrees && (r.count == 0 || r.negative == a.negative);
+        agrees = agrees && (q.count == 0 || q.negative == (a.negative != b.negative));
+        BigInt sum = big_add(a, b, product_span).value;
+        BigInt difference = big_sub(sum, b, sum_span).value;
+        agrees = agrees && big_compare(difference, a) == 0;
+        if (!agrees) failures += 1;
+    }
+    MIR_CHECK(test, failures == 0);
+}
+
+// 10^k from text against 10^k by repeated multiplication, and 10^k - 1 and
+// 10^k + 1 written back to text against strings built digit by digit, for
+// every k up to 2000.
+void test_big_decimal_round_trips(Test& test) {
+    u32 failures = 0;
+    u64 ten_limb[1] = {10};
+    BigInt ten = {ten_limb, 1, false};
+    u64 one_limb[1] = {1};
+    BigInt one = {one_limb, 1, false};
+    // power alternates between storages a and b.
+    big_storage_a[0] = 1;
+    BigInt power = {big_storage_a, 1, false};
+    bool in_a = true;
+    for (u32 k = 1; k <= 2000; k += 1) {
+        Span<u64> next = in_a ? storage_of(big_storage_b) : storage_of(big_storage_a);
+        power = big_mul(power, ten, next).value;
+        in_a = !in_a;
+        // "1" followed by k zeros.
+        u32 length = k + 1;
+        big_text_storage[0] = '1';
+        for (u32 i = 1; i < length; i += 1) big_text_storage[i] = '0';
+        Bytes text = {big_text_storage, length};
+        Result<BigInt> parsed = big_from_decimal(text, storage_of(big_storage_c));
+        bool agrees = parsed.status == Status::ok && big_compare(parsed.value, power) == 0;
+        // 10^k - 1 is k nines; 10^k + 1 is 1, k - 1 zeros, 1.
+        BigInt below = big_sub(power, one, storage_of(big_storage_d)).value;
+        MutableBytes out = {big_text_storage, sizeof(big_text_storage)};
+        Result<usize> written = big_to_decimal(below, out, storage_of(big_storage_e));
+        agrees = agrees && written.status == Status::ok && written.value == k;
+        for (u32 i = 0; i < k && agrees; i += 1) agrees = big_text_storage[i] == '9';
+        BigInt above = big_add(power, one, storage_of(big_storage_d)).value;
+        Result<usize> written_above = big_to_decimal(above, out, storage_of(big_storage_e));
+        agrees = agrees && written_above.status == Status::ok && written_above.value == k + 1;
+        agrees = agrees && big_text_storage[0] == '1' && big_text_storage[k] == '1';
+        for (u32 i = 1; i < k && agrees; i += 1) agrees = big_text_storage[i] == '0';
+        if (!agrees) failures += 1;
+    }
+    MIR_CHECK(test, failures == 0);
+}
+
+void test_big_decimal_syntax(Test& test) {
+    Span<u64> storage = storage_of(big_storage_a);
+    MIR_CHECK(test, big_from_decimal(literal("0"), storage).status == Status::ok && big_from_decimal(literal("0"), storage).value.count == 0);
+    Result<BigInt> minus_zero = big_from_decimal(literal("-0"), storage);
+    MIR_CHECK(test, minus_zero.status == Status::ok && minus_zero.value.count == 0 && !minus_zero.value.negative);
+    Result<BigInt> separated = big_from_decimal(literal("-18'446'744'073'709'551'616"), storage);
+    MIR_CHECK(test, separated.status == Status::ok && separated.value.count == 2 && separated.value.negative);
+    MIR_CHECK(test, separated.value.limbs[0] == 0 && separated.value.limbs[1] == 1);
+    MIR_CHECK(test, big_from_decimal(literal(""), storage).status == Status::invalid);
+    MIR_CHECK(test, big_from_decimal(literal("-"), storage).status == Status::invalid);
+    MIR_CHECK(test, big_from_decimal(literal("'1"), storage).status == Status::invalid);
+    MIR_CHECK(test, big_from_decimal(literal("1'"), storage).status == Status::invalid);
+    MIR_CHECK(test, big_from_decimal(literal("1''0"), storage).status == Status::invalid);
+    MIR_CHECK(test, big_from_decimal(literal("+1"), storage).status == Status::invalid);
+    MIR_CHECK(test, big_from_decimal(literal("1x"), storage).status == Status::invalid);
+    // Too little storage: `limit`, nothing written.
+    u64 tiny[1] = {7};
+    Span<u64> tiny_span = {tiny, 1};
+    MIR_CHECK(test, big_from_decimal(literal("123456789012345678901234567890"), tiny_span).status == Status::limit && tiny[0] == 7);
+    u64 x_limb[2] = {~u64{0}, 1};
+    BigInt x = {x_limb, 2, false};
+    MIR_CHECK(test, big_mul(x, x, tiny_span).status == Status::limit && tiny[0] == 7);
+    u8 short_text[3] = {};
+    MutableBytes short_out = {short_text, 3};
+    Result<usize> refused = big_to_decimal(x, short_out, storage_of(big_storage_b));
+    MIR_CHECK(test, refused.status == Status::limit && refused.value == 20);
+    // Division by zero.
+    Result<BigDivision> by_zero = big_divide(x, big_zero(), storage_of(big_storage_c), storage_of(big_storage_d), storage_of(big_storage_e));
+    MIR_CHECK(test, by_zero.status == Status::invalid);
+}
+
 const TestCase number_cases[] = {
     {"number_fixed_small_widths", test_fixed_small_widths},
     {"number_fixed_bounds", test_fixed_bounds},
@@ -1670,6 +2168,15 @@ const TestCase number_cases[] = {
     {"number_divide_u128", test_divide_u128},
     {"number_float_oracle_x86_64", test_float_oracle_x86_64},
     {"number_float_oracle_aarch64", test_float_oracle_aarch64},
+    {"number_float_oracle_aarch64_fp16", test_float_oracle_aarch64_fp16},
+    {"number_float_min_max", test_float_min_max},
+    {"number_float_exponents", test_float_exponents},
+    {"number_float_next", test_float_next},
+    {"number_float_signs_and_total_order", test_float_signs_and_total_order},
+    {"number_big_against_fixed", test_big_against_fixed},
+    {"number_big_division_identity", test_big_division_identity},
+    {"number_big_decimal_round_trips", test_big_decimal_round_trips},
+    {"number_big_decimal_syntax", test_big_decimal_syntax},
     {"number_float_testfloat", test_float_testfloat},
     {"number_float_vectors", test_float_vectors},
     {"number_float_identities", test_float_identities},

@@ -1,17 +1,19 @@
 #pragma once
 
 // MIR.Core module 8, `number`: two's-complement integers of any width from 1
-// to 128 bits, unsigned 128-bit division, unbounded integers in arena
-// storage, IEEE 754 arithmetic in software for binary16, binary32, binary64,
-// binary128 and the x87 80-bit extended format on integer representations
-// only, and the conversion of floating values to and from text. This is what
-// MIR's front end reads literals with and its constant evaluator and
-// optimizer fold with: every result is the bit pattern the target's hardware
-// produces in its default environment, under the rules record of that
-// target. Every function is a pure function of its arguments and of the
-// storage they borrow: no state, no host floating-point type, the same result
-// on every host. Only BigInt and the text conversions take storage, from the
-// arena they are given.
+// to 128 bits, unsigned 128-bit division, unbounded integers over
+// caller-supplied limb storage, and IEEE 754 arithmetic in software for
+// binary16, binary32, binary64, binary128 and the x87 80-bit extended format
+// on integer representations only, with per-target rules. This is what MIR's
+// constant evaluator and optimizer fold with: every result is the bit
+// pattern the target's hardware produces in its default environment, under
+// the rules record of that target. Every function is a pure function of its
+// arguments and of the storage they borrow: no state, no allocation, no host
+// floating-point type, the same result on every host. Storage comes only
+// from the caller, as plain spans, so that the module sits on any allocator.
+//
+// Conversion between decimal text and binary floating point is not here: it
+// is held while a study decides what STXlib already provides.
 //
 // Preconditions, which trap (Fault::invariant) when broken: a FixedInt has a
 // width in 1..128 and canonical bits; a Float has a format of the
@@ -21,8 +23,6 @@
 // parsed.
 
 #include "mir/core/base.hpp"
-#include "mir/core/memory.hpp"
-#include "mir/core/text.hpp"
 
 namespace mir::core {
 
@@ -322,89 +322,60 @@ enum class FloatClass : u8 { signaling_nan, quiet_nan, negative_infinity, negati
 // Inputs that size a BigInt are bounded: a value needing more than big_limb_limit limbs is `limit`.
 inline constexpr u32 big_limb_limit = 1u << 16;   // 4 Mibit
 
-// Sign and magnitude; `limbs` are little-endian u64 digits in storage of the arena that produced the
-// value, which owns it; a value stays valid until that arena is rewound past it. Canonical: no high
-// zero limb; zero has count 0 and negative false.
-// A zero's `limbs` may be null. A BigInt is a borrow: copying it copies the
+// Sign and magnitude: a view of `count` little-endian u64 limbs at `limbs`,
+// which the caller owns; the view is valid while that storage is and until
+// it is written again. Canonical: no high zero limb; zero has count 0 and
+// negative false, and its `limbs` may be null. Copying a BigInt copies the
 // view, never the digits.
 struct BigInt {
     const u64* limbs;
     u32 count;
     bool negative;
 };
+
+// Every operation writes its result into storage the caller supplies, a
+// Span<u64> of the capacity the declaration states, and returns a view of
+// it. The storage must not overlap an operand; operands may be the same
+// value. On `limit` (storage below the stated capacity, or a result above
+// big_limb_limit limbs) nothing is written and the value is zero; the
+// capacity is checked before any work.
 [[nodiscard]] BigInt big_zero();
-// One or two limbs taken from `arena` (none for zero).
-[[nodiscard]] BigInt big_from_u64(Arena& arena, u64 value);
-[[nodiscard]] BigInt big_from_i64(Arena& arena, i64 value);
+// Capacity 1 (u64, i64) or 2 (FixedInt); none for zero.
+[[nodiscard]] Result<BigInt> big_from_u64(u64 value, Span<u64> storage);
+[[nodiscard]] Result<BigInt> big_from_i64(i64 value, Span<u64> storage);
 // The value of `value` read under `interpret`.
-[[nodiscard]] BigInt big_from_fixed(Arena& arena, FixedInt value, Interpret interpret);
-// Each operation writes a new value into `arena`; operands may be any values, including the same one.
-// Operands may live in `arena` itself: results are written to fresh storage
-// and operands are never modified. On `limit` nothing stays taken from the
-// arena (it is rewound to where it was) and the value is zero.
-[[nodiscard]] Result<BigInt> big_add(Arena& arena, BigInt a, BigInt b);
-[[nodiscard]] Result<BigInt> big_sub(Arena& arena, BigInt a, BigInt b);
-// Schoolbook multiplication, O(a.count * b.count).
-[[nodiscard]] Result<BigInt> big_mul(Arena& arena, BigInt a, BigInt b);
+[[nodiscard]] Result<BigInt> big_from_fixed(FixedInt value, Interpret interpret, Span<u64> storage);
+// Capacity max(a.count, b.count) + 1.
+[[nodiscard]] Result<BigInt> big_add(BigInt a, BigInt b, Span<u64> storage);
+[[nodiscard]] Result<BigInt> big_sub(BigInt a, BigInt b, Span<u64> storage);
+// Schoolbook multiplication, O(a.count * b.count). Capacity a.count + b.count.
+[[nodiscard]] Result<BigInt> big_mul(BigInt a, BigInt b, Span<u64> storage);
 struct BigDivision { BigInt quotient; BigInt remainder; };   // truncating; remainder takes the dividend's sign
-// Knuth's algorithm D on 64-bit digits. On `invalid` both values are zero
-// and nothing stays taken.
-[[nodiscard]] Result<BigDivision> big_divide(Arena& arena, BigInt a, BigInt b);   // `invalid` for b == 0
-// The magnitude shifted left, the sign kept; `limit` as above.
-[[nodiscard]] Result<BigInt> big_shift_left(Arena& arena, BigInt a, u32 bits);
-[[nodiscard]] BigInt big_shift_right(Arena& arena, BigInt a, u32 bits);       // magnitude shift; sign kept unless zero
+// Knuth's algorithm D on 64-bit digits. Capacities: quotient a.count (at
+// least 1), remainder b.count, scratch a.count + b.count + 2 (the
+// normalized operands; its contents afterwards are unspecified). `invalid`
+// for b == 0. On failure both values are zero and nothing is written.
+[[nodiscard]] Result<BigDivision> big_divide(BigInt a, BigInt b, Span<u64> quotient_storage, Span<u64> remainder_storage,
+                                             Span<u64> scratch);
+// The magnitude shifted, the sign kept unless the result is zero.
+// Capacity a.count + bits / 64 + 1.
+[[nodiscard]] Result<BigInt> big_shift_left(BigInt a, u32 bits, Span<u64> storage);
+// Capacity a.count.
+[[nodiscard]] Result<BigInt> big_shift_right(BigInt a, u32 bits, Span<u64> storage);
 // -1, 0, 1 by value, and by magnitude.
 [[nodiscard]] i32 big_compare(BigInt a, BigInt b);
 [[nodiscard]] i32 big_compare_magnitude(BigInt a, BigInt b);
-// Decimal digits with an optional leading '-', digit separators as in text's parse_unsigned; `invalid`, `limit`.
-// An ill-formed text is `invalid` whatever its length; `limit` when the
-// value needs more than big_limb_limit limbs. "-0" is zero. On failure the
-// value is zero and nothing stays taken.
-[[nodiscard]] Result<BigInt> big_from_decimal(Arena& arena, Bytes text);
-// Writes the decimal form; `scratch` holds intermediates and is rewound before return.
-// "-" for a negative value, no leading zeros, "0" for zero; truncation as
-// the Writer's rule. `scratch` may not be the arena holding `value` unless
-// `value` was taken before the scratch's current position.
-void big_to_decimal(BigInt value, Writer& out, Arena& scratch);
-
-// ---- Floating values and text ---------------------------------------------------
-
-// A floating literal's body without sign or suffix, as C and C++ spell it: decimal
-// (digits [. digits] [e|E [+|-] digits], or . digits ...) or hexadecimal (0x|0X hexdigits [. hexdigits]
-// p|P [+|-] digits; the binary exponent is required), digit separators ' between two digits. Anything
-// else, including an empty significand, is `invalid`. The value is rounded once into `format` under
-// `rounding`; flags report inexact, overflow (the result is infinity or the largest finite value as the
-// rounding says) and underflow (tiny and inexact, tininess as the rules say).
-// The text is checked whole before any arithmetic. Exponents of any
-// length are read. `scratch` holds the exact method's intermediates and is
-// rewound before return. On `invalid` the value is +0 in `format` with no
-// flags.
-[[nodiscard]] Result<FloatResult> float_parse(Bytes text, FloatFormat format, Rounding rounding, const FloatRules& rules, Arena& scratch);
-
-// The shortest decimal significand that float_parse with nearest_even reads back to exactly `value`,
-// written as [-]d[.ddd]e(+|-)x with at least two exponent digits (e+00); among shortest candidates the
-// one nearest the exact value, ties to the even digit. Zero prints 0e+00 or -0e+00; infinities inf and
-// -inf; NaNs nan or -nan followed by (0x<payload in lower-case hex, no leading zeros>) when the payload
-// is not zero; signaling NaNs snan(...). x87 invalid encodings print as invalid(0x<all 80 bits>).
-// The payload is the fraction below the quiet bit (x87: below the integer
-// and quiet bits); a signaling NaN always has one. A negative signaling NaN
-// prints -snan(...). The exponent is written with as many digits as it
-// needs beyond two. `scratch` is rewound before return.
-void float_print_shortest(Float value, Writer& out, Arena& scratch);
-// Exactly `digits` (1..1000) significant digits in the same form, rounded from the exact value under
-// `rounding`.
-// The rounding sees the sign (upward rounds a negative value toward zero);
-// a value rounding up to the next power of ten moves the exponent. Zero
-// prints 0.000...e+00 with digits - 1 zeros after the point, as C's
-// printf("%.*e") does; non-finite values print as float_print_shortest
-// prints them. `digits` outside 1..1000 traps.
-void float_print_digits(Float value, u32 digits, Rounding rounding, Writer& out, Arena& scratch);
-// The exact hexadecimal form [-]0x1.hhhp(+|-)d with trailing zero digits dropped (no '.' when none);
-// subnormals as 0x0.hhhp<emin>; x87 values by their explicit integer bit, 0x1. or 0x0.
-// The fraction is written in ceil((p - 1) / 4) hex digits before trailing
-// zeros are dropped, its bits left-aligned; the exponent is decimal with
-// its sign. Zero prints 0x0p+0 or -0x0p+0; non-finite values as
-// float_print_shortest prints them.
-void float_print_hex(Float value, Writer& out);
+// Decimal digits with an optional leading '-', digit separators as in
+// text's parse_unsigned (an apostrophe only between two digits); `invalid`
+// for anything else, an empty text or a sign alone, whatever the length;
+// "-0" is zero. Capacity big_decimal_capacity(text.count); `limit` also when
+// the value needs more than big_limb_limit limbs.
+[[nodiscard]] u32 big_decimal_capacity(usize text_bytes);
+[[nodiscard]] Result<BigInt> big_from_decimal(Bytes text, Span<u64> storage);
+// The decimal form ("-" for a negative value, no leading zeros, "0" for
+// zero) written at the start of `out`, and its length. Scratch capacity
+// 3 * value.count + 1 limbs. `limit` when `out` is shorter than the form,
+// with the length required as the value; nothing is written then.
+[[nodiscard]] Result<usize> big_to_decimal(BigInt value, MutableBytes out, Span<u64> scratch);
 
 } // namespace mir::core

@@ -8,17 +8,9 @@
 // binary32, binary64, binary128, x87), flags as number.hpp's bits in hex
 // (invalid 01, divide by zero 02, overflow 04, underflow 08, inexact 10).
 
-#include "mir/core/base.hpp"
+#include "number_vectors.hpp"
 
 namespace mir::core {
-
-// Declared identically in number_test.cpp. `rules`: 1 x86-64, 2 AArch64,
-// 3 both.
-struct NumberVector {
-    const char* source;
-    u8 rules;
-    const char* record;
-};
 
 namespace {
 
@@ -34,6 +26,8 @@ namespace {
 #define INTEGER_CONVERSION "Out-of-range and NaN conversion to int32: x86 gives the integer indefinite 0x80000000 (Intel SDM vol. 2, CVTSD2SI); AArch64 saturates and gives 0 for NaN (Arm ARM, FPToFixed); both raise invalid only. 2^31 - 1/2 rounds to nearest even 2^31, which is out of range"
 #define REMAINDER "IEEE 754-2019, 5.3.1: remainder(x, y) = x - n*y, n nearest x/y, ties to even; 5/2 = 2.5 gives n = 2, 7/2 = 3.5 gives n = 4, 3/2 gives n = 2; a zero result has the sign of x"
 #define INVALID_ENCODING "x87 unnormal operand: invalid operation, result the QNaN floating-point indefinite (Intel SDM vol. 1, 8.2.2, unsupported formats)"
+#define X87_NAN_CHOICE "x87 NaN choice (Intel SDM vol. 1, table 4-7): of two quiet NaNs the larger significand; a quiet NaN over a signaling one, which still raises invalid"
+#define FMA_INF_ZERO "fma(0, inf, qNaN): AArch64 FPMulAdd gives the default NaN and raises invalid (Arm ARM shared pseudocode); x86 VFMADD213 propagates the quiet addend and raises invalid (to be confirmed by the oracle)"
 #define SIGNED_ZERO "IEEE 754-2019, 6.3: an exact zero sum of operands of opposite signs is +0 in every mode but roundTowardNegative, where it is -0"
 #define ROUND_INTEGRAL "IEEE 754-2019, 5.9: roundToIntegralTiesToEven(2.5) = 2, roundToIntegralTiesToAway(2.5) = 3, roundToIntegralTowardPositive(-0.5) = -0; roundToIntegralExact raises inexact, the others do not"
 
@@ -114,6 +108,11 @@ const NumberVector vectors[] = {
 
     // x87 invalid encodings.
     {INVALID_ENCODING, 1, "add x ne 3fff0000000000000001 3fff8000000000000000 - - ffffc000000000000000 01"},
+    {X87_NAN_CHOICE, 1, "add x ne 7fffc000000000000001 7fffc000000000000002 - - 7fffc000000000000002 00"},
+    {X87_NAN_CHOICE, 1, "add x ne 7fffc000000000000002 7fffc000000000000001 - - 7fffc000000000000002 00"},
+    {X87_NAN_CHOICE, 1, "add x ne 7fffa000000000000000 7fffc000000000000000 - - 7fffc000000000000000 01"},
+    {FMA_INF_ZERO, 2, "fma d ne 0000000000000000 7ff0000000000000 7ff8000000000001 - 7ff8000000000000 01"},
+    {FMA_INF_ZERO, 1, "fma d ne 0000000000000000 7ff0000000000000 7ff8000000000001 - 7ff8000000000001 01"},
 
     // Signed zeros of exact cancellation.
     {SIGNED_ZERO, 3, "add d ne 3ff0000000000000 bff0000000000000 - - 0000000000000000 00"},
@@ -139,6 +138,8 @@ const NumberVector vectors[] = {
 #undef INTEGER_CONVERSION
 #undef REMAINDER
 #undef INVALID_ENCODING
+#undef X87_NAN_CHOICE
+#undef FMA_INF_ZERO
 #undef SIGNED_ZERO
 #undef ROUND_INTEGRAL
 

@@ -27,6 +27,8 @@
  *     op format mode a b c aux [result flags]
  *
  *   op      add sub mul div fma sqrt rem cvt rint rintx cmpq cmps toint fromint
+ *           minx86 maxx86 (x86 MINSS/MINSD, MAXSS/MAXSD, a the destination),
+ *           minnum maxnum (AArch64 FMINNM, FMAXNM), minimum maximum (FMIN, FMAX)
  *   format  h s d x (binary16, binary32, binary64, x87 extended): the
  *           operands' format; for fromint the result's
  *   mode    ne tz up dn na (nearest even, toward zero, upward, downward,
@@ -41,8 +43,10 @@
  * fma is a * b + c: x86 VFMADD213 with a in the destination register,
  * AArch64 FMADD with c as the addend. rem is IEEE remainder: x87 FPREM1 on
  * x86-64 (operands loaded into the x87 unit exactly), not available on
- * AArch64. rint does not raise inexact, rintx does. binary16 is covered by
- * conversions only (F16C on x86-64; the Armv8.0 baseline has FCVT only).
+ * AArch64. rint does not raise inexact, rintx does. In the main stream
+ * binary16 is covered by conversions only (F16C on x86-64; the Armv8.0
+ * baseline has FCVT only); `generate-fp16` adds its arithmetic for FEAT_FP16
+ * under emulation (see generate_fp16).
  */
 
 #include <stdint.h>
@@ -324,6 +328,10 @@ static void generate(int count) {
         for (int n = 0; n < count; n++) emit("rem", fl, mode_ne, f, 2, "-");
         for (int n = 0; n < count; n++) emit("cmpq", fl, mode_ne, f, 2, "-");
         for (int n = 0; n < count; n++) emit("cmps", fl, mode_ne, f, 2, "-");
+        if (fl != 'x') {
+            for (int n = 0; n < count; n++) emit("minx86", fl, mode_ne, f, 2, "-");
+            for (int n = 0; n < count; n++) emit("maxx86", fl, mode_ne, f, 2, "-");
+        }
     }
     for (int n = 0; n < count; n++) emit("cvt", 'h', mode_ne, format_of('h'), 1, "s");
     for (int n = 0; n < count; n++) emit_fromint('x', mode_ne, "s16");
@@ -361,11 +369,57 @@ static void generate(int count) {
         const struct format *f = format_of(fl);
         for (int n = 0; n < count; n++) emit("cmpq", fl, mode_ne, f, 2, "-");
         for (int n = 0; n < count; n++) emit("cmps", fl, mode_ne, f, 2, "-");
+        for (int n = 0; n < count; n++) emit("minnum", fl, mode_ne, f, 2, "-");
+        for (int n = 0; n < count; n++) emit("maxnum", fl, mode_ne, f, 2, "-");
+        for (int n = 0; n < count; n++) emit("minimum", fl, mode_ne, f, 2, "-");
+        for (int n = 0; n < count; n++) emit("maximum", fl, mode_ne, f, 2, "-");
     }
     for (int n = 0; n < count; n++) emit("cvt", 'h', mode_ne, format_of('h'), 1, "s");
     for (int n = 0; n < count; n++) emit("cvt", 'h', mode_ne, format_of('h'), 1, "d");
 #else
 #error "float_oracle supports x86-64 and AArch64"
+#endif
+}
+
+/* binary16 arithmetic, for AArch64 with FEAT_FP16 (Armv8.2): beyond the
+ * Armv8.0 baseline, so it runs under `qemu-aarch64 -cpu max`, an emulated
+ * witness. The integrator commits the output of
+ *
+ *     float_oracle generate-fp16 400 | qemu-aarch64 -cpu max float_oracle
+ *
+ * as mir/core/tests/data/float_oracle_aarch64_fp16.txt. */
+static void generate_fp16(int count) {
+#if defined(__aarch64__)
+    static const char *const integers[4] = {"s32", "s64", "u32", "u64"};
+    const struct format *h = format_of('h');
+    for (int m = mode_ne; m <= mode_na; m++) {
+        if (m != mode_na) {
+            for (int n = 0; n < count; n++) emit("add", 'h', m, h, 2, "-");
+            for (int n = 0; n < count; n++) emit("sub", 'h', m, h, 2, "-");
+            for (int n = 0; n < count; n++) emit("mul", 'h', m, h, 2, "-");
+            for (int n = 0; n < count; n++) emit("div", 'h', m, h, 2, "-");
+            for (int n = 0; n < count; n++) emit("fma", 'h', m, h, 3, "-");
+            for (int n = 0; n < count; n++) emit("sqrt", 'h', m, h, 1, "-");
+            for (int n = 0; n < count; n++) emit("rintx", 'h', m, h, 1, "-");
+            for (int k = 0; k < 4; k++) {
+                for (int n = 0; n < count; n++) emit_fromint('h', m, integers[k]);
+            }
+        }
+        for (int n = 0; n < count; n++) emit("rint", 'h', m, h, 1, "-");
+        for (int k = 0; k < 4; k++) {
+            for (int n = 0; n < count; n++) emit("toint", 'h', m, h, 1, integers[k]);
+        }
+    }
+    for (int n = 0; n < count; n++) emit("cmpq", 'h', mode_ne, h, 2, "-");
+    for (int n = 0; n < count; n++) emit("cmps", 'h', mode_ne, h, 2, "-");
+    for (int n = 0; n < count; n++) emit("minnum", 'h', mode_ne, h, 2, "-");
+    for (int n = 0; n < count; n++) emit("maxnum", 'h', mode_ne, h, 2, "-");
+    for (int n = 0; n < count; n++) emit("minimum", 'h', mode_ne, h, 2, "-");
+    for (int n = 0; n < count; n++) emit("maximum", 'h', mode_ne, h, 2, "-");
+#else
+    (void)count;
+    fprintf(stderr, "float_oracle: binary16 arithmetic needs AArch64 with FEAT_FP16\n");
+    exit(2);
 #endif
 }
 
@@ -637,6 +691,12 @@ SSE_COMPARE(s_compare_signaling, "comiss", "movd", uint32_t)
 SSE_COMPARE(d_compare_quiet, "ucomisd", "movq", uint64_t)
 SSE_COMPARE(d_compare_signaling, "comisd", "movq", uint64_t)
 
+/* MINSS/MAXSS a, b: xmm0 = a (destination, first), xmm1 = b (source). */
+SSE_BINARY(s_minx86, "minss", "movd", uint32_t)
+SSE_BINARY(s_maxx86, "maxss", "movd", uint32_t)
+SSE_BINARY(d_minx86, "minsd", "movq", uint64_t)
+SSE_BINARY(d_maxx86, "maxsd", "movq", uint64_t)
+
 /* F16C: VCVTPS2PH immediate bits 0-1 the mode as in MXCSR (bit 2 clear:
  * the immediate is used); VCVTPH2PS is exact. */
 #define F16C_NARROW(name, imm)                                                              \
@@ -798,6 +858,8 @@ static struct outcome compute(const char *op, char format, int mode, u128 a, u12
     else if (strcmp(op, "rintx") == 0) out.bits = single ? s_round(a32, mode, 1) : d_round(a64, mode, 1);
     else if (strcmp(op, "cmpq") == 0) out.order = single ? s_compare_quiet(a32, b32) : d_compare_quiet(a64, b64);
     else if (strcmp(op, "cmps") == 0) out.order = single ? s_compare_signaling(a32, b32) : d_compare_signaling(a64, b64);
+    else if (strcmp(op, "minx86") == 0) out.bits = single ? s_minx86(a32, b32) : d_minx86(a64, b64);
+    else if (strcmp(op, "maxx86") == 0) out.bits = single ? s_maxx86(a32, b32) : d_maxx86(a64, b64);
     else if (strcmp(op, "toint") == 0) out.bits = single ? s_to_int(a32, integer_width(aux)) : d_to_int(a64, integer_width(aux));
     else if (strcmp(op, "fromint") == 0) out.bits = single ? int_to_s(a64, integer_width(aux)) : int_to_d(a64, integer_width(aux));
     else if (strcmp(op, "cvt") == 0) {
@@ -1047,6 +1109,164 @@ A64_COMPARE(s_compare_signaling, "fcmpe", "s", "w", uint32_t)
 A64_COMPARE(d_compare_quiet, "fcmp", "d", "x", uint64_t)
 A64_COMPARE(d_compare_signaling, "fcmpe", "d", "x", uint64_t)
 
+/* FMINNM/FMAXNM are IEEE 754-2008 minNum/maxNum; FMIN/FMAX propagate NaNs
+ * (754-2019 minimum/maximum); all order -0 below +0. */
+A64_BINARY(s_minnum, "fminnm", "s", "w", uint32_t)
+A64_BINARY(s_maxnum, "fmaxnm", "s", "w", uint32_t)
+A64_BINARY(s_minimum, "fmin", "s", "w", uint32_t)
+A64_BINARY(s_maximum, "fmax", "s", "w", uint32_t)
+A64_BINARY(d_minnum, "fminnm", "d", "x", uint64_t)
+A64_BINARY(d_maxnum, "fmaxnm", "d", "x", uint64_t)
+A64_BINARY(d_minimum, "fmin", "d", "x", uint64_t)
+A64_BINARY(d_maximum, "fmax", "d", "x", uint64_t)
+
+/* binary16 arithmetic: FEAT_FP16 instructions, enabled for the assembler
+ * by the directive at the start of each statement. */
+#define FP16 ".arch_extension fp16\n\t"
+
+#define H_BINARY(name, insn)                                                                     \
+    static uint32_t name(uint32_t a, uint32_t b) {                                              \
+        uint32_t r;                                                                             \
+        __asm__ volatile(FP16 "fmov h0, %w1\n\tfmov h1, %w2\n\t" insn " h0, h0, h1\n\tfmov %w0, h0" \
+                         : "=r"(r) : "r"(a), "r"(b) : "v0", "v1");                             \
+        return r & 0xFFFF;                                                                      \
+    }
+
+H_BINARY(h_add, "fadd")
+H_BINARY(h_sub, "fsub")
+H_BINARY(h_mul, "fmul")
+H_BINARY(h_div, "fdiv")
+H_BINARY(h_minnum, "fminnm")
+H_BINARY(h_maxnum, "fmaxnm")
+H_BINARY(h_minimum, "fmin")
+H_BINARY(h_maximum, "fmax")
+
+static uint32_t h_fma(uint32_t a, uint32_t b, uint32_t c) {
+    uint32_t r;
+    __asm__ volatile(FP16 "fmov h0, %w1\n\tfmov h1, %w2\n\tfmov h2, %w3\n\tfmadd h0, h0, h1, h2\n\tfmov %w0, h0"
+                     : "=r"(r) : "r"(a), "r"(b), "r"(c) : "v0", "v1", "v2");
+    return r & 0xFFFF;
+}
+
+#define H_UNARY(name, insn)                                                                      \
+    static uint32_t name(uint32_t a) {                                                          \
+        uint32_t r;                                                                             \
+        __asm__ volatile(FP16 "fmov h0, %w1\n\t" insn " h1, h0\n\tfmov %w0, h1"                \
+                         : "=r"(r) : "r"(a) : "v0", "v1");                                     \
+        return r & 0xFFFF;                                                                      \
+    }
+
+H_UNARY(h_sqrt, "fsqrt")
+H_UNARY(h_rintx, "frintx")
+H_UNARY(h_frintn, "frintn")
+H_UNARY(h_frinta, "frinta")
+H_UNARY(h_frintp, "frintp")
+H_UNARY(h_frintm, "frintm")
+H_UNARY(h_frintz, "frintz")
+
+#define H_COMPARE(name, insn)                                                                    \
+    static const char *name(uint32_t a, uint32_t b) {                                           \
+        uint64_t nzcv;                                                                          \
+        __asm__ volatile(FP16 "fmov h0, %w1\n\tfmov h1, %w2\n\t" insn " h0, h1\n\tmrs %0, nzcv" \
+                         : "=r"(nzcv) : "r"(a), "r"(b) : "v0", "v1", "cc");                    \
+        unsigned bits = (unsigned)(nzcv >> 28) & 15;                                            \
+        if (bits == 3) return "un";                                                             \
+        if (bits == 6) return "eq";                                                             \
+        if (bits == 8) return "lt";                                                             \
+        return "gt";                                                                            \
+    }
+
+H_COMPARE(h_compare_quiet, "fcmp")
+H_COMPARE(h_compare_signaling, "fcmpe")
+
+#define H_TO_INT(name, insn, gpr_out, type_out)                                                  \
+    static type_out name(uint32_t a) {                                                          \
+        type_out r;                                                                             \
+        __asm__ volatile(FP16 "fmov h0, %w1\n\t" insn " %" gpr_out "0, h0"                     \
+                         : "=r"(r) : "r"(a) : "v0");                                           \
+        return r;                                                                               \
+    }
+
+H_TO_INT(h_ns32, "fcvtns", "w", uint32_t)
+H_TO_INT(h_as32, "fcvtas", "w", uint32_t)
+H_TO_INT(h_ps32, "fcvtps", "w", uint32_t)
+H_TO_INT(h_ms32, "fcvtms", "w", uint32_t)
+H_TO_INT(h_zs32, "fcvtzs", "w", uint32_t)
+H_TO_INT(h_nu32, "fcvtnu", "w", uint32_t)
+H_TO_INT(h_au32, "fcvtau", "w", uint32_t)
+H_TO_INT(h_pu32, "fcvtpu", "w", uint32_t)
+H_TO_INT(h_mu32, "fcvtmu", "w", uint32_t)
+H_TO_INT(h_zu32, "fcvtzu", "w", uint32_t)
+H_TO_INT(h_ns64, "fcvtns", "x", uint64_t)
+H_TO_INT(h_as64, "fcvtas", "x", uint64_t)
+H_TO_INT(h_ps64, "fcvtps", "x", uint64_t)
+H_TO_INT(h_ms64, "fcvtms", "x", uint64_t)
+H_TO_INT(h_zs64, "fcvtzs", "x", uint64_t)
+H_TO_INT(h_nu64, "fcvtnu", "x", uint64_t)
+H_TO_INT(h_au64, "fcvtau", "x", uint64_t)
+H_TO_INT(h_pu64, "fcvtpu", "x", uint64_t)
+H_TO_INT(h_mu64, "fcvtmu", "x", uint64_t)
+H_TO_INT(h_zu64, "fcvtzu", "x", uint64_t)
+
+static uint64_t h_to_int(uint32_t a, int mode, int is_signed, int width) {
+    TO_INT_DISPATCH(h, a, mode, is_signed, width);
+}
+
+#define H_FROM_INT(name, insn, gpr_in, type_in)                                                  \
+    static uint32_t name(type_in a) {                                                           \
+        uint32_t r;                                                                             \
+        __asm__ volatile(FP16 insn " h0, %" gpr_in "1\n\tfmov %w0, h0"                         \
+                         : "=r"(r) : "r"(a) : "v0");                                           \
+        return r & 0xFFFF;                                                                      \
+    }
+
+H_FROM_INT(h_from_s32, "scvtf", "w", uint32_t)
+H_FROM_INT(h_from_u32, "ucvtf", "w", uint32_t)
+H_FROM_INT(h_from_s64, "scvtf", "x", uint64_t)
+H_FROM_INT(h_from_u64, "ucvtf", "x", uint64_t)
+
+static uint32_t h_rint(uint32_t a, int mode) {
+    switch (mode) {
+    case mode_ne: return h_frintn(a);
+    case mode_na: return h_frinta(a);
+    case mode_up: return h_frintp(a);
+    case mode_dn: return h_frintm(a);
+    default: return h_frintz(a);
+    }
+}
+
+/* Flags and rounding as for the other formats (set_mode, fp_clear and
+ * fp_flags, called by compute). */
+static struct outcome compute_fp16(const char *op, int mode, u128 wide_a, u128 wide_b, u128 wide_c, const char *aux) {
+    uint32_t a = (uint32_t)wide_a, b = (uint32_t)wide_b, c = (uint32_t)wide_c;
+    struct outcome out = {0, NULL, 0};
+    int is_signed = aux[0] == 's';
+    int width = aux[0] == '-' ? 0 : integer_width(aux);
+    if (strcmp(op, "add") == 0) out.bits = h_add(a, b);
+    else if (strcmp(op, "sub") == 0) out.bits = h_sub(a, b);
+    else if (strcmp(op, "mul") == 0) out.bits = h_mul(a, b);
+    else if (strcmp(op, "div") == 0) out.bits = h_div(a, b);
+    else if (strcmp(op, "fma") == 0) out.bits = h_fma(a, b, c);
+    else if (strcmp(op, "sqrt") == 0) out.bits = h_sqrt(a);
+    else if (strcmp(op, "rint") == 0) out.bits = h_rint(a, mode);
+    else if (strcmp(op, "rintx") == 0) out.bits = h_rintx(a);
+    else if (strcmp(op, "cmpq") == 0) out.order = h_compare_quiet(a, b);
+    else if (strcmp(op, "cmps") == 0) out.order = h_compare_signaling(a, b);
+    else if (strcmp(op, "minnum") == 0) out.bits = h_minnum(a, b);
+    else if (strcmp(op, "maxnum") == 0) out.bits = h_maxnum(a, b);
+    else if (strcmp(op, "minimum") == 0) out.bits = h_minimum(a, b);
+    else if (strcmp(op, "maximum") == 0) out.bits = h_maximum(a, b);
+    else if (strcmp(op, "toint") == 0) out.bits = h_to_int(a, mode, is_signed, width);
+    else if (strcmp(op, "fromint") == 0) {
+        if (width == 32) out.bits = is_signed ? h_from_s32(a) : h_from_u32(a);
+        else out.bits = is_signed ? h_from_s64((uint64_t)wide_a) : h_from_u64((uint64_t)wide_a);
+    } else {
+        fprintf(stderr, "float_oracle: no binary16 operation %s\n", op);
+        exit(2);
+    }
+    return out;
+}
+
 static uint32_t s_rint(uint32_t a, int mode) {
     switch (mode) {
     case mode_ne: return s_frintn(a);
@@ -1071,6 +1291,11 @@ static struct outcome compute(const char *op, char format, int mode, u128 a, u12
     struct outcome out = {0, NULL, 0};
     set_mode(mode);
     fp_clear();
+    if (format == 'h' && strcmp(op, "cvt") != 0) {
+        out = compute_fp16(op, mode, a, b, c, aux);
+        out.flags = fp_flags();
+        return out;
+    }
     int single = format == 's';
     uint32_t a32 = (uint32_t)a, b32 = (uint32_t)b, c32 = (uint32_t)c;
     uint64_t a64 = (uint64_t)a, b64 = (uint64_t)b, c64 = (uint64_t)c;
@@ -1086,6 +1311,10 @@ static struct outcome compute(const char *op, char format, int mode, u128 a, u12
     else if (strcmp(op, "rintx") == 0) out.bits = single ? s_rintx(a32) : d_rintx(a64);
     else if (strcmp(op, "cmpq") == 0) out.order = single ? s_compare_quiet(a32, b32) : d_compare_quiet(a64, b64);
     else if (strcmp(op, "cmps") == 0) out.order = single ? s_compare_signaling(a32, b32) : d_compare_signaling(a64, b64);
+    else if (strcmp(op, "minnum") == 0) out.bits = single ? s_minnum(a32, b32) : d_minnum(a64, b64);
+    else if (strcmp(op, "maxnum") == 0) out.bits = single ? s_maxnum(a32, b32) : d_maxnum(a64, b64);
+    else if (strcmp(op, "minimum") == 0) out.bits = single ? s_minimum(a32, b32) : d_minimum(a64, b64);
+    else if (strcmp(op, "maximum") == 0) out.bits = single ? s_maximum(a32, b32) : d_maximum(a64, b64);
     else if (strcmp(op, "toint") == 0) out.bits = single ? s_to_int(a32, mode, is_signed, width) : d_to_int(a64, mode, is_signed, width);
     else if (strcmp(op, "fromint") == 0) {
         if (single) {
@@ -1157,13 +1386,18 @@ static void evaluate(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "generate-fp16") == 0) {
+        printf("# float_oracle generate-fp16 %s\n", argv[2]);
+        generate_fp16(atoi(argv[2]));
+        return 0;
+    }
     if (argc == 3 && strcmp(argv[1], "generate") == 0) {
         printf("# float_oracle generate %s\n", argv[2]);
         generate(atoi(argv[2]));
         return 0;
     }
     if (argc != 1) {
-        fprintf(stderr, "usage: float_oracle generate <count> | float_oracle\n");
+        fprintf(stderr, "usage: float_oracle generate <count> | float_oracle generate-fp16 <count> | float_oracle\n");
         return 2;
     }
     evaluate();
