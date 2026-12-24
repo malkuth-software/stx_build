@@ -2,6 +2,10 @@
 
 The seed is the compiler from which MIR is reconstructed: the owner's own build of Clang 23.1.7, cut gf2, with its static C++ runtimes for x86-64 and AArch64 Linux and its Ubuntu 24.04 sysroots, copied into the yard, completed with the compiler runtimes the cut lacks, and pinned by `mir/boot/seed.lock`. It carries every shared object its programs load except glibc, and runs on any x86-64 Linux whose glibc is at least the lock's `glibc-minimum` (below, "Self-containment"). It is a test oracle and the compiler of stage 0 and stage 1; no product path of MIR runs it (plan, section 3, rule 11). Beside it stands the witness, the host's packaged GNU C++ compiler, pinned by `mir/boot/witness.lock`, which later builds a second stage 1. This file is for the integrators of every program; the scripts named here are in `mir/boot/seed/` and run only on the build host, by the MIR.Boot integrator.
 
+## The working seed and the specified seed
+
+The seed this document describes, identity `2e1ef83048dae2eeb0139188af143f71a3d5b2466d3b0ecbeb2e6159e361d181`, is the working seed: the one installed in the yard, through which every program of MIR and the part of STXlib beneath them are built today. It is not the specified seed. The owner ruled on 2026-12-24 that "the seed should always depend on clang/libc. not glibc": the specified seed, the one `seed.lock` pins for publication and the finish line names, is the compiler, its linker and its tools built statically on LLVM's own C library and libc++, depending on no part of the host's glibc. The working seed depends on the host's glibc at or above its floor, because it is the gf2 cut as it exists, dynamically linked against glibc; it stays the working seed until the specified one is built and proven, because it is what exists and everything else builds through it. The route to the specified seed, its gaps and its cost are being established (Coordinator's request of 2026-12-24); no part of that build has started.
+
 ## Layout
 
 All paths are under `/home/fable/mir/seed/` on the build host, written by `install.sh` and `runtimes.sh` and read-only afterwards (`chmod -R a-w`).
