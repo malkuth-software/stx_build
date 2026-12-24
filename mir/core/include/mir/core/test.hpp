@@ -53,9 +53,12 @@ struct TestSink {
 using TestTable = Span<const TestCase>;
 
 // Runs every test whose name contains `filter` (all when empty), in table
-// order then case order, writes one line per test ("ok name" or
-// "FAIL name file:line ...") and a summary line, and returns the number of
-// failed tests. Output is a pure function of the tables and the filter.
+// order then case order, and writes through `sink`: "ok <name>\n" for a
+// passing test; for a failing one "FAIL <name>\n", then "  at <file>:<line>\n"
+// per recorded site and "  and <n> more\n" when more failed than were
+// recorded; after all, "<passed> passed, <failed> failed\n". Returns the
+// number of failed tests. Output is a pure function of the tables and the
+// filter.
 [[nodiscard]] u32 run_tests(Span<const TestTable* const> tables, Bytes filter, TestSink sink);
 
 } // namespace mir::core
