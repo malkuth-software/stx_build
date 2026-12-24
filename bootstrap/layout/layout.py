@@ -254,11 +254,15 @@ def remap(a):
     """remap STOCK EDGES TARGET OUT: the same recorded calls on another binary's functions (TARGET,
     a table from that binary's map), matched by (name, object); calls of unmatched functions drop."""
     st=load(a[0])['functions']; e=load(a[1]); tg=load(a[2])['functions']
-    index=collections.defaultdict(list)
-    for r in tg: index[key(r)].append(r['id'])
+    # A local symbol is matched by (name, object). A global one by name alone: of a weak
+    # definition emitted in several objects the linker keeps one, not always from the same object.
+    index=collections.defaultdict(list); names=collections.defaultdict(list)
+    for r in tg:
+        index[key(r)].append(r['id'])
+        if not r['local']: names[r['name']].append(r['id'])
     to={}
     for r in st:
-        c=index.get(key(r),[])
+        c=index.get(key(r),[]) if r['local'] else names.get(r['name'],[])
         if len(c)==1: to[r['id']]=c[0]
     ent=collections.Counter(); pair=collections.Counter(); lost=0
     for f,n in e['entries']:
