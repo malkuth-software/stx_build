@@ -1,0 +1,14 @@
+program core
+
+# x includes a header of a module it does not inherit; y climbs out of its
+# view into a's by a relative include.
+
+module a
+header include/mir/core/a.hpp
+source src/a.cpp
+
+module x
+source src/x.cpp
+
+module y
+source src/y.cpp

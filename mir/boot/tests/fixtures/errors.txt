@@ -1,0 +1,213 @@
+# One case per error class of MANIFEST.md section 4. A case opens with
+#   == <error-name> <expected exit status> <seedbuild command and arguments>
+# and its body, up to the next opener, is mir/core/mir.manifest of a source
+# root made from fixtures/base. An empty body means seedbuild_test.sh makes
+# the root itself (byte-level manifests, extra files, other programs).
+# --root and --out are added by the script.
+
+== manifest-missing 2 build order
+== limit 2 build core
+== byte-order-mark 2 build core
+== bad-utf8 2 build core
+== bad-byte 2 build core
+== missing-final-lf 2 build core
+== bad-space 2 build core
+program core
+module  a
+header include/mir/core/a.hpp
+== unknown-keyword 2 build core
+program core
+modul a
+== missing-program 2 build core
+module a
+header include/mir/core/a.hpp
+== misplaced-record 2 build core
+program core
+header include/mir/core/a.hpp
+== bad-arguments 2 build core
+program core
+module a b
+== bad-name 2 build core
+program core
+module A
+== bad-path 2 build core
+program core
+module a
+source ../a.cpp
+== bad-extension 2 build core
+program core
+module a
+source src/a.txt
+== program-folder-mismatch 2 build core
+program order
+module a
+header include/mir/core/a.hpp
+== unknown-program 2 build core
+program core
+module a
+header include/mir/core/a.hpp
+parent nosuch.a
+== program-not-parent 2 build core
+program core
+module a
+header include/mir/core/a.hpp
+parent order.a
+== parent-program-invalid 2 build order
+== qualified-own-program 2 build core
+program core
+module a
+header include/mir/core/a.hpp
+module b
+header include/mir/core/b.hpp
+parent core.a
+== duplicate-name 2 build core
+program core
+module a
+header include/mir/core/a.hpp
+module a
+header include/mir/core/b.hpp
+== empty-block 2 build core
+program core
+module a
+== header-outside-interface 2 build core
+program core
+module a
+header include/a.hpp
+== source-in-include 2 build core
+program core
+module a
+source include/mir/core/a.hpp
+== link-without-os 2 build core
+program core
+module a
+header include/mir/core/a.hpp
+link os.tbd
+== path-missing 2 build core
+program core
+module a
+source src/none.cpp
+== path-not-regular 2 build core
+program core
+module a
+source src/folder.cpp
+== path-through-link 2 build core
+program core
+module a
+source linked/a.cpp
+== path-duplicate 2 build core
+program core
+module a
+source src/a.cpp
+module b
+source src/a.cpp
+== path-case-collision 2 build core
+program core
+module a
+source src/a.cpp
+source src/A.cpp
+== include-name-collision 2 build core
+program core
+tool gen
+source tools/main.cpp
+module a
+header include/mir/core/a.hpp
+module g
+generate gen -> a.hpp
+== duplicate-output 2 build core
+program core
+tool gen
+source tools/main.cpp
+module g
+generate gen -> x.cpp
+generate gen -> x.cpp
+== unknown-block 2 build core
+program core
+module a
+header include/mir/core/a.hpp
+parent nothing
+== not-a-module 2 build core
+program core
+module a
+header include/mir/core/a.hpp
+test t
+source tests/t.cpp
+uses a
+module b
+header include/mir/core/b.hpp
+parent t
+== not-a-tool 2 build core
+program core
+module a
+header include/mir/core/a.hpp
+module g
+generate a -> x.cpp
+== declared-later 2 build core
+program core
+module b
+header include/mir/core/b.hpp
+parent a
+module a
+header include/mir/core/a.hpp
+== self-parent 2 build core
+program core
+module a
+header include/mir/core/a.hpp
+parent a
+== duplicate-reference 2 build core
+program core
+module a
+header include/mir/core/a.hpp
+module b
+header include/mir/core/b.hpp
+parent a
+parent a
+== tool-not-host-buildable 2 build core
+program core
+tool w
+source tools/main.cpp when os windows
+module g
+generate w -> x.cpp
+== unsupported-target 2 test core --target x86_64-macos
+== empty-for-target 2 build core.w
+program core
+module a
+header include/mir/core/a.hpp
+source src/a.cpp
+test w
+source tests/w.cpp when os windows
+uses a
+== compile-failed 1 build core
+== outside-view 1 build core
+== generate-failed 1 build core
+== generate-output-missing 1 build core
+== generate-output-extra 1 build core
+== archive-failed 1 build core.a
+program core
+module a
+header include/mir/core/a.hpp
+source src/a.cpp
+== import-library-failed 1 build core.w --target x86_64-windows
+program core
+module c
+header include/mir/core/c.hpp
+source src/c.cpp
+link bad.def when os windows
+test w
+source tests/w.cpp
+uses c
+== link-failed 1 build core.u
+program core
+module a
+header include/mir/core/a.hpp
+source src/a.cpp
+test u
+source tests/undefined.cpp
+uses a
+== test-failed 1 test core
+program core
+module a
+header include/mir/core/a.hpp
+source src/a.cpp
+test f
+source tests/fails.cpp
+uses a
