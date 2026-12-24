@@ -106,11 +106,11 @@ def collect(places: common.Places) -> Collected:
 
 
 def check_store(places: common.Places, collected: Collected) -> None:
-    """Every digest a file, unit or mir record names must be a file in the store."""
+    """Every digest a file, unit, command or mir record names must be a file in the store."""
     absent: int = 0
     example: str = ''
     kind: bytes
-    for kind in (b'file', b'unit', b'mir'):
+    for kind in (b'file', b'unit', b'command', b'mir'):
         line: bytes
         for line in collected.lines[kind]:
             words: list[bytes] = line.split(b' ')
@@ -119,6 +119,8 @@ def check_store(places: common.Places, collected: Collected) -> None:
                 digest = common.word_text(words[1])
             elif kind == b'unit':
                 digest = common.word_text(words[5])
+            elif kind == b'command':
+                digest = common.word_text(words[2])
             else:
                 digest = common.word_text(words[2])
             if not (places.store / digest[0:2] / digest).is_file():

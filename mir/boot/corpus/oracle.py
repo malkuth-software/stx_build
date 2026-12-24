@@ -15,12 +15,12 @@ produces it again):
      without its -c, its -o <file> and its dependency-output words, plus -E -MD -MF <depfile>, in
      the configure tree; its output is kept only when the unit is rejected, as a diagnostic;
   2. the token run: the same command with -Xclang -dump-tokens -fsyntax-only -w in place of -E
-     and with no dependency output; the seed prints one token per record on standard error, which
-     is reduced to the normal form as it streams;
+     and with no dependency output; the seed prints one token per line on standard error, its
+     spelling C-escaped, which is decoded and reduced to the normal form as it streams;
   3. the answer and its .meta are written under temporary names and renamed, the .meta last, so a
      .meta names a complete answer.
-A unit the seed rejects (either run exits non-zero, times out, or the dump does not end in the eof
-token) gets a .meta with `result rejected <reason>` and its diagnostics in <key>.diag, never
+A unit the seed rejects (either run exits non-zero, times out, the dump does not end in the eof
+record, or a dump line is malformed or ambiguous) gets a .meta with `result rejected <reason>` and its diagnostics in <key>.diag, never
 silence. The exit status is 0 when every unit was accepted, 1 when any was rejected.
 """
 from __future__ import annotations
@@ -40,15 +40,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import corpus_common as common  # noqa: E402
 
 RUN_SECONDS: int = 1800
-RECORD_LIMIT: int = 16 * 1024 * 1024
 DIAGNOSTIC_LIMIT: int = 1024 * 1024
-# A record's kind is clang's token name: a word such as identifier, l_paren or a keyword's own
-# spelling (_Bool, char16_t, __attribute).
-RECORD_START: re.Pattern[bytes] = re.compile(rb'^([A-Za-z_][A-Za-z0-9_]*) \'')
-ANNOTATION: re.Pattern[bytes] = re.compile(rb'^(annot_[a-z_]+)\t')
-FLAGS: re.Pattern[bytes] = re.compile(
-    rb'(?: \[(?:StartOfLine|LeadingSpace|ExpandDisabled)\])*(?: \[UnClean=\'.*\'\])?', re.DOTALL)
-LOCATION: bytes = b'\tLoc=<'
+# One token record of the seed's dump, one line each (a newline inside a token is escaped):
+# <kind> <spaces> '<escaped spelling>' <spaces> Loc=<...> [flags]. The kind is clang's token name
+# (identifier, l_paren, a keyword's own spelling such as _Bool). The spelling runs from the first
+# quote after the kind to the leftmost quote followed by spaces and `Loc=<`: the non-greedy group.
+RECORD: re.Pattern[bytes] = re.compile(rb"^(\S+)[ \t]+'(.*?)'[ \t]+Loc=<")
+SPLIT_MARK: re.Pattern[bytes] = re.compile(rb"'[ \t]+Loc=<")
+EOF_RECORD: re.Pattern[bytes] = re.compile(rb"^eof[ \t]+''")
+ANNOTATION: re.Pattern[bytes] = re.compile(rb"^(annot_[A-Za-z0-9_]+)(?:[ \t]|$)")
+# The dump's escapes and the bytes they stand for; \ooo (three octal digits) is any other byte.
+DUMP_ESCAPES: dict[int, int] = {0x22: 0x22, 0x5C: 0x5C, 0x27: 0x27, 0x6E: 0x0A, 0x74: 0x09, 0x72: 0x0D, 0x61: 0x07,
+                                0x62: 0x08, 0x66: 0x0C, 0x76: 0x0B}
+OCTAL_DIGITS: bytes = b'01234567'
 # Dependency-output words the preprocessing run drops: those standing alone and those taking the
 # next word as their argument (also accepted joined, as -MFfile).
 DEPENDENCY_WORDS: tuple[str, ...] = ('-MD', '-MMD', '-MP', '-M', '-MM', '-MG')
@@ -86,28 +90,35 @@ def strip_output_words(argv: list[str]) -> list[str]:
 # ---------------------------------------------------------------------------------------------
 # The token dump and its normal form
 
-def spelling_of(record: bytes) -> tuple[bool, bytes]:
-    """(complete, spelling) of one accumulated dump record `kind 'spelling'\\t<flags>\\tLoc=<...>`.
-
-    The spelling runs from the first quote after the kind to the quote that precedes the tab
-    before the flags: the leftmost `'\\t` whose remainder up to the last `\\tLoc=<` is a valid flags
-    string. A record is complete once it ends in `>` after such a split; otherwise the next line
-    belongs to it (a spelling may hold a newline)."""
-    if not record.endswith(b'>'):
-        return False, b''
-    location: int = record.rfind(LOCATION)
-    if location < 0:
-        return False, b''
-    start: int = record.find(b" '") + 2
-    head: bytes = record[start:location]
-    search: int = 0
-    while True:
-        quote: int = head.find(b"'\t", search)
-        if quote < 0:
-            return False, b''
-        if FLAGS.fullmatch(head, quote + 2):
-            return True, head[:quote]
-        search = quote + 1
+def decode_spelling(escaped: bytes) -> bytes | None:
+    """The raw bytes of a dumped spelling: \\" \\\\ \\' \\n \\t \\r \\a \\b \\f \\v and \\ooo decoded,
+    every other byte as it stands; None for an escape outside that set."""
+    out: bytearray = bytearray()
+    index: int = 0
+    while index < len(escaped):
+        byte: int = escaped[index]
+        if byte != 0x5C:
+            out.append(byte)
+            index += 1
+            continue
+        if index + 1 >= len(escaped):
+            return None
+        following: int = escaped[index + 1]
+        simple: int | None = DUMP_ESCAPES.get(following)
+        if simple is not None:
+            out.append(simple)
+            index += 2
+            continue
+        digits: bytes = escaped[index + 1:index + 4]
+        if len(digits) != 3 or digits[0] not in OCTAL_DIGITS or digits[1] not in OCTAL_DIGITS \
+                or digits[2] not in OCTAL_DIGITS:
+            return None
+        value: int = int(digits.decode('ascii'), 8)
+        if value > 0xFF:
+            return None
+        out.append(value)
+        index += 4
+    return bytes(out)
 
 
 def normal_line(spelling: bytes) -> bytes:
@@ -129,46 +140,38 @@ class DumpReduction:
 def reduce_dump(stream: typing.BinaryIO, answer: typing.BinaryIO, hasher: typing.Any) -> DumpReduction:
     """Reads the seed's token dump line by line and writes one normal-form line per token to
     answer (hashing it as written). The eof record ends the dump and is not a token. A line that
-    begins no record while none is open is a diagnostic. An annotation token (no spelling) is
-    written as `@<kind>`, which no preprocessing token's spelling can be."""
+    is no record is a diagnostic. An annotation token (no spelling) is written as `@<kind>`, which
+    no preprocessing token's spelling can be. A record whose remainder holds a second quote
+    followed by spaces and `Loc=<` is ambiguous (a literal containing that text) and rejects the
+    unit, so that no spelling is ever cut at the wrong quote unseen."""
     reduction: DumpReduction = DumpReduction()
-    pending: bytearray = bytearray()
-    pending_kind: bytes = b''
     raw: bytes
     for raw in stream:
         line: bytes = raw[:-1] if raw.endswith(b'\n') else raw
         if reduction.ended:
             add_diagnostic(reduction, raw)
             continue
-        if not pending:
-            annotation: re.Match[bytes] | None = ANNOTATION.match(line)
-            if annotation is not None and line.endswith(b'>'):
-                write_token(answer, hasher, b'@' + annotation.group(1), reduction)
-                continue
-            started: re.Match[bytes] | None = RECORD_START.match(line)
-            if started is None:
-                add_diagnostic(reduction, raw)
-                continue
-            pending_kind = started.group(1)
-            pending.extend(line)
-        else:
-            pending.extend(b'\n')
-            pending.extend(line)
-        complete: bool
-        spelling: bytes
-        complete, spelling = spelling_of(bytes(pending))
-        if not complete:
-            if len(pending) > RECORD_LIMIT:
-                reduction.malformed = 'a dump record exceeds ' + str(RECORD_LIMIT) + ' bytes'
-                return reduction
-            continue
-        if pending_kind == b'eof':
+        if EOF_RECORD.match(line) is not None:
             reduction.ended = True
-        else:
-            write_token(answer, hasher, spelling, reduction)
-        pending.clear()
-    if pending:
-        reduction.malformed = 'the dump ends inside a record'
+            continue
+        record: re.Match[bytes] | None = RECORD.match(line)
+        if record is None:
+            annotation: re.Match[bytes] | None = ANNOTATION.match(line)
+            if annotation is not None:
+                write_token(answer, hasher, b'@' + annotation.group(1), reduction)
+            else:
+                add_diagnostic(reduction, raw)
+            continue
+        if SPLIT_MARK.search(line, record.end()) is not None:
+            reduction.malformed = 'ambiguous-dump'
+            add_diagnostic(reduction, raw)
+            return reduction
+        spelling: bytes | None = decode_spelling(record.group(2))
+        if spelling is None:
+            reduction.malformed = 'malformed-dump'
+            add_diagnostic(reduction, raw)
+            return reduction
+        write_token(answer, hasher, spelling, reduction)
     return reduction
 
 
@@ -235,8 +238,7 @@ def produce_pp_answer(task: Task) -> tuple[str, str]:
         if token_status != 0:
             result = ['result', 'rejected', 'tokens-status']
         elif reduction.malformed:
-            result = ['result', 'rejected', 'malformed-dump']
-            diagnostics.extend(os.fsencode(reduction.malformed + '\n'))
+            result = ['result', 'rejected', reduction.malformed]
         elif not reduction.ended:
             result = ['result', 'rejected', 'no-eof']
         else:

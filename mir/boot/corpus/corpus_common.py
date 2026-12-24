@@ -244,6 +244,33 @@ def store_file(places: Places, path: Path) -> StoredFile:
     return stored
 
 
+def stored_path(places: Places, digest: str) -> Path:
+    return places.store / digest[0:2] / digest
+
+
+def argument_file(argv: list[str]) -> bytes:
+    """A unit's argument vector as it is stored: one escaped argument per line, each ending in a
+    newline (an empty vector is an empty file)."""
+    lines: list[bytes] = []
+    argument: str
+    for argument in argv:
+        lines.append(escape_word(to_bytes(argument)) + b'\n')
+    data: bytes = b''.join(lines)
+    return data
+
+
+def read_argument_file(places: Places, digest: str) -> list[str]:
+    path: Path = stored_path(places, digest)
+    if not path.is_file():
+        fail('the stored argument vector ' + digest + ' is absent from the store')
+    argv: list[str] = []
+    line: bytes
+    for line in path.read_bytes().split(b'\n'):
+        if line:
+            argv.append(os.fsdecode(unescape_word(line)))
+    return argv
+
+
 def file_record(stored: StoredFile, origin: str, path: str) -> bytes:
     return record_line(['file', stored.digest, str(stored.size), origin, path])
 
@@ -251,36 +278,46 @@ def file_record(stored: StoredFile, origin: str, path: str) -> bytes:
 # ---------------------------------------------------------------------------------------------
 # seed.lock
 
-class SeedLock:
-    """What the harness takes from mir/boot/seed.lock: its identity and the command prefixes."""
+SEED_WORD_KINDS: tuple[str, ...] = ('compile', 'link', 'compile-cxx', 'link-cxx', 'link-sanitize')
 
-    def __init__(self, identity: str, prefixes: dict[str, list[str]], cxx_prefixes: dict[str, list[str]]) -> None:
+
+class SeedLock:
+    """What the harness takes from mir/boot/seed.lock: its identity and the command words,
+    words[kind][target] for the kinds of SEED_WORD_KINDS (mir/boot/SEED.md, "The command words")."""
+
+    def __init__(self, identity: str, words: dict[str, dict[str, list[str]]]) -> None:
         self.identity: str = identity
-        self.prefixes: dict[str, list[str]] = prefixes
-        self.cxx_prefixes: dict[str, list[str]] = cxx_prefixes
+        self.words: dict[str, dict[str, list[str]]] = words
+
+    def command_words(self, kind: str, target: str) -> list[str]:
+        """The words of one record; a record seed.lock lacks is a named failure."""
+        found: list[str] | None = self.words[kind].get(target)
+        if found is None:
+            fail('seed.lock has no ' + kind + ' ' + target + ' record')
+        return found
 
 
 def read_seed_lock(path: Path) -> SeedLock:
-    """Reads the `identity`, `prefix <target> <word>...` and `prefix-cxx <target> <word>...`
-    records. seed.lock's words carry no escapes (mir/boot/SEED.md), so they are split on single
-    spaces and taken as they are."""
+    """Reads the command-word records and the final `identity`. seed.lock's words carry no
+    escapes and every path is absolute under the seed (mir/boot/SEED.md), so a record is split on
+    single spaces and its words are taken as they are."""
     if not path.is_file():
         fail('no seed.lock at ' + str(path) + ' (mir/boot/seed.lock, written by the seed module)')
     identity: str = ''
-    prefixes: dict[str, list[str]] = {}
-    cxx_prefixes: dict[str, list[str]] = {}
+    words_by_kind: dict[str, dict[str, list[str]]] = {}
+    kind: str
+    for kind in SEED_WORD_KINDS:
+        words_by_kind[kind] = {}
     line: str
     for line in path.read_text(encoding='utf-8').split('\n'):
         words: list[str] = line.split(' ')
         if len(words) == 2 and words[0] == 'identity':
             identity = words[1]
-        elif len(words) >= 2 and words[0] == 'prefix':
-            prefixes[words[1]] = words[2:]
-        elif len(words) >= 2 and words[0] == 'prefix-cxx':
-            cxx_prefixes[words[1]] = words[2:]
+        elif len(words) >= 2 and words[0] in words_by_kind:
+            words_by_kind[words[0]][words[1]] = words[2:]
     if len(identity) != 64:
         fail('seed.lock at ' + str(path) + ' has no identity record')
-    seed: SeedLock = SeedLock(identity, prefixes, cxx_prefixes)
+    seed: SeedLock = SeedLock(identity, words_by_kind)
     return seed
 
 
@@ -418,12 +455,10 @@ def read_units(places: Places) -> list[Unit]:
                                       word_text(record[5]))
                     by_identity[identity] = unit
                     units.append(unit)
-            elif kind == b'command' and len(record) >= 3:
+            elif kind == b'command' and len(record) == 3:
                 owner: Unit | None = by_identity.get(word_text(record[1]))
                 if owner is None:
                     fail('a command record precedes its unit in ' + str(path))
                 if not owner.argv:
-                    word: bytes
-                    for word in record[2:]:
-                        owner.argv.append(os.fsdecode(word))
+                    owner.argv = read_argument_file(places, word_text(record[2]))
     return units

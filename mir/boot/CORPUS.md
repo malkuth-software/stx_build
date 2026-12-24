@@ -23,6 +23,7 @@ A file any unit reads from outside these roots (a header of the host itself) ref
 ```text
 ~/mir/corpus/
   work/<repo>/                 a clone at its pin, detached, clean
+  work/bin/clang-scan-deps     the wrapper of the seed's clang-scan-deps, written by assemble.py sources
   configure/<repo>/<config>/   the configured tree of one configuration (compile_commands.json, generated files)
   provide/<repo>/<config>/     what a consumer configuration needs from a fully built provider
   store/<aa>/<sha256>          every stored file, read-only, named by its SHA-256 (aa: its first two hex digits)
@@ -66,6 +67,7 @@ Each command's exit status is 0 on complete success, 1 when it finished but left
 
 - `config <repo> <name> <cmake argument>...`: one build configuration on x86-64 Linux, named as the invocation census names it (`notes:studies/mir-invocation-census.md`, sections 2.2 and 2.6), with every CMake option it sets spelled. The tokens `@SEED@`, `@REPO@`, `@BUILD@`, `@WORK@` and `@CORPUS@` stand for the seed, the repository's work tree, the configuration's configure tree, the folder of all work trees and the corpus folder.
 - `needs <repo> <name> <path>...`: the configuration is not configured until every path exists.
+- `sanitize <repo> <name>`: the configuration's links also take seed.lock's `link-sanitize` words (the address and undefined-behaviour sanitizers' runtime needs).
 - `provide <repo> <name> <step>...`: what `assemble.py provide` makes from the configuration: `install` builds the tree in full and installs it into its install prefix; `test-cache` packs it with GUI.Forms' `tools/test_cache.py pack` and unpacks the cache into `provide/<repo>/<name>/`.
 
 ### How a configuration is configured
@@ -78,13 +80,13 @@ cmake --fresh [-C <script> from the record] -S @REPO@ -B @BUILD@ -G Ninja
       -DCMAKE_C_COMPILER=~/mir/seed/bin/clang -DCMAKE_CXX_COMPILER=~/mir/seed/bin/clang++
       -DCMAKE_ASM_COMPILER=~/mir/seed/bin/clang -DCMAKE_AR=~/mir/seed/bin/llvm-ar -DCMAKE_RANLIB=~/mir/seed/bin/llvm-ranlib
       -DFETCHCONTENT_FULLY_DISCONNECTED=ON
-      -DCMAKE_C_FLAGS=<compile words> [record's value]        -DCMAKE_ASM_FLAGS=<compile words> [record's value]
-      -DCMAKE_CXX_FLAGS=<compile words> <C++ compile words> [record's value]
-      -DCMAKE_{EXE,SHARED,MODULE}_LINKER_FLAGS=<link words> <C++ link words> [record's value]
+      -DCMAKE_C_FLAGS=<compile> [record's value]        -DCMAKE_ASM_FLAGS=<compile> [record's value]
+      -DCMAKE_CXX_FLAGS=<compile> <compile-cxx> [record's value]
+      -DCMAKE_{EXE,SHARED,MODULE}_LINKER_FLAGS=<link> <link-cxx> [<link-sanitize>] [record's value]
       <the record's other arguments>
 ```
 
-The words are seed.lock's `prefix x86_64-linux` and `prefix-cxx x86_64-linux` records, each word placed by its kind: target, sysroot, resource directory and `-stdlib=` in both compiles and links; include, define, warning, `-f` and `-m` words in compiles only; `-fuse-ld=`, `--rtlib=`, `--unwindlib=`, `-Wl,`, `-L`, `-l` and the other driver link words in links only, so that no compile carries a word clang reports unused, which fails the trees built with `-Werror`. A word of no known kind refuses the configuration (`assemble.py`, `word_class`). Network access is impossible: every FetchContent source is a work tree (`FETCHCONTENT_SOURCE_DIR_*` in the record), and a source without one fails the configure.
+`<compile>`, `<compile-cxx>`, `<link>`, `<link-cxx>` and `<link-sanitize>` are the words of seed.lock's records of those kinds for `x86_64-linux` (`mir/boot/SEED.md`, "The command words"), taken as written; `<link-sanitize>` only in a configuration marked `sanitize`. Compiles never carry a link word, which clang reports unused and the trees built with `-Werror` fail on. A configuration that scans C++ modules names `@WORK@/bin/clang-scan-deps` as `CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS`: a script `assemble.py sources` writes that runs the seed's `llvm/bin/clang-scan-deps` with exactly `PATH=/usr/bin:/bin` and `LD_LIBRARY_PATH=/home/fable/mir/seed/hostlib`, as the seed's own wrappers run their tools; the unwrapped binary never runs. Network access is impossible: every FetchContent source is a work tree (`FETCHCONTENT_SOURCE_DIR_*` in the record), and a source without one fails the configure.
 
 After the configure, `ninja -k 0` builds the custom-command outputs of the graph whose names a compile can read (headers, textual includes and sources by suffix) and nothing else, which builds the host tools that generate them; a failure is recorded and the units that need the missing file are rejected by the oracle, never dropped. GUI.Forms' configure itself builds and installs the stx package inside the configure tree (`cmake/Stx.cmake`), so each GUI.Forms configuration compiles stx and STXlib once.
 
@@ -95,7 +97,7 @@ gui_forms_tests and the devkit never compile GUI.Forms: the tests link a packed 
 For every entry of the configuration's `compile_commands.json` (whose working directory must be the configure tree, where the oracle runs every unit), the index records:
 
 - `unit <unit-id> <repo> <config> <path> <source sha256>`: `path` is the source's path relative to the repository, or `@BUILD@/...`, `@WORK@/<repo>/...` or `@CORPUS@/...` for a source outside it;
-- `command <unit-id> <argument>...`: the argument vector, from the entry's `arguments`, or its `command` split by POSIX shell rules, with every occurrence of the configure tree replaced by `@BUILD@`, of the repository's work tree by `@REPO@`, of the work folder by `@WORK@` and of the corpus folder by `@CORPUS@` (each only where the path ends at a name boundary). The seed's paths stay as seed.lock spells them.
+- `command <unit-id> <sha256>`: the digest of the stored argument vector, one argument per line in the record escaping, each line ending in a newline. The vector comes from the entry's `arguments`, or its `command` split by POSIX shell rules, with every occurrence of the configure tree replaced by `@BUILD@`, of the repository's work tree by `@REPO@`, of the work folder by `@WORK@` and of the corpus folder by `@CORPUS@` (each only where the path ends at a name boundary). The seed's paths stay as seed.lock spells them.
 
 The unit identity is the SHA-256 of the repository, the configuration, the path and each argument of the tokenized vector, joined by single NUL bytes with no trailing NUL. Two entries with one identity are one unit.
 
@@ -110,7 +112,7 @@ The unit identity is the SHA-256 of the repository, the configuration, the path 
 | `repo <name> <commit>` | a tree and the commit it was stored at |
 | `config <repo> <name> <sha256>` | a configuration and the SHA-256 of its `config` line in `configs`, as written there |
 | `unit <unit-id> <repo> <config> <path> <source sha256>` | a translation unit |
-| `command <unit-id> <argument>...` | its tokenized argument vector |
+| `command <unit-id> <sha256>` | the stored file of its tokenized argument vector, one escaped argument per line |
 | `file <sha256> <size> <origin> <path>` | a stored file: origin `repo:<name>` (path relative to the tree), `libcxx`, `sysroot` or `resource` (path relative to `~/mir/seed/`), `generated` (relative to `~/mir/corpus/`), `conformance` (`<suite>/<path in the archive>`) or `judge` (path in the LLVM source tree) |
 | `conformance <suite> <version> <licence>` | an admitted suite |
 | `judge <name> <sha256>` | a judge file by the name the Priroda judge gives it (`Lex/Lexer.cpp`, ...) |
@@ -128,11 +130,24 @@ Command: `python3 -I oracle.py pp [--again] [unit-id...]` (every indexed unit wh
 For each unit, with the tokens of its command resolved and the configure tree as working directory and the environment `PATH=/usr/bin:/bin LC_ALL=C`:
 
 1. The preprocessing run: the command without `-c`, without `-o <file>` and without its dependency-output words (`-MD`, `-MMD`, `-MP`, `-M`, `-MM`, `-MG`, `-MF`, `-MT`, `-MQ`, `-MJ` and their arguments), followed by `-E -MD -MF <depfile>`. Its depfile is kept as `<key>.d` and is what `assemble.py headers` reads; its text is kept as `<key>.i` only when the unit is rejected.
-2. The token run: the same command with `-Xclang -dump-tokens -fsyntax-only -w` in place of `-E -MD -MF <depfile>`. The seed prints the token stream after preprocessing on standard error, one record per token: the token's kind, a space, its spelling between single quotes, a tab, its flags (`[StartOfLine]`, `[LeadingSpace]`, `[ExpandDisabled]`, `[UnClean='...']`), a tab and `Loc=<...>`. `-w` keeps warnings out of that stream; it changes no token.
+2. The token run: the same command with `-Xclang -dump-tokens -fsyntax-only -w` in place of `-E -MD -MF <depfile>`. The seed prints the token stream after preprocessing on standard error, one line per token: `<kind><spaces>'<escaped spelling>'<spaces>Loc=<...>`, then optional flags. The kind is clang's token name (`identifier`, `l_paren`, a keyword's own spelling). The spelling is C-escaped: `\"` for `"`, `\\` for a backslash, `\n` and `\t` for newline and tab, and `\ooo` (three octal digits) for every other non-printable byte and every byte at or above 0x80; a single quote is not escaped. The dump ends with `eof` and an empty spelling. `#pragma` and `_Pragma` produce no tokens. `-w` keeps warnings out of that stream; it changes no token.
 
-Normal form: one line per preprocessing token, in stream order, holding the token's exact spelling as the seed reports it: from the first quote after the kind to the quote that precedes the tab before the flags, with a backslash written `\\` and a newline written `\n`, and nothing else escaped. Line markers, whitespace, flags and locations are dropped. The closing `eof` record is not a token: it must be present, and a dump without it rejects the unit. A token without a spelling (an annotation token) is written as `@<kind>`, which no spelling can be. The token sequence is the seed's own: a pragma its preprocessor does not handle leaves no token.
+Parse rule: the kind is the first field; the spelling runs from the first `'` after it to the leftmost `'` that is followed by one or more spaces and `Loc=<`. The escapes `\"`, `\\`, `\'`, `\n`, `\t`, `\r`, `\a`, `\b`, `\f`, `\v` and `\ooo` are decoded to the bytes they stand for; any other escape rejects the unit (`malformed-dump`). The rule has one ambiguity: a token whose spelling holds a `'` followed by spaces and `Loc=<` is cut at that quote. Such a cut leaves a second `'` + spaces + `Loc=<` later on the line, so a line holding two rejects the unit (`ambiguous-dump`) instead of recording a wrong spelling. A line that is no record is a diagnostic, kept in `<key>.diag`.
 
-`.meta` records: `pp 1`, `key`, `unit`, `repo`, `config`, `path`, `seed`, `command <the preprocessing run's arguments>`, `status-preprocess <exit status>`, `status-tokens <exit status, -1 when not run>`, `tokens <count>`, `answer <sha256 of the answer, or ->`, and `result accepted` or `result rejected <preprocess-status|tokens-status|malformed-dump|no-eof>`. A run that exceeds 1800 seconds has status 124.
+Normal form: one line per preprocessing token, in stream order, holding the token's exact spelling as raw bytes, with a backslash written `\\` and a newline written `\n`, and every other byte raw. Line markers, whitespace, flags and locations are dropped. The closing `eof` record is not a token: it must be present, and a dump without it rejects the unit (`no-eof`). A token without a spelling (an annotation token) is written as `@<kind>`, which no spelling can be.
+
+Test cases of the normal form (dump spelling, then the answer line; `<TAB>` and `<0x01>` stand for those raw bytes):
+
+| Source token | Dumped spelling | Answer line |
+|---|---|---|
+| `café` (UTF-8) | `caf\303\251` | `café` (the bytes `63 61 66 C3 A9`) |
+| `R"(A<TAB>B<0x01>C)"` | `R\"(A\tB\001C)\"` | `R"(A<TAB>B<0x01>C)"` |
+| `u8"\q"` | `u8\"\\q\"` | `u8"\\q"` |
+| `'x'` | `'x'` (the dumped field reads `''x''`) | `'x'` |
+| a raw string literal holding a newline | `...\n...` | `...\n...` (the newline written `\n`) |
+| `"a'  Loc=<b"` | ambiguous | the unit is rejected `ambiguous-dump` |
+
+`.meta` records: `pp 1`, `key`, `unit`, `repo`, `config`, `path`, `seed`, `command <the preprocessing run's arguments>`, `status-preprocess <exit status>`, `status-tokens <exit status, -1 when not run>`, `tokens <count>`, `answer <sha256 of the answer, or ->`, and `result accepted` or `result rejected <preprocess-status|tokens-status|malformed-dump|ambiguous-dump|no-eof>`. A run that exceeds 1800 seconds has status 124.
 
 ### Answers not yet requested
 

@@ -107,7 +107,8 @@ def read_pins(places: common.Places) -> Pins:
 
 class Config:
     """One `config <repo> <name> <cmake arguments...>` record and what the configs file says
-    about it (`needs` paths that must exist first, `provide` steps it serves)."""
+    about it (`needs` paths that must exist first, `provide` steps it serves, `sanitize`: its links
+    take seed.lock's link-sanitize words)."""
 
     def __init__(self, repo: str, name: str, arguments: list[str], line: bytes) -> None:
         self.repo: str = repo
@@ -116,6 +117,7 @@ class Config:
         self.line: bytes = line
         self.needs: list[str] = []
         self.provides: list[str] = []
+        self.sanitize: bool = False
 
 
 def read_configs(places: common.Places) -> list[Config]:
@@ -136,6 +138,11 @@ def read_configs(places: common.Places) -> list[Config]:
                 common.fail('configs: ' + config.repo + ' ' + config.name + ' is declared twice')
             by_key[(config.repo, config.name)] = config
             configs.append(config)
+        elif words[0] == 'sanitize' and len(words) == 3:
+            marked: Config | None = by_key.get((words[1], words[2]))
+            if marked is None:
+                common.fail('configs: sanitize names ' + words[1] + ' ' + words[2] + ' before its config')
+            marked.sanitize = True
         elif words[0] in ('needs', 'provide') and len(words) >= 4:
             owner: Config | None = by_key.get((words[1], words[2]))
             if owner is None:
@@ -158,68 +165,7 @@ def resolve_tokens(places: common.Places, repo: str, config: str, text: str) -> 
 
 
 # ---------------------------------------------------------------------------------------------
-# The seed's words, split between compiles and links
-
-LINK_ONLY_PREFIXES: tuple[str, ...] = ('-fuse-ld=', '--ld-path=', '--rtlib=', '-rtlib=', '--unwindlib=', '-unwindlib=',
-                                       '-Wl,', '-L', '-l', '-nostdlib', '-static', '-B', '-nodefaultlibs')
-LINK_ONLY_WORDS: tuple[str, ...] = ('-pie', '-no-pie', '-shared', '-rdynamic')
-BOTH_PREFIXES: tuple[str, ...] = ('--target=', '--sysroot=', '-resource-dir=', '--gcc-toolchain=', '-stdlib=')
-COMPILE_PREFIXES: tuple[str, ...] = ('-isystem', '-I', '-idirafter', '-D', '-U', '-W', '-f', '-m', '-nostdinc', '-std=',
-                                     '-g', '-O')
-PAIRED_WORDS: dict[str, str] = {'-isystem': 'compile', '-idirafter': 'compile', '-I': 'compile', '-L': 'link',
-                                '-Xlinker': 'link', '-target': 'both', '--sysroot': 'both', '-resource-dir': 'both'}
-
-
-class SplitWords:
-    def __init__(self) -> None:
-        self.compile: list[str] = []
-        self.link: list[str] = []
-
-
-def word_class(word: str) -> str:
-    """'compile', 'link' or 'both' for one seed word; any other word is refused by name, so that
-    a new record in seed.lock is placed deliberately rather than guessed."""
-    if word in LINK_ONLY_WORDS:
-        return 'link'
-    prefix: str
-    for prefix in BOTH_PREFIXES:
-        if word.startswith(prefix):
-            return 'both'
-    for prefix in LINK_ONLY_PREFIXES:
-        if word.startswith(prefix):
-            return 'link'
-    for prefix in COMPILE_PREFIXES:
-        if word.startswith(prefix):
-            return 'compile'
-    common.fail('seed.lock prefix word ' + repr(word) + ' is neither a compile nor a link word '
-                '(assemble.py word_class)')
-
-
-def split_seed_words(words: list[str]) -> SplitWords:
-    """Compile words go to CMAKE_<LANG>_FLAGS, link words to the linker flags, so that no compile
-    sees a link-only word (clang warns of it, and -Werror trees fail)."""
-    split: SplitWords = SplitWords()
-    index: int = 0
-    while index < len(words):
-        word: str = words[index]
-        group: list[str] = [word]
-        kind: str
-        paired: str | None = PAIRED_WORDS.get(word)
-        if paired is not None:
-            if index + 1 >= len(words):
-                common.fail('seed.lock prefix word ' + word + ' lacks its argument')
-            group.append(words[index + 1])
-            kind = paired
-            index += 2
-        else:
-            kind = word_class(word)
-            index += 1
-        if kind in ('compile', 'both'):
-            split.compile.extend(group)
-        if kind in ('link', 'both'):
-            split.link.extend(group)
-    return split
-
+# The seed's words
 
 FLAG_VARIABLES: dict[str, str] = {
     'CMAKE_C_FLAGS': 'c', 'CMAKE_ASM_FLAGS': 'c', 'CMAKE_CXX_FLAGS': 'cxx',
@@ -228,17 +174,19 @@ FLAG_VARIABLES: dict[str, str] = {
 
 
 def configure_command(places: common.Places, seed: common.SeedLock, config: Config) -> list[str]:
-    """The cmake command for one configuration: the seed as every compiler, its words for
-    x86_64-linux (and the C++ runtime's words for C++ compiles and every link) placed first in the
-    flag variables, ahead of the configuration's own value of the same variable, then the
+    """The cmake command for one configuration: the seed as every compiler; seed.lock's words for
+    x86_64-linux first in each flag variable, ahead of the configuration's own value of it (C and
+    assembler compiles `compile`, C++ compiles `compile` and `compile-cxx`, every link `link` and
+    `link-cxx`, and `link-sanitize` after them in a configuration marked `sanitize`); then the
     configuration's other arguments, initial-cache scripts (-C) first."""
-    words: list[str] | None = seed.prefixes.get(SEED_TARGET)
-    cxx_words: list[str] | None = seed.cxx_prefixes.get(SEED_TARGET)
-    if words is None or cxx_words is None:
-        common.fail('seed.lock has no prefix and prefix-cxx records for ' + SEED_TARGET)
-    base: SplitWords = split_seed_words(words)
-    cxx: SplitWords = split_seed_words(cxx_words)
-    seeded: dict[str, list[str]] = {'c': base.compile, 'cxx': base.compile + cxx.compile, 'link': base.link + cxx.link}
+    compile_words: list[str] = seed.command_words('compile', SEED_TARGET)
+    link_words: list[str] = list(seed.command_words('link', SEED_TARGET))
+    link_words.extend(seed.command_words('link-cxx', SEED_TARGET))
+    if config.sanitize:
+        link_words.extend(seed.command_words('link-sanitize', SEED_TARGET))
+    cxx_words: list[str] = list(compile_words)
+    cxx_words.extend(seed.command_words('compile-cxx', SEED_TARGET))
+    seeded: dict[str, list[str]] = {'c': compile_words, 'cxx': cxx_words, 'link': link_words}
     given: dict[str, str] = {}
     initial: list[str] = []
     others: list[str] = []
@@ -436,7 +384,9 @@ def classify_source(places: common.Places, repo: str, config: str, path: Path) -
 
 def index_units(places: common.Places, config: Config) -> int:
     """Reads compile_commands.json of the configuration and writes its units index: one `unit`
-    and one `command` record per entry, every absolute corpus path tokenized. Every entry's
+    record per entry and one `command <unit-id> <sha256>` record naming the entry's tokenized
+    argument vector, stored by content (corpus_common.argument_file), every absolute corpus path
+    tokenized. Every entry's
     directory must be the configure tree, which is where the oracle runs every unit."""
     build: Path = places.build_tree(config.repo, config.name)
     database_path: Path = build / 'compile_commands.json'
@@ -474,9 +424,8 @@ def index_units(places: common.Places, config: Config) -> int:
             continue
         seen.add(identity)
         lines.append(common.record_line(['unit', identity, config.repo, config.name, recorded, stored.digest]))
-        command_words: list[str | bytes] = ['command', identity]
-        command_words.extend(tokenized)
-        lines.append(common.record_line(command_words))
+        vector: common.StoredFile = common.store_bytes(places, common.argument_file(tokenized))
+        lines.append(common.record_line(['command', identity, vector.digest]))
     common.write_records(places.units_index(config.repo, config.name), lines)
     return len(seen)
 
@@ -549,6 +498,22 @@ def assemble_config(places: common.Places, seed: common.SeedLock, config: Config
     return True
 
 
+def write_scan_deps_wrapper(places: common.Places) -> None:
+    """$MIR_YARD/corpus/work/bin/clang-scan-deps: the seed's clang-scan-deps launched as the
+    seed's own wrappers launch their tools (mir/boot/SEED.md, "The wrappers"), with exactly
+    PATH=/usr/bin:/bin and LD_LIBRARY_PATH naming the seed's hostlib/, so that the unwrapped binary
+    never runs against the host's C++ library. The seed installs no wrapper for it; the
+    configurations that scan C++ modules name this one (CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS)."""
+    hostlib: str = str(places.seed / 'hostlib')
+    tool: str = str(places.seed / 'llvm' / 'bin' / 'clang-scan-deps')
+    script: str = ('#!/bin/sh\n'
+                   'LD_LIBRARY_PATH=' + hostlib + ' exec /usr/bin/env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH='
+                   + hostlib + ' ' + tool + ' "$@"\n')
+    target: Path = places.work / 'bin' / 'clang-scan-deps'
+    common.write_atomically(target, script.encode('utf-8'))
+    os.chmod(target, 0o755)
+
+
 def command_sources(places: common.Places, argv: list[str]) -> int:
     common.under_slot(places, Path(__file__).resolve(), sys.argv[1:])
     jobs: int = common.slot_jobs()
@@ -576,6 +541,7 @@ def command_sources(places: common.Places, argv: list[str]) -> int:
                         + ' at ' + pins.commits[pinned] + ': pin the commit the lock names')
     for name in chosen:
         store_tracked_files(places, name, pins.commits[name], works[name])
+    write_scan_deps_wrapper(places)
     complete: bool = True
     config: Config
     for name in chosen:
