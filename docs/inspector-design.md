@@ -4,7 +4,7 @@ The macro inspector asks a question about an existing computation. Given one reg
 
 ## Two layers
 
-[Priroda](https://github.com/malkuth-software/stx_priroda) encodes an ordered stream and returns costs. It has its own C++ library, two architecture budgets and a versioned image. It can answer many independent queries about one baseline. There is no CPU selector or candidate-order search.
+[Priroda](../priroda/README.md) encodes an ordered stream and returns costs. It has its own C++ library, two architecture budgets and a versioned image. It can answer many independent queries about one baseline. There is no CPU selector or candidate-order search.
 
 This repository knows where the stream came from. Its frontends preserve source locations, operation and value identities, order, consumption, unresolved facts and the boundaries of the observation. The macro review connects a price to a particular load, decision, callable path or proposed edit. Costs flow from bodies into callers. Evidence about the surrounding computation, including a different decomposition, can change which question is useful.
 
@@ -18,7 +18,7 @@ A single straight-line function can be observed directly. For a multi-block func
 
 ## Why a load with a long latency might be irrelevant
 
-A positive service has two local quantities, the extra delay that other work can hide and the time that can be recovered before other work becomes limiting. For one duration change, compare the path through its result with the strongest alternative. Multiply the exposed difference by the number of invocations from the chosen root. [The experiment on ASTWriter](docs/clang.md) checks this against a fresh price of the whole translation unit.
+A positive service has two local quantities, the extra delay that other work can hide and the time that can be recovered before other work becomes limiting. For one duration change, compare the path through its result with the strongest alternative. Multiply the exposed difference by the number of invocations from the chosen root. [The experiment on ASTWriter](clang.md) checks this against a fresh price of the whole translation unit.
 
 Moving a call is a different operation. The encoder prices the join left behind and the cut made at the destination, then reports what must survive the move. A smaller time estimate may also have a larger live set. A change of representation or a second interacting move requires a new baseline.
 

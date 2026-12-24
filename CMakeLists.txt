@@ -87,5 +87,5 @@ endif()
 install(PROGRAMS tools/stx-analysis DESTINATION bin)
 install(DIRECTORY tools/ DESTINATION share/stx_analysis/tools
         FILES_MATCHING PATTERN "*.py" PATTERN "*.html" PATTERN "__pycache__" EXCLUDE)
-install(FILES README.md DESIGN.md AGENTS.md DESTINATION share/stx_analysis)
+install(FILES README.md AGENTS.md LICENSE DESTINATION share/stx_analysis)
 install(DIRECTORY docs/ DESTINATION share/stx_analysis/docs)
