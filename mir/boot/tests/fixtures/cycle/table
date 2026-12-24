@@ -1,0 +1,3 @@
+# Test only: core and order admit each other, so their modules can form a cycle.
+core order
+order core

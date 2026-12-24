@@ -1,7 +1,7 @@
-// Fixture generator. Arguments: <inputs...> -- <outputs...>. The first
-// input's first word chooses the behaviour: "fail" exits 1, "missing" leaves
-// the last output unwritten, "extra" also writes extra.txt; anything else
-// writes every output.
+// Fixture generator. Arguments: <literals...> --in <inputs...> --out
+// <outputs...>. The first input's first word chooses the behaviour: "fail"
+// exits 1, "missing" leaves the last output unwritten, "extra" also writes
+// extra.txt; anything else writes every output.
 
 extern "C" {
 int open(const char* path, int flags, ...);
@@ -55,16 +55,25 @@ bool write_file(const char* path, const char* content) {
     return written == length;
 }
 
+bool is_word(const char* text, const char* word) {
+    bool matches = starts_with(text, word) && length_of(text) == length_of(word);
+    return matches;
+}
+
 int main(int count, char** arguments) {
-    int separator = 1;
-    while (separator < count && !(starts_with(arguments[separator], "--") && length_of(arguments[separator]) == 2)) {
-        separator += 1;
+    int in = 1;
+    while (in < count && !is_word(arguments[in], "--in")) {
+        in += 1;
     }
-    if (separator == count || separator == 1) {
+    int out = in + 1;
+    while (out < count && !is_word(arguments[out], "--out")) {
+        out += 1;
+    }
+    if (out >= count || out == in + 1) {
         return 3;
     }
     char mode[16] = {};
-    int descriptor = open(arguments[1], open_read_only);
+    int descriptor = open(arguments[in + 1], open_read_only);
     if (descriptor < 0) {
         return 4;
     }
@@ -78,7 +87,7 @@ int main(int count, char** arguments) {
     }
     bool missing = starts_with(mode, "missing");
     bool extra = starts_with(mode, "extra");
-    for (int i = separator + 1; i < count; i += 1) {
+    for (int i = out + 1; i < count; i += 1) {
         if (missing && i == count - 1) {
             continue;
         }
