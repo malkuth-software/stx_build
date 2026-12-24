@@ -1,0 +1,323 @@
+#!/usr/bin/env bash
+# slot: run one command of MIR inside mir.slice once a build slot admits it, in
+# exact arrival order. Contract: mir/boot/YARD.md.
+#
+#   slot [--measure] [--] command...
+#
+# The queue lives in $MIR_YARD/run/:
+#   queue.lock   held under an exclusive flock while a ticket is issued;
+#   queue.count  the last ticket issued, replaced by rename under queue.lock;
+#   ticket.<n>   one file per unserved waiter, held under an exclusive flock by
+#                its waiter from issue until it is served; a ticket file whose
+#                lock can be taken belongs to a waiter that died unserved;
+#   slot.0/1     the two build slots, each held under an exclusive flock by the
+#                job in it; --measure holds both.
+# A waiter is admitted when no ticket file with a smaller number remains. It
+# waits for that by blocking on the lock of its nearest smaller ticket, which is
+# released when that waiter is served (it unlinks its file, then closes it) or
+# dies (the kernel drops a dead holder's locks); a file still present once the
+# lock is taken belongs to a dead waiter and is removed. Arrival order therefore
+# never depends on flock's wake order, and no process is ever read: liveness is
+# a lock. Only the head of the queue ever contends for slot.0 and slot.1.
+#
+# Exit status: the command's (128+n if it ends by signal n), or 125 when slot
+# itself fails before or around the command.
+set -euo pipefail
+shopt -s nullglob
+
+readonly program_name=slot
+readonly own_failure=125
+# Ticket numbers are decimal with at most 18 digits, so bash's 64-bit
+# arithmetic never overflows; at the maximum, issue refuses rather than wraps.
+readonly ticket_maximum=999999999999999999
+
+yard="${MIR_YARD:-$HOME/mir}"
+run_dir="$yard/run"
+log_dir="$yard/log"
+uid="$(id -u)"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+
+ticket=0
+ticket_path=""
+helper_pid=""
+child_pid=""
+unit=""
+job_slot=""
+job_jobs=""
+job_start=""
+command_word=""
+signals_seen=0
+
+fail() {
+	printf '%s: %s\n' "$program_name" "$1" >&2
+	exit "$own_failure"
+}
+
+utc_now() {
+	date -u +%Y-%m-%dT%H:%M:%SZ
+}
+
+# Leaving by any path withdraws an unserved ticket and records a job that
+# started; the slot locks are released by the close of their descriptors at
+# exit, which the kernel performs even when the shell is killed outright.
+on_exit() {
+	local status=$?
+	trap - EXIT HUP INT QUIT TERM
+	if [ -n "$helper_pid" ]; then
+		kill "$helper_pid" 2>/dev/null || true
+	fi
+	if [ -n "$ticket_path" ]; then
+		rm -f -- "$ticket_path" ||
+			printf '%s: could not remove %s; the next waiter removes it once its lock is free\n' \
+				"$program_name" "$ticket_path" >&2
+	fi
+	if [ -n "$job_start" ]; then
+		local word="${command_word//[^[:graph:]]/_}"
+		local job_end
+		job_end="$(utc_now)" || job_end=unknown
+		if ! printf 'ticket=%s slot=%s start=%s end=%s status=%s command=%s\n' \
+			"$ticket" "$job_slot" "$job_start" "$job_end" "$status" "$word" >>"$log_dir/slot.log"; then
+			printf '%s: could not append to %s; ticket %s ended with status %s\n' \
+				"$program_name" "$log_dir/slot.log" "$ticket" "$status" >&2
+		fi
+	fi
+	exit "$status"
+}
+
+# While the command runs, a signal stops its scope (every process in it was
+# started by this slot) and slot keeps waiting, so the slot is released only
+# when nothing of the job is left; a second signal kills. Before the command
+# runs, a signal ends slot at once.
+on_signal() {
+	local number="$1"
+	if [ -n "$child_pid" ]; then
+		signals_seen=$((signals_seen + 1))
+		local signal=TERM
+		if [ "$signals_seen" -gt 1 ]; then
+			signal=KILL
+		fi
+		systemctl --user kill --signal="SIG$signal" -- "$unit" 2>/dev/null ||
+			kill -s "$signal" "$child_pid" 2>/dev/null || true
+		return 0
+	fi
+	exit $((128 + number))
+}
+
+trap on_exit EXIT
+trap 'on_signal 1' HUP
+trap 'on_signal 2' INT
+trap 'on_signal 3' QUIT
+trap 'on_signal 15' TERM
+
+# Runs one short helper (flock, sleep) in the background and waits for it, so
+# that a signal is handled at once rather than when the helper returns. A
+# helper given a descriptor acquires the lock on the open file description it
+# shares with this shell, so the lock outlives the helper.
+await_helper() {
+	"$@" &
+	helper_pid=$!
+	local status=0
+	wait "$helper_pid" || status=$?
+	helper_pid=""
+	return "$status"
+}
+
+slice_events_file() {
+	local group
+	group="$(systemctl --user show -P ControlGroup mir.slice 2>/dev/null || true)"
+	if [ -z "$group" ]; then
+		group="/user.slice/user-$uid.slice/user@$uid.service/mir.slice"
+	fi
+	printf '/sys/fs/cgroup%s/cgroup.events\n' "$group"
+}
+
+slice_is_frozen() {
+	local events
+	events="$(slice_events_file)"
+	[ -r "$events" ] || return 1
+	grep -qx 'frozen 1' -- "$events"
+}
+
+# Sets ticket_number to the number of a ticket file path, or to empty when the
+# name is not a ticket.
+read_ticket_number() {
+	ticket_number="${1##*/ticket.}"
+	case "$ticket_number" in
+	'' | *[!0-9]*) ticket_number="" ;;
+	*)
+		if [ "${#ticket_number}" -gt 18 ]; then
+			ticket_number=""
+		else
+			ticket_number=$((10#$ticket_number))
+		fi
+		;;
+	esac
+}
+
+# Arguments.
+mode=build
+options_ended=no
+if [ "$#" -gt 0 ] && [ "$1" = --measure ]; then
+	mode=measure
+	shift
+fi
+if [ "$#" -gt 0 ] && [ "$1" = -- ]; then
+	options_ended=yes
+	shift
+fi
+[ "$#" -gt 0 ] || fail "usage: slot [--measure] [--] command...; nothing run"
+if [ "$options_ended" = no ]; then
+	case "$1" in
+	-*) fail "unknown option '$1' (usage: slot [--measure] [--] command...); nothing run" ;;
+	esac
+fi
+command_word="$1"
+
+# A command already in a slot that asked for another would hold one slot while
+# waiting for a second, and a nested --measure would wait for itself forever.
+if [ -n "${MIR_SLOT:-}" ]; then
+	fail "already inside slot $MIR_SLOT; a job under slot may not take another slot; nothing run"
+fi
+[ -d "$run_dir" ] && [ -d "$log_dir" ] ||
+	fail "no yard at $yard (run install.sh); nothing run"
+load_state="$(systemctl --user show -P LoadState mir.slice 2>/dev/null || true)"
+[ "$load_state" = loaded ] ||
+	fail "mir.slice is not loaded in the user manager of user $uid ('$load_state'; run install.sh); nothing run"
+
+# Issue a ticket. Under queue.lock, the next number exceeds both queue.count and
+# every ticket file present, so a lost or stale counter can never put a newcomer
+# ahead of a waiter. The ticket file is created and locked under a fixed
+# temporary name and renamed into place, so no other waiter ever sees a live
+# ticket unlocked.
+exec {queue_fd}>>"$run_dir/queue.lock" || fail "could not open $run_dir/queue.lock; no ticket issued"
+flock -x "$queue_fd" || fail "could not lock $run_dir/queue.lock; no ticket issued"
+highest=0
+if [ -e "$run_dir/queue.count" ]; then
+	count="$(cat -- "$run_dir/queue.count")" || fail "could not read $run_dir/queue.count; no ticket issued"
+	case "$count" in
+	'' | *[!0-9]*) fail "$run_dir/queue.count holds '$count', not a ticket number; no ticket issued" ;;
+	esac
+	[ "${#count}" -le 18 ] || fail "$run_dir/queue.count holds '$count', beyond the ticket maximum; no ticket issued"
+	highest=$((10#$count))
+fi
+for path in "$run_dir"/ticket.[0-9]*; do
+	read_ticket_number "$path"
+	if [ -n "$ticket_number" ] && [ "$ticket_number" -gt "$highest" ]; then
+		highest=$ticket_number
+	fi
+done
+[ "$highest" -lt "$ticket_maximum" ] ||
+	fail "ticket numbers are exhausted at $highest in $run_dir; no ticket issued"
+ticket=$((highest + 1))
+exec {ticket_fd}>"$run_dir/ticket.new" || fail "could not create $run_dir/ticket.new; no ticket issued"
+flock -x -n "$ticket_fd" || fail "$run_dir/ticket.new is locked by another holder; no ticket issued"
+printf '%s\n' "$ticket" >"$run_dir/queue.count.new" ||
+	fail "could not write $run_dir/queue.count.new; no ticket issued"
+mv -f -- "$run_dir/queue.count.new" "$run_dir/queue.count" ||
+	fail "could not rename $run_dir/queue.count.new over queue.count; no ticket issued"
+mv -f -- "$run_dir/ticket.new" "$run_dir/ticket.$ticket" ||
+	fail "could not rename $run_dir/ticket.new to ticket.$ticket; no ticket issued"
+ticket_path="$run_dir/ticket.$ticket"
+exec {queue_fd}>&-
+
+# Wait until every smaller ticket has been served or its holder is dead.
+while :; do
+	predecessor_path=""
+	predecessor_number=0
+	for path in "$run_dir"/ticket.[0-9]*; do
+		read_ticket_number "$path"
+		if [ -n "$ticket_number" ] && [ "$ticket_number" -lt "$ticket" ] &&
+			[ "$ticket_number" -gt "$predecessor_number" ]; then
+			predecessor_number=$ticket_number
+			predecessor_path="$path"
+		fi
+	done
+	if [ -z "$predecessor_path" ]; then
+		break
+	fi
+	# flock(1) creates the file if its holder unlinked it meanwhile; such a file,
+	# like a dead holder's, is still present afterwards and is removed. Ticket
+	# numbers are never reissued while a file of theirs exists, so the removal
+	# can strike no live waiter.
+	await_helper flock -x "$predecessor_path" true ||
+		fail "could not wait on $predecessor_path; ticket $ticket withdrawn, no slot held"
+	if [ -e "$predecessor_path" ]; then
+		rm -f -- "$predecessor_path" ||
+			fail "could not remove the dead waiter's $predecessor_path; ticket $ticket withdrawn, no slot held"
+	fi
+done
+
+# This ticket is the head of the queue: take the slot(s).
+exec {slot0_fd}>>"$run_dir/slot.0" || fail "could not open $run_dir/slot.0; ticket $ticket withdrawn"
+exec {slot1_fd}>>"$run_dir/slot.1" || fail "could not open $run_dir/slot.1; ticket $ticket withdrawn"
+if [ "$mode" = measure ]; then
+	await_helper flock -x "$slot0_fd" || fail "could not lock $run_dir/slot.0; ticket $ticket withdrawn"
+	await_helper flock -x "$slot1_fd" || fail "could not lock $run_dir/slot.1; ticket $ticket withdrawn, slot.0 released"
+	job_slot=measure
+	job_jobs=8
+else
+	# Either slot may free first, and only the head contends, so the head
+	# polls both, lower first.
+	while :; do
+		if flock -x -n "$slot0_fd"; then
+			job_slot=0
+			held_fd=$slot0_fd
+			exec {slot1_fd}>&-
+			break
+		fi
+		if flock -x -n "$slot1_fd"; then
+			job_slot=1
+			held_fd=$slot1_fd
+			exec {slot0_fd}>&-
+			break
+		fi
+		await_helper sleep 0.5 || true
+	done
+	job_jobs=4
+fi
+
+# Served: the ticket file goes before its lock, so the successor that wakes on
+# the lock finds the file gone.
+rm -f -- "$ticket_path" || fail "could not remove $ticket_path; slot $job_slot released"
+ticket_path=""
+exec {ticket_fd}>&-
+
+export MIR_SLOT="$job_slot"
+export MIR_JOBS="$job_jobs"
+unit="mir-slot-$ticket.scope"
+
+# A job admitted while the slice is frozen holds its slot and starts at resume,
+# rather than relying on the manager to start a unit beneath a frozen slice.
+while slice_is_frozen; do
+	await_helper sleep 1 || true
+done
+
+# The command runs asynchronously so that signals reach slot while it runs; its
+# standard input is restored explicitly, because an asynchronous command would
+# otherwise read /dev/null, and slot's lock descriptors are closed in it, so
+# that nothing the command leaves behind can hold a slot. systemd-run --scope
+# executes the command in place, so its streams and exit status are its own.
+exec {stdin_fd}<&0 || fail "could not duplicate standard input; slot $job_slot released"
+job_start="$(utc_now)"
+if [ "$mode" = measure ]; then
+	systemd-run --user --scope --slice=mir.slice --unit="$unit" --quiet --collect -- "$@" \
+		<&"$stdin_fd" {stdin_fd}<&- {slot0_fd}>&- {slot1_fd}>&- &
+else
+	systemd-run --user --scope --slice=mir.slice --unit="$unit" --quiet --collect -- "$@" \
+		<&"$stdin_fd" {stdin_fd}<&- {held_fd}>&- &
+fi
+child_pid=$!
+exec {stdin_fd}<&-
+
+# wait returns early, above 128, when a trapped signal interrupts it; the child
+# is then still unreaped and is waited for again.
+while :; do
+	status=0
+	wait "$child_pid" || status=$?
+	if [ "$status" -gt 128 ] && kill -0 "$child_pid" 2>/dev/null; then
+		continue
+	fi
+	break
+done
+child_pid=""
+exit "$status"
