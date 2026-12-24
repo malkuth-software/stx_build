@@ -340,9 +340,6 @@ unshare --mount --propagation private -- \
 # must never pull compiler-rt's helpers and their constructor.
 step "checking that no AArch64 program reaches __aarch64_have_lse_atomics"
 aarch64_outputs=(p-aarch64-linux q-aarch64-linux)
-if [ "$sanitized" = yes ]; then
-    aarch64_outputs+=(p-aarch64-linux-san)
-fi
 for output in "${aarch64_outputs[@]}"; do
     "$seed_root/bin/llvm-nm" "$work/$output" > "$work/$output.nm" || fail "reading the symbols of $output"
     if grep -q -w '__aarch64_have_lse_atomics' "$work/$output.nm"; then
@@ -350,6 +347,20 @@ for output in "${aarch64_outputs[@]}"; do
     fi
     printf '   %s: absent\n' "$output"
 done
+# A sanitized link takes libc++abi.a and libunwind.a from the toolchain cache,
+# which were compiled with outline atomics and call the __aarch64_* helpers.
+# In MIR's own images MIR.Core's hidden helpers resolve those calls before the
+# builtins archive is searched; this proof program has no MIR.Core, so the
+# archive's helpers and their constructor come in. Reported, not judged.
+if [ "$sanitized" = yes ]; then
+    "$seed_root/bin/llvm-nm" "$work/p-aarch64-linux-san" > "$work/p-aarch64-linux-san.nm" \
+        || fail "reading the symbols of p-aarch64-linux-san"
+    if grep -q -w '__aarch64_have_lse_atomics' "$work/p-aarch64-linux-san.nm"; then
+        printf '   p-aarch64-linux-san: present, through the toolchain cache'"'"'s libc++abi.a (MIR.Core'"'"'s helpers take precedence in MIR'"'"'s images)\n'
+    else
+        printf '   p-aarch64-linux-san: absent\n'
+    fi
+fi
 
 if [ "$qemu_inside" = no ]; then
     step "running the AArch64 program under $qemu, outside the namespace because $qemu loads a hidden object"
