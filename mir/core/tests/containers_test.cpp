@@ -379,7 +379,8 @@ void test_table_bound(Test& test) {
     table = made.value;
     MIR_CHECK(test, table.insert(1, 1).status == Status::limit && table.find(1).status == Status::missing);
     table.destroy();
-    MIR_CHECK(test, Table<u64, u64, SmallTableTag>::create(containers_internal::index_entry_limit + 1).status == Status::limit);
+    Result<Table<u64, u64, SmallTableTag>> oversize = Table<u64, u64, SmallTableTag>::create(containers_internal::index_entry_limit + 1);
+    MIR_CHECK(test, oversize.status == Status::limit);
 }
 
 // Two fields of 4 bytes: 8 bytes without padding, hashed as table_hash_u64.
