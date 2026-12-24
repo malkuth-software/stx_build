@@ -7,43 +7,50 @@ glibc-minimum 2.38
 hostlib libgcc_s.so.1 libgcc-s1:amd64 16-20260322-1ubuntu1.1
 hostlib libstdc++.so.6 libstdc++6:amd64 16-20260322-1ubuntu1.1
 source llvm-runtimes-23.1.7 085895d859d874ef63bb967f5125ba5394de9fcc82d7187b77831784eac28dc8
-date 2026-12-24T05:32:26Z
+date 2026-12-24T06:41:52Z
+compiler /home/fable/mir/seed/bin/clang++
+compiler-c /home/fable/mir/seed/bin/clang
+warnings -Wall -Wextra -Werror
+placement -ffile-compilation-dir=/mir
 compile x86_64-linux --target=x86_64-unknown-linux-gnu --sysroot=/home/fable/mir/seed/sysroots/linux-x64 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -Wdate-time -Werror=date-time
-link x86_64-linux --target=x86_64-unknown-linux-gnu --sysroot=/home/fable/mir/seed/sysroots/linux-x64 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -fuse-ld=lld --rtlib=compiler-rt --unwindlib=none -Wl,--build-id=none
+link x86_64-linux --target=x86_64-unknown-linux-gnu --sysroot=/home/fable/mir/seed/sysroots/linux-x64 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/ld.lld --rtlib=compiler-rt --unwindlib=none -Wl,--build-id=none
 compile-cxx x86_64-linux -nostdinc++ -isystem /home/fable/mir/seed/runtimes/linux-x64/include/c++/v1
 link-cxx x86_64-linux -nostdlib++ -L/home/fable/mir/seed/runtimes/linux-x64/lib -l:libc++.a -l:libc++abi.a -l:libunwind.a
 link-sanitize x86_64-linux -fsanitize=address,undefined -fno-sanitize-recover=all -L/home/fable/mir/seed/runtimes/linux-x64/lib -l:libc++abi.a -l:libunwind.a
 compile aarch64-linux --target=aarch64-unknown-linux-gnu --sysroot=/home/fable/mir/seed/sysroots/linux-arm64 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -Wdate-time -Werror=date-time
-link aarch64-linux --target=aarch64-unknown-linux-gnu --sysroot=/home/fable/mir/seed/sysroots/linux-arm64 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -fuse-ld=lld --rtlib=compiler-rt --unwindlib=none -Wl,--build-id=none
+link aarch64-linux --target=aarch64-unknown-linux-gnu --sysroot=/home/fable/mir/seed/sysroots/linux-arm64 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/ld.lld --rtlib=compiler-rt --unwindlib=none -Wl,--build-id=none
 compile-cxx aarch64-linux -nostdinc++ -isystem /home/fable/mir/seed/runtimes/linux-arm64/include/c++/v1
 link-cxx aarch64-linux -nostdlib++ -L/home/fable/mir/seed/runtimes/linux-arm64/lib -l:libc++.a -l:libc++abi.a -l:libunwind.a
 link-sanitize aarch64-linux -fsanitize=address,undefined -fno-sanitize-recover=all -L/home/fable/mir/seed/runtimes/linux-arm64/lib -l:libc++abi.a -l:libunwind.a
-compile x86_64-macos --target=x86_64-apple-macos13 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -nostdlibinc -Wdate-time -Werror=date-time
-link x86_64-macos --target=x86_64-apple-macos13 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -fuse-ld=lld -nostdlib
-compile aarch64-macos --target=aarch64-apple-macos13 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -nostdlibinc -Wdate-time -Werror=date-time
-link aarch64-macos --target=aarch64-apple-macos13 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -fuse-ld=lld -nostdlib
-compile x86_64-windows --target=x86_64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -nostdlibinc -mno-incremental-linker-compatible -Wdate-time -Werror=date-time
-link x86_64-windows --target=x86_64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -fuse-ld=lld -nostdlib -Wl,/Brepro
-compile aarch64-windows --target=aarch64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -nostdlibinc -mno-incremental-linker-compatible -Wdate-time -Werror=date-time
-link aarch64-windows --target=aarch64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -fuse-ld=lld -nostdlib -Wl,/Brepro
-gap x86_64-macos compile and link words not yet exercised; the seed holds no SDK, compiler-rt or C++ runtime for this target; links take only MIR.Core's .tbd stubs through ld64.lld
-gap aarch64-macos compile and link words not yet exercised; the seed holds no SDK, compiler-rt or C++ runtime for this target; links take only MIR.Core's .tbd stubs through ld64.lld
-gap x86_64-windows compile and link words not yet exercised; the seed holds no SDK, compiler-rt or C++ runtime for this target; links take only import libraries made by bin/llvm-dlltool from MIR.Core's .def files, through lld-link
-gap aarch64-windows compile and link words not yet exercised; the seed holds no SDK, compiler-rt or C++ runtime for this target; links take only import libraries made by bin/llvm-dlltool from MIR.Core's .def files, through lld-link
-gap host the seed's own programs run only on x86-64 Linux with glibc at or above glibc-minimum
-file 2f43b64c73b352f2c8ef55ce3873e0db564438989d60f1a0a26dc8a7d01180a6 181 bin/clang
-file d7f17206947c501b6cba0f66957b1ada645cb9552c31ed04cea79f056b3c10cd 183 bin/clang++
-file e18a0ca3fcf04710fc9250108a4bce70ee123ab6036f84c37a186a0013986c1c 182 bin/ld.lld
-file 088afacd23cb1687200b7f7e5ba8919238b61a064ec8fa94b0e1130dac11d8ff 183 bin/llvm-ar
-file 20d868eb8b518a9e671bd77d690bfbc32280a93a704eb7d58c37490dd9cf86f6 188 bin/llvm-dlltool
-file 713c174ebc59df62792dabbb0aa902a40bb72c2f83f4fb2d2e636a71939dae91 183 bin/llvm-nm
-file e88127689d4a7cf65c242809f8453d2bf595f6bbc7a2982460958d7c420761d3 188 bin/llvm-objcopy
-file 9f1bd03245062f207a8fbf0373d0d08817806c559a5b9a4e478f2d1b86676f6b 188 bin/llvm-objdump
-file 0b27a8f0d655872cb9e1848a3122123a0d04c948599e25e22853225bcd825054 187 bin/llvm-ranlib
-file f157c4bca3d69d48ec16a618fee43d788041d0ef225e79ca92a5e00c5986026c 188 bin/llvm-readelf
-file 7812a36744d5ecdbbbeee4dc07bf06b27d8323ccf9d4d979731704982c938a13 191 bin/llvm-symbolizer
-file e898b75d98406c52d1297317440c172d435f2f2d8edfe0cc067681a990923343 187120 hostlib/libgcc_s.so.1
-file 131f4348936e57fe0dbc4aa5ea3cf6299795bee082349be9d5bd5adf595ca768 2735712 hostlib/libstdc++.so.6
+compile x86_64-macos --target=x86_64-apple-macos13 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -Wdate-time -Werror=date-time
+link x86_64-macos --target=x86_64-apple-macos13 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/ld64.lld -fuse-ld=lld -nostdlib /home/fable/mir/seed/llvm/lib/clang/23/lib/darwin/libclang_rt.osx.x86_64.a
+compile aarch64-macos --target=aarch64-apple-macos13 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -Wdate-time -Werror=date-time
+link aarch64-macos --target=aarch64-apple-macos13 -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/ld64.lld -fuse-ld=lld -nostdlib /home/fable/mir/seed/llvm/lib/clang/23/lib/darwin/libclang_rt.osx.arm64.a
+compile x86_64-windows --target=x86_64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -mno-incremental-linker-compatible -fms-omit-default-lib -Wdate-time -Werror=date-time
+link x86_64-windows --target=x86_64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/lld-link -fuse-ld=lld -nostdlib -Wl,/Brepro /home/fable/mir/seed/llvm/lib/clang/23/lib/x86_64-pc-windows-msvc/clang_rt.builtins.lib
+compile aarch64-windows --target=aarch64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 -mno-incremental-linker-compatible -fms-omit-default-lib -Wdate-time -Werror=date-time
+link aarch64-windows --target=aarch64-pc-windows-msvc -resource-dir=/home/fable/mir/seed/llvm/lib/clang/23 --ld-path=/home/fable/mir/seed/bin/lld-link -fuse-ld=lld -nostdlib -Wl,/Brepro /home/fable/mir/seed/llvm/lib/clang/23/lib/aarch64-pc-windows-msvc/clang_rt.builtins.lib
+gap x86_64-macos compile and link words not yet exercised; the seed holds no SDK or C++ runtime and compiler-rt builtins only for this target; links take only MIR.Core's .tbd stubs through ld64.lld; ___chkstk_darwin is libSystem's, not a builtin
+gap aarch64-macos compile and link words not yet exercised; the seed holds no SDK or C++ runtime and compiler-rt builtins only for this target; links take only MIR.Core's .tbd stubs through ld64.lld; ___chkstk_darwin is libSystem's, not a builtin
+gap x86_64-windows compile and link words not yet exercised; the seed holds no SDK or C++ runtime and compiler-rt builtins only for this target; links take only import libraries made by bin/llvm-dlltool from MIR.Core's .def files, through lld-link; __chkstk and _fltused are the MSVC runtime's, not builtins
+gap aarch64-windows compile and link words not yet exercised; the seed holds no SDK or C++ runtime and compiler-rt builtins only for this target; links take only import libraries made by bin/llvm-dlltool from MIR.Core's .def files, through lld-link; __chkstk and _fltused are the MSVC runtime's, not builtins
+gap host the seed's own programs run only on x86-64 Linux with the platform's glibc at or above glibc-minimum
+file a07b93410485968fb75c450acd1d5fb3ec595282d558d52d43494b0fbbf7ca50 5136 bin/clang
+file c8b54f9f059cbf2e9a6af69f876835f2d4d81759704d865cd629de886bca4685 5184 bin/clang++
+file cebe5b86aa5a9dd65f9c0a08a76fe28272049babec63fce2ff21a2f1291398e8 5488 bin/clang-scan-deps
+file 9c4781f198cc4124e97ba4920524e1cc4eb7fbcb5a0517a55524c16dfd06c249 5168 bin/ld.lld
+file ba49ed5c9d6b858d5af192174d639930cfb02bb22e0650e8de4588717e8333c1 5200 bin/ld64.lld
+file 1e54530ca6079430d57585b52fc6e5ba4d877ecba8c8dfaf559f1f1b78e3aa91 5200 bin/lld-link
+file 85ef0add7977b98e68e742920738c655bd95a98c262a5540e7e711f5d3d93960 5184 bin/llvm-ar
+file ea63ba0ca790399261be4dd81d5c4ed23b2eb02875de0585c4778df6756e0d00 5376 bin/llvm-dlltool
+file f1a9fbe0f77faa6b75cc50465554766191c2e40514dedb4d9bdccab4dec71422 5184 bin/llvm-nm
+file dc69724234f448cd5de3fcb8d7cb96a87e828abd18b9dc9734674eec5cebe4c0 5376 bin/llvm-objcopy
+file 99a3e7c93012406cb0b40e79230024f2acf41f2086f5dabaf0516cf62903a1a0 5376 bin/llvm-objdump
+file 4c7bdd2f9742685378d53d666e6b7d65af274cc917546a3108836f1dce35fd44 5344 bin/llvm-ranlib
+file 0624ce6c70ba102b54ed33ffe25e2898f194640ef16724f67dbb2e6da377dd66 5376 bin/llvm-readelf
+file 9644395b114976a1a3efb62ed05853db1134a7f40b712566e22e08007a60cfee 5488 bin/llvm-symbolizer
+file e898b75d98406c52d1297317440c172d435f2f2d8edfe0cc067681a990923343 187120 lib/libgcc_s.so.1
+file 131f4348936e57fe0dbc4aa5ea3cf6299795bee082349be9d5bd5adf595ca768 2735712 lib/libstdc++.so.6
 symlink llvm/bin/clang clang-23
 symlink llvm/bin/clang++ clang
 file c3b4114e259e9769c3a32a74de3f2ed431fca20e0585eb76d6d9630fcb918a87 117056 llvm/bin/clang-23
@@ -3762,18 +3769,22 @@ file db39664ac9b8d0c53f5cda1e75ff236ffe509f6b773e3a75f31962c53ed7f326 640 llvm/l
 file 13a4c52ba6ba573814769c35cad705e0f70b57bdff3a93883d8f79e144150eaa 642 llvm/lib/clang/23/include/zos_wrappers/string.h
 file b6317562340353d762e174b0c2b05e7d885a4b77ac5c4e3501870213e7a091e2 622 llvm/lib/clang/23/include/zos_wrappers/time.h
 file 485608148018b1697e6273a82c7d7b385abc66cc766845d4327d36d49191e1ed 652 llvm/lib/clang/23/include/zos_wrappers/variant.h
+file 14396d50dfdcc3e89162d2a6907383010c5b05c58b2a75055e92a34e58ac13ff 125770 llvm/lib/clang/23/lib/aarch64-pc-windows-msvc/clang_rt.builtins.lib
 file dac4c0ec504fbbda201b8b9fe37980a0cae76f390e626b3275087082a188fb7b 3664 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/clang_rt.crtbegin.o
 file 4c0901a608112278f76b200a8c4c33fa27e7b0fd5e6e4eb0adae14c7081da3a7 840 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/clang_rt.crtend.o
-file 5a9519b1661c3f832a49041058f3119156c370f256fc46e2f6fa1a7aab1324d4 6420288 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.asan.a
+file f0582613fd26abc8f33f943366d9bffe366185778738df99a65b7e9842599e00 6409584 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.asan.a
 file e0290cc5c16e9f9c5157c78ba46d6c10b80c31b86fffd7b7d1a07cc822de96ab 88986 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.asan.a.syms
 file 2e5a43be8658b1ebc972ebd97d4b0a258c40bb42c4e84325b77b28ebcfb5811c 40200 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.asan_cxx.a
 file 6eac435ad2d94c93a4e3deb0ffb5e62e37ca5eb7b5f32d96ffc812abe54918d7 463 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.asan_cxx.a.syms
 file 3bf0b201e74eed776ac4a69d1be545f76ca23179b992ff159089bd712fd19b81 8048 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.asan_static.a
 file d3b4db3efee9d39b7a34307e9ce25701602722f8de511cb60f96f301445248eb 393320 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.builtins.a
-file 496e962acd6266f15b91a83472c693ec91438c71e100a42d207281495c9004cc 1835606 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.ubsan_standalone.a
+file c850591f29e2595f1b6792df6c4f49bb8bea56acee3ad791fe04952fa5408c0e 1830358 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.ubsan_standalone.a
 file 3cb55df810ba31b96cac6fc9d4b139e449f966b700a90cf7ec9720aea8b3b066 1860 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.ubsan_standalone.a.syms
-file 0a2884a46e85ea9c9e8d1c547bebb472ef45dcb3acaff14753a7b7dfc1ab6514 31538 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.ubsan_standalone_cxx.a
+file 83ce5a0c613d771b92c19af5f9cb15057ac84f4421fd3a253a3cd7e96c32103a 31458 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.ubsan_standalone_cxx.a
 file e75012de432dd345c24acb6eecad877944bd1944fec55c9b44218ef610424fd0 18 llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.ubsan_standalone_cxx.a.syms
+file ae205f4314459991b559f42c5199dfea61f9b87ac3b69dc127008fec25a5ac91 91264 llvm/lib/clang/23/lib/darwin/libclang_rt.osx.arm64.a
+file 1a8a7b277395792b4f79c955710b842b35b45ef1eb2e68b8d8251c8a385357d1 97272 llvm/lib/clang/23/lib/darwin/libclang_rt.osx.x86_64.a
+file 1690102eac05b4a0536d4cc5eee3a13642f7932f5a28f6cdd0cf27d65fb76c77 137920 llvm/lib/clang/23/lib/x86_64-pc-windows-msvc/clang_rt.builtins.lib
 file e2d8fce1c32b425c169416831deb908fe78b674f44f969860ccbff0de5528a56 2656 llvm/lib/clang/23/lib/x86_64-unknown-linux-gnu/clang_rt.crtbegin.o
 file 5230c5d7d129d1b43259094a678d5e6954f2722e565ed0b2b9db2d15e2a513cb 784 llvm/lib/clang/23/lib/x86_64-unknown-linux-gnu/clang_rt.crtend.o
 file be71c883fffbf841f7a86937551603b30d89e49e4dc83f5d7ff082e3afee231d 1264 llvm/lib/clang/23/lib/x86_64-unknown-linux-gnu/libclang_rt.asan-preinit.a
@@ -25700,4 +25711,4 @@ file d7e5ed8a2c5f100b641f0eb9720f7dcea9f368e53df6797b7ad462c808cf453c 174 sysroo
 file 89a70adcafc4b749f9590948e82c3a179a2bde9cd58c7b1c74694faefd6095e5 160 sysroots/linux-x64/usr/share/pkgconfig/xproto.pc
 file 0473f7317d18100a7fcb543fa97d68c23a4bc0e8f0fd10dcfabf2c0ed4eee045 239 sysroots/linux-x64/usr/share/pkgconfig/xtrans.pc
 file 7e8cff8e79b2ed4889a5ce8f00eb1a3445ce52d3624d09f8f30edfd67e2920c7 139 sysroots/linux-x64/usr/share/pkgconfig/xwaylandproto.pc
-identity dc7663c95a9cbbcabbcafd65f8d6a6f594bf51da883115a83ef8ac67a8dad62f
+identity 3a1da34f9da93c8454bf27d29ab08fb8e91be464f7545f60d40bbe798e8317a4
