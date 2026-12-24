@@ -1,0 +1,58 @@
+; MIR.Core module 2, `os`: the kernel32.dll entry points os_windows.cpp
+; declares, for an import library made without any vendor file
+; (llvm-dlltool -d os_link_windows_kernel32.def -l kernel32.lib -m
+; i386:x86-64 or -m arm64). Names are undecorated on x86-64 and AArch64.
+; The SRW lock and condition-variable names are kernel32 exports forwarded
+; to ntdll, which the loader resolves.
+
+LIBRARY kernel32.dll
+EXPORTS
+    AcquireSRWLockExclusive
+    CloseHandle
+    CreateDirectoryW
+    CreateFileMappingW
+    CreateFileW
+    CreatePipe
+    CreateProcessW
+    CreateThread
+    DeleteFileW
+    DuplicateHandle
+    ExitProcess
+    FindClose
+    FindFirstFileExW
+    FindNextFileW
+    FlushFileBuffers
+    GetCommandLineW
+    GetCurrentDirectoryW
+    GetCurrentProcess
+    GetEnvironmentVariableW
+    GetExitCodeProcess
+    GetFileAttributesW
+    GetFileInformationByHandle
+    GetFileInformationByHandleEx
+    GetFileSizeEx
+    GetLastError
+    GetProcessAffinityMask
+    GetStdHandle
+    GetSystemInfo
+    InitializeConditionVariable
+    InitializeSRWLock
+    LockFileEx
+    MapViewOfFile
+    MoveFileExW
+    QueryPerformanceCounter
+    QueryPerformanceFrequency
+    ReadFile
+    ReleaseSRWLockExclusive
+    RemoveDirectoryW
+    SetHandleInformation
+    SetLastError
+    SleepConditionVariableSRW
+    TerminateProcess
+    UnlockFileEx
+    UnmapViewOfFile
+    VirtualAlloc
+    VirtualFree
+    WaitForSingleObject
+    WakeConditionVariable
+    WriteFile
