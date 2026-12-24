@@ -78,7 +78,8 @@ VERSIONS={'greedy':{},'own':dict(STX_REGISTERS='own'),
           'own-distance':dict(STX_REGISTERS='own',STX_REGISTERS_EVICT='distance'),
           'slide-greedy':dict(STX_READY='live'),'slide-own':dict(STX_READY='live',STX_REGISTERS='own'),
           'loops':dict(STX_REGISTERS='loops'),'slide-loops':dict(STX_READY='live',STX_REGISTERS='loops'),
-          'budget':dict(STX_REGISTERS='budget'),'slide-budget':dict(STX_READY='live',STX_REGISTERS='budget')}
+          'budget':dict(STX_REGISTERS='budget'),'slide-budget':dict(STX_READY='live',STX_REGISTERS='budget'),
+          'price':dict(STX_REGISTERS='price')}
 
 
 def main():

@@ -9,7 +9,6 @@ namespace stx_budget {
 namespace {
 constexpr std::uint32_t source=0U;
 constexpr std::uint32_t sink=1U;
-constexpr std::uint32_t unreached=0xffffffffU;
 // Points are bucketed in groups of this many for the repair's search of
 // the places that cover a point.
 constexpr std::uint32_t bucket_points=64U;
@@ -39,66 +38,144 @@ struct Pending {
     Cost capacity{};
 };
 
+// A parent of a tree node: the arc that reaches it, or one of these.
+constexpr std::uint32_t no_parent=0xffffffffU;
+constexpr std::uint32_t terminal_parent=0xfffffffeU;
+constexpr std::uint32_t orphan_parent=0xfffffffdU;
+
+enum class Tree : std::uint8_t { free, source, sink };
+
+[[nodiscard]] bool infinite_cost(const Cost c) noexcept {
+    return c>=infinite || c<=-infinite;
+}
+
 // One value's graph for a minimum cut: label 1 (in a register, or memory
-// invalid) is the sink's side. The edges from the source to each place's
-// register node carry its price; they alone change between steps, and the
-// next cut starts from the last flow (Kohli and Torr): where a price falls
-// below its edge's flow, the edge keeps the flow and the difference goes to
-// the node's edge to the sink and to a constant.
+// invalid) is the sink's side. The source and sink edges of each node are
+// held as one residual, terminal_: above zero, room from the source; below,
+// room to the sink. Only the price edges from the source change between
+// steps; a change of price moves terminal_ by the same amount, which keeps
+// the flow found so far valid (Kohli and Torr). The flow is Boykov and
+// Kolmogorov's: two search trees grown from the terminals, a path where
+// they meet, and orphans adopted after each augmentation; the source's
+// tree at the end is the source side of the least cut.
 class Cut final {
 public:
     void build(const Value& value);
-    void price(const std::vector<Cost>& sums,const std::vector<Cost>& mu,const Value& value);
+    // True if any capacity changed, so that the cut must be found again.
+    [[nodiscard]] bool price(const std::vector<Cost>& sums,const std::vector<Cost>& mu,const Value& value);
     void flow();
-    [[nodiscard]] Cost energy() const noexcept { return total_>=infinite?infinite:total_-constant_; }
-    [[nodiscard]] bool feasible() const noexcept { return total_<infinite; }
+    [[nodiscard]] Cost energy() const noexcept { return infeasible_?infinite:energy_; }
+    [[nodiscard]] bool feasible() const noexcept { return !infeasible_; }
     void labels(std::vector<std::uint8_t>& in_register,std::vector<std::uint8_t>& invalid);
+    // The labels of the last cut found, for a later solve that finds the
+    // capacities unchanged.
+    void last(std::vector<std::uint8_t>& in_register,std::vector<std::uint8_t>& invalid) const {
+        in_register=in_register_;
+        invalid=invalid_;
+    }
+    // Whether the cut was built for a value of this shape.
+    [[nodiscard]] bool fits(const Value& value) const;
 
 private:
     void add(std::uint32_t from,std::uint32_t to,Cost capacity);
-    [[nodiscard]] bool levels();
-    [[nodiscard]] Cost augment();
+    void move_terminal(std::uint32_t node,Cost amount);
+    void start_trees();
+    // Grows the trees until they meet; the arc from the source's tree to
+    // the sink's, or no_parent.
+    [[nodiscard]] std::uint32_t grow();
+    void augment(std::uint32_t middle);
+    void adopt();
+    [[nodiscard]] bool rooted(std::uint32_t node,std::uint32_t& depth);
+    void activate(std::uint32_t node);
+    void measure();
 
     std::vector<Pending> pending_{};
     std::vector<std::uint32_t> first_{};
     std::vector<Arc> arcs_{};
-    // Per place: the arc from the source carrying the price, its reverse,
-    // the arc to the sink, and the price it was last given.
-    std::vector<std::uint32_t> priced_{};
-    std::vector<std::uint32_t> drained_{};
-    std::vector<Cost> nominal_{};
-    std::vector<std::uint32_t> level_{};
-    std::vector<std::uint32_t> next_{};
-    std::vector<std::uint32_t> stack_{};
+    // The capacities as built, for the energy of a cut.
+    std::vector<Cost> built_{};
+    // Each node's source and sink capacities apart from the prices.
+    std::vector<Cost> from_source_{};
+    std::vector<Cost> to_sink_{};
+    std::vector<Cost> terminal_{};
+    // The price each place was last given.
+    std::vector<Cost> given_{};
+    std::vector<Tree> tree_{};
+    std::vector<std::uint32_t> parent_{};
+    std::vector<std::uint32_t> stamp_{};
+    std::vector<std::uint32_t> depth_{};
+    std::vector<std::uint8_t> active_{};
     std::vector<std::uint32_t> queue_{};
-    Cost total_{};
-    Cost constant_{};
+    std::size_t head_{};
+    std::vector<std::uint32_t> orphans_{};
+    std::uint32_t time_{};
     std::uint32_t nodes_{};
+    Cost energy_{};
+    bool infeasible_{};
+    bool fresh_{true};
+    std::vector<std::uint8_t> in_register_{};
+    std::vector<std::uint8_t> invalid_{};
+    // The places and changes it was built from.
+    std::vector<Place> places_{};
+    std::vector<Change> changes_{};
+    bool remat_{};
 };
 
+[[nodiscard]] bool same_place(const Place& a,const Place& b) noexcept {
+    return a.first==b.first && a.count==b.count && a.grand_first==b.grand_first && a.grand_count==b.grand_count &&
+           a.use==b.use && a.def==b.def && a.fixed_register==b.fixed_register && a.fixed_invalid==b.fixed_invalid &&
+           a.lowered==b.lowered;
+}
+
+[[nodiscard]] bool same_change(const Change& a,const Change& b) noexcept {
+    return a.from==b.from && a.to==b.to && a.raise==b.raise && a.store==b.store && a.frozen==b.frozen &&
+           a.into_def==b.into_def;
+}
+
+bool Cut::fits(const Value& value) const {
+    if (first_.empty()) return false;
+    if (value.remat!=remat_ || value.places.size()!=places_.size() || value.changes.size()!=changes_.size()) return false;
+    for (std::size_t e=0U;e<places_.size();++e) {
+        if (!same_place(places_[e],value.places[e])) return false;
+    }
+    for (std::size_t c=0U;c<changes_.size();++c) {
+        if (!same_change(changes_[c],value.changes[c])) return false;
+    }
+    return true;
+}
+
 void Cut::add(const std::uint32_t from,const std::uint32_t to,const Cost capacity) {
+    const Cost held=capacity>infinite?infinite:capacity;
+    if (from==source) {
+        from_source_[to]=add_capped(from_source_[to],held);
+        return;
+    }
+    if (to==sink) {
+        to_sink_[from]=add_capped(to_sink_[from],held);
+        return;
+    }
     Pending edge{};
     edge.from=from;
     edge.to=to;
-    edge.capacity=capacity>infinite?infinite:capacity;
+    edge.capacity=held;
     pending_.push_back(edge);
 }
 
 void Cut::build(const Value& value) {
     const std::uint32_t places=static_cast<std::uint32_t>(value.places.size());
     nodes_=2U+2U*places;
+    ++work().cuts;
+    work().nodes+=nodes_;
+    work().biggest=std::max<std::uint64_t>(work().biggest,nodes_);
     pending_.clear();
-    std::vector<std::uint32_t> priced_pending(places,0U);
-    std::vector<std::uint32_t> drained_pending(places,0U);
+    from_source_.assign(nodes_,0);
+    to_sink_.assign(nodes_,0);
     for (std::uint32_t e=0U;e<places;++e) {
         const Place& place=value.places[e];
         const std::uint32_t reg=register_node(e);
         const std::uint32_t inv=invalid_node(e);
-        priced_pending[e]=static_cast<std::uint32_t>(pending_.size());
-        add(source,reg,0);
-        drained_pending[e]=static_cast<std::uint32_t>(pending_.size());
         const bool must=place.use || place.def || place.fixed_register==1;
-        add(reg,sink,must?infinite:0);
+        if (must) add(reg,sink,infinite);
         if (place.fixed_register==0 || place.lowered) add(source,reg,infinite);
         if (place.def || place.fixed_invalid==1) add(inv,sink,infinite);
         if (place.fixed_invalid==0) add(source,inv,infinite);
@@ -134,8 +211,8 @@ void Cut::build(const Value& value) {
     for (std::uint32_t v=0U;v<nodes_;++v) count[v+1U]+=count[v];
     first_=count;
     arcs_.assign(2U*pending_.size(),Arc{});
+    built_.assign(2U*pending_.size(),0);
     std::vector<std::uint32_t> fill(count.begin(),count.end()-1);
-    std::vector<std::uint32_t> placed(pending_.size(),0U);
     for (std::size_t k=0U;k<pending_.size();++k) {
         const Pending& edge=pending_[k];
         const std::uint32_t forward=fill[edge.from]++;
@@ -146,149 +223,365 @@ void Cut::build(const Value& value) {
         arcs_[backward].to=edge.from;
         arcs_[backward].reverse=forward;
         arcs_[backward].capacity=0;
-        placed[k]=forward;
+        built_[forward]=edge.capacity;
     }
-    priced_.assign(places,0U);
-    drained_.assign(places,0U);
-    for (std::uint32_t e=0U;e<places;++e) {
-        priced_[e]=placed[priced_pending[e]];
-        drained_[e]=placed[drained_pending[e]];
+    // Both terminal edges of a node carry their common part straight
+    // through: only the difference stays.
+    infeasible_=false;
+    terminal_.assign(nodes_,0);
+    for (std::uint32_t v=2U;v<nodes_;++v) {
+        const bool from_infinite=from_source_[v]>=infinite;
+        const bool to_infinite=to_sink_[v]>=infinite;
+        if (from_infinite && to_infinite) infeasible_=true;
+        if (from_infinite) terminal_[v]=infinite;
+        else if (to_infinite) terminal_[v]=-infinite;
+        else terminal_[v]=from_source_[v]-to_sink_[v];
     }
-    nominal_.assign(places,0);
-    level_.assign(nodes_,unreached);
-    next_.assign(nodes_,0U);
-    total_=0;
-    constant_=0;
+    given_.assign(places,0);
+    tree_.assign(nodes_,Tree::free);
+    parent_.assign(nodes_,no_parent);
+    stamp_.assign(nodes_,0U);
+    depth_.assign(nodes_,0U);
+    active_.assign(nodes_,0U);
+    queue_.clear();
+    orphans_.clear();
+    time_=0U;
+    energy_=0;
+    fresh_=true;
     pending_.clear();
+    places_=value.places;
+    changes_=value.changes;
+    remat_=value.remat;
 }
 
-void Cut::price(const std::vector<Cost>& sums,const std::vector<Cost>& mu,const Value& value) {
+void Cut::move_terminal(const std::uint32_t node,const Cost amount) {
+    Cost& held=terminal_[node];
+    if (infinite_cost(held)) return;
+    held+=amount;
+    if (held>=infinite) held=infinite;
+    if (held<=-infinite) held=-infinite;
+}
+
+bool Cut::price(const std::vector<Cost>& sums,const std::vector<Cost>& mu,const Value& value) {
+    bool changed=false;
     const std::uint32_t places=static_cast<std::uint32_t>(value.places.size());
     for (std::uint32_t e=0U;e<places;++e) {
         const Place& place=value.places[e];
         Cost wanted=0;
-        if (place.count) {
-            const Cost span=sums[place.first+place.count]-sums[place.first];
-            wanted=span;
-        }
+        if (place.count) wanted=sums[place.first+place.count]-sums[place.first];
         for (std::uint32_t k=place.grand_first;k<place.grand_first+place.grand_count;++k)
             wanted=add_capped(wanted,mu[value.grand[k]]);
         wanted=wanted>=infinite?infinite:wanted*static_cast<Cost>(value.width);
         if (wanted>infinite) wanted=infinite;
-        Arc& forward=arcs_[priced_[e]];
-        const Cost carried=arcs_[forward.reverse].capacity;
-        if (wanted>=carried) {
-            forward.capacity=wanted-carried;
-            nominal_[e]=wanted;
-            continue;
+        if (wanted==given_[e] && !fresh_) continue;
+        // The residual from the source moves by the change of price; flow
+        // already through the node stays (a fall below it becomes room to
+        // the sink, the same cut plus a constant).
+        const std::uint32_t reg=register_node(e);
+        if (wanted>=infinite || given_[e]>=infinite) {
+            // Prices are capped well below infinite; kept for safety.
+            terminal_[reg]=wanted>=infinite?infinite:terminal_[reg];
+        } else {
+            move_terminal(reg,wanted-given_[e]);
         }
-        // The flow stays; the edge's capacity rises back to it, and the same
-        // amount is added to the edge to the sink and to the constant.
-        const Cost excess=carried-wanted;
-        forward.capacity=0;
-        nominal_[e]=carried;
-        Arc& drain=arcs_[drained_[e]];
-        drain.capacity=add_capped(drain.capacity,excess);
-        constant_+=excess;
+        given_[e]=wanted;
+        changed=true;
     }
+    const bool first=fresh_;
+    fresh_=false;
+    return changed || first;
 }
 
-bool Cut::levels() {
-    std::fill(level_.begin(),level_.end(),unreached);
+void Cut::activate(const std::uint32_t node) {
+    if (active_[node]) return;
+    active_[node]=1U;
+    queue_.push_back(node);
+}
+
+// Fresh trees on the residual graph kept from the last flow: the nodes
+// with room from the source root the source's tree, those with room to the
+// sink the sink's.
+void Cut::start_trees() {
     queue_.clear();
-    level_[source]=0U;
-    queue_.push_back(source);
-    std::size_t head=0U;
-    while (head<queue_.size()) {
-        const std::uint32_t v=queue_[head];
-        ++head;
+    head_=0U;
+    orphans_.clear();
+    for (std::uint32_t v=2U;v<nodes_;++v) {
+        active_[v]=0U;
+        stamp_[v]=0U;
+        depth_[v]=0U;
+        if (terminal_[v]>0) {
+            tree_[v]=Tree::source;
+            parent_[v]=terminal_parent;
+            activate(v);
+        } else if (terminal_[v]<0) {
+            tree_[v]=Tree::sink;
+            parent_[v]=terminal_parent;
+            activate(v);
+        } else {
+            tree_[v]=Tree::free;
+            parent_[v]=no_parent;
+        }
+    }
+    time_=1U;
+}
+
+std::uint32_t Cut::grow() {
+    while (head_<queue_.size()) {
+        const std::uint32_t v=queue_[head_];
+        if (!active_[v] || tree_[v]==Tree::free) {
+            active_[v]=0U;
+            ++head_;
+            continue;
+        }
         for (std::uint32_t a=first_[v];a<first_[v+1U];++a) {
             const Arc& arc=arcs_[a];
-            if (arc.capacity<=0 || level_[arc.to]!=unreached) continue;
-            level_[arc.to]=level_[v]+1U;
-            queue_.push_back(arc.to);
+            const std::uint32_t w=arc.to;
+            if (tree_[v]==Tree::source) {
+                if (arc.capacity<=0) continue;
+                if (tree_[w]==Tree::free) {
+                    tree_[w]=Tree::source;
+                    parent_[w]=a;
+                    stamp_[w]=stamp_[v];
+                    depth_[w]=depth_[v]+1U;
+                    activate(w);
+                } else if (tree_[w]==Tree::sink) {
+                    return a;
+                }
+            } else {
+                if (arcs_[arc.reverse].capacity<=0) continue;
+                if (tree_[w]==Tree::free) {
+                    tree_[w]=Tree::sink;
+                    parent_[w]=arc.reverse;
+                    stamp_[w]=stamp_[v];
+                    depth_[w]=depth_[v]+1U;
+                    activate(w);
+                } else if (tree_[w]==Tree::source) {
+                    return arc.reverse;
+                }
+            }
         }
+        // Every arc looked at: the node leaves the queue until it is
+        // activated again.
+        active_[v]=0U;
+        ++head_;
     }
-    return level_[sink]!=unreached;
+    return no_parent;
 }
 
-// One blocking flow in the level graph, by an explicit stack of arcs.
-Cost Cut::augment() {
-    Cost pushed=0;
-    for (std::uint32_t v=0U;v<nodes_;++v) next_[v]=first_[v];
-    stack_.clear();
-    std::uint32_t at=source;
+// Pushes the bottleneck along source root ... u -> w ... sink root, where
+// middle is the arc u -> w; saturated tree arcs leave orphans.
+void Cut::augment(const std::uint32_t middle) {
+    const std::uint32_t u=arcs_[arcs_[middle].reverse].to;
+    const std::uint32_t w=arcs_[middle].to;
+    Cost least=arcs_[middle].capacity;
+    // Up the source's tree: parent arcs point from parent to child.
+    std::uint32_t at=u;
+    while (parent_[at]!=terminal_parent) {
+        const std::uint32_t a=parent_[at];
+        least=std::min(least,arcs_[a].capacity);
+        at=arcs_[arcs_[a].reverse].to;
+    }
+    least=std::min(least,terminal_[at]);
+    // Down the sink's tree: parent arcs point from child to parent.
+    at=w;
+    while (parent_[at]!=terminal_parent) {
+        const std::uint32_t a=parent_[at];
+        least=std::min(least,arcs_[a].capacity);
+        at=arcs_[a].to;
+    }
+    least=std::min(least,-terminal_[at]);
+    if (least>=infinite) {
+        infeasible_=true;
+        return;
+    }
+    Arc& crossing=arcs_[middle];
+    if (crossing.capacity<infinite) crossing.capacity-=least;
+    Arc& crossing_back=arcs_[crossing.reverse];
+    crossing_back.capacity=add_capped(crossing_back.capacity,least);
+    at=u;
+    while (parent_[at]!=terminal_parent) {
+        const std::uint32_t a=parent_[at];
+        Arc& arc=arcs_[a];
+        if (arc.capacity<infinite) arc.capacity-=least;
+        Arc& back=arcs_[arc.reverse];
+        back.capacity=add_capped(back.capacity,least);
+        const std::uint32_t up=back.to;
+        if (arc.capacity==0) {
+            parent_[at]=orphan_parent;
+            orphans_.push_back(at);
+        }
+        at=up;
+    }
+    move_terminal(at,-least);
+    if (terminal_[at]==0) {
+        parent_[at]=orphan_parent;
+        orphans_.push_back(at);
+    }
+    at=w;
+    while (parent_[at]!=terminal_parent) {
+        const std::uint32_t a=parent_[at];
+        Arc& arc=arcs_[a];
+        if (arc.capacity<infinite) arc.capacity-=least;
+        Arc& back=arcs_[arc.reverse];
+        back.capacity=add_capped(back.capacity,least);
+        const std::uint32_t down=arc.to;
+        if (arc.capacity==0) {
+            parent_[at]=orphan_parent;
+            orphans_.push_back(at);
+        }
+        at=down;
+    }
+    move_terminal(at,least);
+    if (terminal_[at]==0) {
+        parent_[at]=orphan_parent;
+        orphans_.push_back(at);
+    }
+}
+
+// Whether a node's path of parents reaches its terminal, and its depth;
+// stamps the path walked with the current time (Kolmogorov's heuristic).
+bool Cut::rooted(const std::uint32_t node,std::uint32_t& depth) {
+    std::uint32_t steps=0U;
+    std::uint32_t at=node;
+    bool reached=false;
     for (;;) {
-        if (at==sink) {
-            Cost least=infinite;
-            for (const std::uint32_t a : stack_) least=std::min(least,arcs_[a].capacity);
-            std::size_t cut_at=stack_.size();
-            for (std::size_t k=0U;k<stack_.size();++k) {
-                Arc& arc=arcs_[stack_[k]];
-                arc.capacity-=least;
-                Arc& back=arcs_[arc.reverse];
-                back.capacity=add_capped(back.capacity,least);
-                if (arc.capacity==0 && cut_at==stack_.size()) cut_at=k;
-            }
-            pushed=add_capped(pushed,least);
-            if (least>=infinite) return infinite;
-            stack_.resize(cut_at);
-            at=stack_.empty()?source:arcs_[stack_.back()].to;
+        if (stamp_[at]==time_) {
+            steps+=depth_[at];
+            reached=true;
+            break;
+        }
+        const std::uint32_t a=parent_[at];
+        if (a==terminal_parent) {
+            stamp_[at]=time_;
+            depth_[at]=1U;
+            steps+=1U;
+            reached=true;
+            break;
+        }
+        if (a==orphan_parent || a==no_parent) break;
+        ++steps;
+        at=tree_[at]==Tree::source?arcs_[arcs_[a].reverse].to:arcs_[a].to;
+    }
+    if (!reached) return false;
+    depth=steps;
+    // Stamp the path walked, with each node's depth.
+    at=node;
+    std::uint32_t d=steps;
+    while (stamp_[at]!=time_) {
+        stamp_[at]=time_;
+        depth_[at]=d;
+        --d;
+        const std::uint32_t a=parent_[at];
+        at=tree_[at]==Tree::source?arcs_[arcs_[a].reverse].to:arcs_[a].to;
+    }
+    return true;
+}
+
+void Cut::adopt() {
+    while (!orphans_.empty()) {
+        const std::uint32_t o=orphans_.back();
+        orphans_.pop_back();
+        const Tree side=tree_[o];
+        // A node with room to its own terminal roots itself again.
+        if ((side==Tree::source && terminal_[o]>0) || (side==Tree::sink && terminal_[o]<0)) {
+            parent_[o]=terminal_parent;
+            stamp_[o]=time_;
+            depth_[o]=1U;
             continue;
         }
-        bool moved=false;
-        while (next_[at]<first_[at+1U]) {
-            const Arc& arc=arcs_[next_[at]];
-            if (arc.capacity>0 && level_[arc.to]==level_[at]+1U) {
-                stack_.push_back(next_[at]);
-                at=arc.to;
-                moved=true;
-                break;
+        std::uint32_t best_arc=no_parent;
+        std::uint32_t best_depth=0xffffffffU;
+        for (std::uint32_t a=first_[o];a<first_[o+1U];++a) {
+            const Arc& arc=arcs_[a];
+            const std::uint32_t w=arc.to;
+            if (tree_[w]!=side) continue;
+            // The arc from w to o (source's tree) or from o to w (sink's)
+            // must have room.
+            const Cost room=side==Tree::source?arcs_[arc.reverse].capacity:arc.capacity;
+            if (room<=0) continue;
+            std::uint32_t d=0U;
+            if (!rooted(w,d)) continue;
+            if (d<best_depth) {
+                best_depth=d;
+                best_arc=side==Tree::source?arc.reverse:a;
             }
-            ++next_[at];
         }
-        if (moved) continue;
-        level_[at]=unreached;
-        if (stack_.empty()) break;
-        const std::uint32_t back=stack_.back();
-        stack_.pop_back();
-        at=arcs_[arcs_[back].reverse].to;
-        ++next_[at];
+        if (best_arc!=no_parent) {
+            parent_[o]=best_arc;
+            stamp_[o]=time_;
+            depth_[o]=best_depth+1U;
+            continue;
+        }
+        // No parent: o leaves its tree; neighbours that could reach it
+        // become active, and its children orphans.
+        for (std::uint32_t a=first_[o];a<first_[o+1U];++a) {
+            const Arc& arc=arcs_[a];
+            const std::uint32_t w=arc.to;
+            if (tree_[w]!=side) continue;
+            const Cost room=side==Tree::source?arcs_[arc.reverse].capacity:arc.capacity;
+            if (room>0) activate(w);
+            const std::uint32_t p=parent_[w];
+            if (p==terminal_parent || p==orphan_parent || p==no_parent) continue;
+            const std::uint32_t up=side==Tree::source?arcs_[arcs_[p].reverse].to:arcs_[p].to;
+            if (up==o) {
+                parent_[w]=orphan_parent;
+                orphans_.push_back(w);
+            }
+        }
+        tree_[o]=Tree::free;
+        parent_[o]=no_parent;
+        active_[o]=0U;
     }
-    return pushed;
+    ++time_;
 }
 
 void Cut::flow() {
-    while (total_<infinite && levels()) {
-        const Cost pushed=augment();
-        total_=add_capped(total_,pushed);
-        if (pushed==0) break;
+    ++work().flows;
+    if (infeasible_) return;
+    start_trees();
+    for (;;) {
+        const std::uint32_t middle=grow();
+        if (middle==no_parent) break;
+        ++work().phases;
+        augment(middle);
+        if (infeasible_) return;
+        adopt();
     }
+    measure();
+}
+
+// The cut's cost under the prices: source edges into the sink's side, sink
+// edges out of the source's side, and arcs between, as built.
+void Cut::measure() {
+    Cost total=0;
+    const std::uint32_t places=(nodes_-2U)/2U;
+    for (std::uint32_t v=2U;v<nodes_;++v) {
+        const bool on_source=tree_[v]==Tree::source;
+        Cost from=from_source_[v];
+        if (v>=2U && ((v-2U)&1U)==0U && (v-2U)/2U<places) from=add_capped(from,given_[(v-2U)/2U]);
+        if (!on_source) total=add_capped(total,from);
+        else total=add_capped(total,to_sink_[v]);
+        if (!on_source) continue;
+        for (std::uint32_t a=first_[v];a<first_[v+1U];++a) {
+            if (tree_[arcs_[a].to]==Tree::source) continue;
+            total=add_capped(total,built_[a]);
+        }
+    }
+    work().scanned+=arcs_.size();
+    if (total>=infinite) infeasible_=true;
+    energy_=total;
 }
 
 void Cut::labels(std::vector<std::uint8_t>& in_register,std::vector<std::uint8_t>& invalid) {
-    std::fill(level_.begin(),level_.end(),unreached);
-    queue_.clear();
-    level_[source]=0U;
-    queue_.push_back(source);
-    std::size_t head=0U;
-    while (head<queue_.size()) {
-        const std::uint32_t v=queue_[head];
-        ++head;
-        for (std::uint32_t a=first_[v];a<first_[v+1U];++a) {
-            const Arc& arc=arcs_[a];
-            if (arc.capacity<=0 || level_[arc.to]!=unreached) continue;
-            level_[arc.to]=0U;
-            queue_.push_back(arc.to);
-        }
-    }
     const std::uint32_t places=(nodes_-2U)/2U;
     in_register.assign(places,0U);
     invalid.assign(places,0U);
     for (std::uint32_t e=0U;e<places;++e) {
-        in_register[e]=level_[register_node(e)]==unreached?1U:0U;
-        invalid[e]=level_[invalid_node(e)]==unreached?1U:0U;
+        in_register[e]=tree_[register_node(e)]==Tree::source?0U:1U;
+        invalid[e]=tree_[invalid_node(e)]==Tree::source?0U:1U;
     }
+    in_register_=in_register;
+    invalid_=invalid;
 }
 
 void prefix(const std::vector<Cost>& lambda,std::vector<Cost>& sums) {
@@ -388,7 +681,7 @@ struct Labels {
                            std::vector<std::uint8_t>& in_register,std::vector<std::uint8_t>& invalid) {
     Cut cut{};
     cut.build(value);
-    cut.price(sums,mu,value);
+    (void)cut.price(sums,mu,value);
     cut.flow();
     if (!cut.feasible()) return false;
     cut.labels(in_register,invalid);
@@ -425,13 +718,14 @@ struct Lowering {
     return add_capped(raise,entered?store:0);
 }
 
-void consider(std::vector<Value>& values,const Labels& labels,const std::vector<Cost>& sums,const std::vector<Cost>& mu,
+void consider(std::vector<Value>& values,const Labels& labels,const std::vector<std::vector<std::uint8_t>>& refused,
               const std::uint32_t v,const std::uint32_t e,Lowering& best) {
-    (void)sums;
-    (void)mu;
     const Value& value=values[v];
     const Place& place=value.places[e];
     if (!labels.in_register[v][e] || place.use || place.def || place.fixed_register==1 || place.lowered) return;
+    // A place whose lowering left its value no cut (joined to a use by a
+    // frozen edge, say) is not tried again in this repair.
+    if (!refused[v].empty() && refused[v][e]) return;
     const Cost delta=estimate(value,labels,v,e);
     if (best.found && (delta>best.delta || (delta==best.delta && (v>best.value || (v==best.value && e>=best.place))))) return;
     best.found=true;
@@ -467,11 +761,15 @@ void consider(std::vector<Value>& values,const Labels& labels,const std::vector<
     std::size_t limit=0U;
     for (const Value& value : values) limit+=value.places.size();
     limit=2U*limit+16U;
+    std::vector<std::vector<std::uint8_t>> refused(values.size());
     for (;;) {
         bool changed=false;
         for (std::uint32_t p=0U;p<problem.points;++p) {
             while (load[p]>problem.budget[p]) {
-                if (++rounds>limit) return false;
+                if (++rounds>limit) {
+                    ++work().failed_rounds;
+                    return false;
+                }
                 Lowering best{};
                 const std::uint32_t k=p/bucket_points;
                 for (std::uint32_t at=coverage.first[k];at<coverage.first[k+1U];++at) {
@@ -479,13 +777,21 @@ void consider(std::vector<Value>& values,const Labels& labels,const std::vector<
                     const std::uint32_t e=coverage.place[at];
                     const Place& place=values[v].places[e];
                     if (p<place.first || p>=place.first+place.count) continue;
-                    consider(values,labels,sums,mu,v,e,best);
+                    consider(values,labels,refused,v,e,best);
                 }
-                if (!best.found) return false;
+                if (!best.found) {
+                    ++work().failed_none;
+                    return false;
+                }
                 add_load(values[best.value],labels.in_register[best.value],load,through,-1);
                 const bool taken=apply(values,labels,sums,mu,best);
                 add_load(values[best.value],labels.in_register[best.value],load,through,1);
-                if (!taken) return false;
+                if (!taken) {
+                    ++work().failed_taken;
+                    if (refused[best.value].empty()) refused[best.value].assign(values[best.value].places.size(),0U);
+                    refused[best.value][best.place]=1U;
+                    continue;
+                }
                 changed=true;
             }
         }
@@ -499,14 +805,19 @@ void consider(std::vector<Value>& values,const Labels& labels,const std::vector<
                         bool passes=false;
                         for (std::uint32_t k=place.grand_first;k<place.grand_first+place.grand_count;++k)
                             passes=passes || values[v].grand[k]==g;
-                        if (passes) consider(values,labels,sums,mu,v,e,best);
+                        if (passes) consider(values,labels,refused,v,e,best);
                     }
                 }
                 if (!best.found) return false;
                 add_load(values[best.value],labels.in_register[best.value],load,through,-1);
                 const bool taken=apply(values,labels,sums,mu,best);
                 add_load(values[best.value],labels.in_register[best.value],load,through,1);
-                if (!taken) return false;
+                if (!taken) {
+                    ++work().failed_taken;
+                    if (refused[best.value].empty()) refused[best.value].assign(values[best.value].places.size(),0U);
+                    refused[best.value][best.place]=1U;
+                    continue;
+                }
                 changed=true;
             }
         }
@@ -547,7 +858,124 @@ void forced_load(const Problem& problem,std::vector<Cost>& load) {
     }
 }
 
+std::vector<Cost> least_cuts(const Value& value,const std::vector<std::vector<Cost>>& prices) {
+    std::vector<Cost> energies{};
+    Cut cut{};
+    cut.build(value);
+    // Each price vector is per place; as sums over one point per place.
+    std::vector<Cost> mu{};
+    Value priced=value;
+    for (std::uint32_t e=0U;e<priced.places.size();++e) {
+        priced.places[e].first=e;
+        priced.places[e].count=1U;
+        priced.places[e].grand_count=0U;
+    }
+    priced.width=1U;
+    for (const std::vector<Cost>& step : prices) {
+        std::vector<Cost> sums(step.size()+1U,0);
+        for (std::size_t e=0U;e<step.size();++e) sums[e+1U]=add_capped(sums[e],step[e]);
+        if (cut.price(sums,mu,priced)) cut.flow();
+        energies.push_back(cut.feasible()?cut.energy():infinite);
+    }
+    return energies;
+}
+
+Work& work() {
+    thread_local Work counted{};
+    return counted;
+}
+
+namespace {
+// A price above any real cost: a place priced with it is never in a
+// register in a least cut.
+constexpr Cost forbidden=Cost{1}<<40U;
+
+// Each value in turn, the others held: its least real cost where a
+// register is free (the budget not met by the others) and none where it is
+// not, places through grandchildren kept as they are. A step is taken only
+// if it costs less, so the plan stays within the budget and its cost only
+// falls; the passes end when none does. The relaxed labels can leave a
+// value in memory where the budget had room: the repair only lowers, and
+// this raises it back.
+[[nodiscard]] Cost improve(const Problem& problem,Labels& labels,std::vector<std::uint32_t>& through) {
+    const std::uint32_t points=problem.points;
+    std::vector<Cost> load(points,0);
+    through.assign(problem.grandchildren.size(),0U);
+    for (std::size_t v=0U;v<problem.values.size();++v) add_load(problem.values[v],labels.in_register[v],load,through,1);
+    std::vector<Cost> cost(problem.values.size(),0);
+    for (std::size_t v=0U;v<problem.values.size();++v)
+        cost[v]=real_cost(problem.values[v],labels.in_register[v],labels.invalid[v]);
+    const std::vector<Cost> mu(problem.grandchildren.size(),0);
+    std::vector<Cost> price(points,0);
+    std::vector<Cost> sums{};
+    std::vector<std::uint8_t> in_register{};
+    std::vector<std::uint8_t> invalid{};
+    bool changed=true;
+    while (changed) {
+        changed=false;
+        for (std::size_t v=0U;v<problem.values.size();++v) {
+            const Value& value=problem.values[v];
+            if (cost[v]==0) continue;
+            add_load(value,labels.in_register[v],load,through,-1);
+            Value held=value;
+            for (std::size_t e=0U;e<held.places.size();++e) {
+                if (held.places[e].grand_count) held.places[e].fixed_register=labels.in_register[v][e]?1:0;
+            }
+            for (std::uint32_t p=0U;p<points;++p) {
+                price[p]=load[p]+static_cast<Cost>(value.width)<=problem.budget[p]?0:forbidden;
+            }
+            sums.assign(points+1U,0);
+            for (std::uint32_t p=0U;p<points;++p) sums[p+1U]=add_capped(sums[p],price[p]);
+            // A place joined to a use can be priced out and still be in a
+            // register: such a labelling is not taken.
+            bool fits=resolve(held,sums,mu,in_register,invalid);
+            for (std::size_t e=0U;fits && e<held.places.size();++e) {
+                if (!in_register[e]) continue;
+                const Place& place=held.places[e];
+                for (std::uint32_t p=place.first;p<place.first+place.count;++p) {
+                    if (price[p]!=0) fits=false;
+                }
+            }
+            if (fits) {
+                const Cost next=real_cost(value,in_register,invalid);
+                if (next<cost[v]) {
+                    labels.in_register[v]=in_register;
+                    labels.invalid[v]=invalid;
+                    cost[v]=next;
+                    changed=true;
+                    ++work().improved;
+                }
+            }
+            add_load(value,labels.in_register[v],load,through,1);
+        }
+    }
+    Cost upper=0;
+    for (std::size_t v=0U;v<problem.values.size();++v) upper=add_capped(upper,cost[v]);
+    for (std::size_t g=0U;g<problem.grandchildren.size();++g)
+        upper=add_capped(upper,upper_at(problem.grandchildren[g],through[g]));
+    return upper;
+}
+} // namespace
+
+struct Warm::State {
+    std::vector<Cut> cuts{};
+};
+
+Warm::Warm() : state_(std::make_unique<State>()) {}
+Warm::~Warm()=default;
+Warm::Warm(Warm&&) noexcept=default;
+Warm& Warm::operator=(Warm&&) noexcept=default;
+
+void Warm::clear() {
+    (*state_).cuts.clear();
+}
+
 Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& lambda,std::vector<Cost>& mu) {
+    Warm none{};
+    return solve(problem,settings,lambda,mu,none);
+}
+
+Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& lambda,std::vector<Cost>& mu,Warm& warm) {
     Plan plan{};
     const std::uint32_t points=problem.points;
     lambda.resize(points,0);
@@ -574,8 +1002,19 @@ Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& la
         contested[p]=most[p]>problem.budget[p]?1U:0U;
         if (!contested[p]) lambda[p]=0;
     }
-    std::vector<Cut> cuts(problem.values.size());
-    for (std::size_t v=0U;v<problem.values.size();++v) cuts[v].build(problem.values[v]);
+    // Cuts of values shaped as in the last solve given the same warm state
+    // keep their flow and labels: only prices differ between such solves.
+    std::vector<Cut>& cuts=(*warm.state_).cuts;
+    if (cuts.size()!=problem.values.size()) cuts.assign(problem.values.size(),Cut{});
+    std::vector<std::uint8_t> kept(problem.values.size(),0U);
+    for (std::size_t v=0U;v<problem.values.size();++v) {
+        if (cuts[v].fits(problem.values[v])) {
+            kept[v]=1U;
+            ++work().kept;
+            continue;
+        }
+        cuts[v].build(problem.values[v]);
+    }
     std::vector<Value> working=problem.values;
     Coverage coverage{};
     cover(problem,coverage);
@@ -583,6 +1022,9 @@ Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& la
     Labels labels{};
     labels.in_register.resize(problem.values.size());
     labels.invalid.resize(problem.values.size());
+    for (std::size_t v=0U;v<problem.values.size();++v) {
+        if (kept[v]) cuts[v].last(labels.in_register[v],labels.invalid[v]);
+    }
     std::vector<Cost> sums{};
     std::vector<Cost> load(points,0);
     std::vector<std::uint32_t> through(problem.grandchildren.size(),0U);
@@ -600,14 +1042,17 @@ Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& la
         Cost total=0;
         bool solvable=true;
         for (std::size_t v=0U;v<problem.values.size();++v) {
-            cuts[v].price(sums,mu,problem.values[v]);
-            cuts[v].flow();
-            if (!cuts[v].feasible()) {
-                solvable=false;
-                break;
+            // A cut whose capacities did not change keeps its flow and its
+            // labels.
+            if (cuts[v].price(sums,mu,problem.values[v])) {
+                cuts[v].flow();
+                if (!cuts[v].feasible()) {
+                    solvable=false;
+                    break;
+                }
+                cuts[v].labels(labels.in_register[v],labels.invalid[v]);
             }
             total=add_capped(total,cuts[v].energy());
-            cuts[v].labels(labels.in_register[v],labels.invalid[v]);
         }
         if (!solvable) {
             plan.feasible=false;
@@ -699,6 +1144,7 @@ Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& la
         plan.feasible=false;
         return plan;
     }
+    best_upper=std::min(best_upper,improve(problem,best_labels,best_through));
     plan.feasible=true;
     plan.upper=best_upper;
     plan.in_register=best_labels.in_register;

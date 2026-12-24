@@ -17,7 +17,9 @@ import hashlib,json,os,random,shlex,shutil,signal,socket,subprocess,sys,threadin
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 W=Path(os.environ['W']); L=Path('/Volumes/Storage/astra-build/stx-analysis-01a2968f'); S=L/'data/tier/stock'
-A=W/'judge'; A.mkdir(exist_ok=True)
+# JUDGE names the directory of one judgement (default judge), so a later
+# round starts from a fresh frozen compiler; JUDGE_VERSIONS picks versions.
+A=W/os.environ.get('JUDGE','judge'); A.mkdir(exist_ok=True)
 LOCK=Path('/Volumes/Storage/priroda/measure.lock')
 INDEX='/Volumes/Storage/priroda/boot/work/feedback/index.bin'
 MEASURE='/Volumes/Storage/priroda/boot/work/pmu/measure'
@@ -25,10 +27,20 @@ sys.path.insert(0,str(W/'tree/bootstrap/tools'))
 from rounds import OPTIONS
 # The versions: what the private compiler is asked to do while building
 # Clang, and, for compile time, while compiling the twelve files.
+# d-price: greedy after the third version's merge of copies, each
+# function's price written to A/prices (the declared input of d-budget);
+# d-budget: the third version, keeping greedy's allocation wherever greedy
+# costs no more in the same model.
 VERSIONS={'own':dict(STX_REGISTERS='own'),
           'c':dict(STX_SHAPING='demands',STX_READY='live',STX_STUDY='no-bunch'),
           'd':dict(STX_SHAPING='demands',STX_READY='live'),
-          'd-own':dict(STX_SHAPING='demands',STX_READY='live',STX_REGISTERS='own')}
+          'd-own':dict(STX_SHAPING='demands',STX_READY='live',STX_REGISTERS='own'),
+          'd-price':dict(STX_SHAPING='demands',STX_READY='live',STX_REGISTERS='price',
+                         STX_REGISTERS_PRICES=str(A/'prices')),
+          'd-budget':dict(STX_SHAPING='demands',STX_READY='live',STX_REGISTERS='budget',
+                          STX_REGISTERS_GREEDY_PRICES=str(A/'greedy.prices'))}
+if os.environ.get('JUDGE_VERSIONS'):
+    VERSIONS={k:VERSIONS[k] for k in os.environ['JUDGE_VERSIONS'].split(',')}
 WANT=['Lex/Lexer.cpp','Lex/PPExpressions.cpp','Basic/Diagnostic.cpp','Parse/ParseExpr.cpp','CodeGen/CGExpr.cpp',
       'Support/APInt.cpp','Analysis/ValueTracking.cpp','IR/Verifier.cpp','CodeGen/MachineScheduler.cpp','AST/Decl.cpp',
       'Sema/SemaStmt.cpp','MC/MCAssembler.cpp']
@@ -78,6 +90,10 @@ def build():
         t=A/'tree'; shutil.rmtree(t,ignore_errors=True)
         st=A/('stats-'+name); shutil.rmtree(st,ignore_errors=True); st.mkdir()
         tmp=A/'tmp'; tmp.mkdir(exist_ok=True)
+        if 'STX_REGISTERS_PRICES' in mode:
+            shutil.rmtree(A/'prices',ignore_errors=True); (A/'prices').mkdir()
+        if 'STX_REGISTERS_GREEDY_PRICES' in mode and not (A/'greedy.prices').exists():
+            raise RuntimeError('d-budget needs greedy.prices: build d-price first')
         e=dict(clean,CC=str(drv/'clang'),CXX=str(drv/'clang++'),SOURCE_DATE_EPOCH='1767225600',ZERO_AR_DATE='1',
                TMPDIR=str(tmp),STX_NESTED=INDEX,STX_SHAPE_STATS=str(st),**mode)
         with open(A/(name+'.log'),'wb') as log:
@@ -85,6 +101,10 @@ def build():
             run_build(['cmake','-G','Ninja','-S',str(L/'secondsrc/llvm'),'-B',str(t),*OPTIONS],e,log)
             run_build(['nice','-n','5','ninja','-C',str(t),'-j','4','clang'],e,log)
         shutil.copy2(t/'bin/clang-23',out); shutil.rmtree(t); shutil.rmtree(st)
+        if 'STX_REGISTERS_PRICES' in mode:
+            # One table, the prices of every function the build compiled.
+            with open(A/'greedy.prices','w') as table:
+                for f in sorted((A/'prices').glob('*.prices')): table.write(f.read_text())
         print(time.strftime('%T'),'built',name,f'{(time.time()-start)/60:.0f} min',flush=True)
     if not (A/'clang-twin').exists(): shutil.copy2(S/'bin/clang-23',A/'clang-twin')
 
@@ -109,8 +129,14 @@ def measure(rounds):
     built={'stock':(S/'bin/clang-23',{}),'twin':(A/'clang-twin',{})}
     for name in VERSIONS: built['clang-'+name]=(A/('clang-'+name),{})
     # Compile time: the frozen private compiler doing each version's work.
-    for name in ('own','c','d','d-own'):
-        built['compile-'+name]=(A/'driver/bin/clang-23',dict(VERSIONS[name],STX_NESTED=INDEX))
+    for name in ('own','c','d','d-own','d-price','d-budget'):
+        if name not in VERSIONS: continue
+        mode=dict(VERSIONS[name],STX_NESTED=INDEX)
+        # Compile time writes no prices and prints no counts.
+        mode.pop('STX_REGISTERS_STATS',None)
+        if 'STX_REGISTERS_PRICES' in mode: mode['STX_REGISTERS_PRICES']=str(A/'tmp-prices')
+        built['compile-'+name]=(A/'driver/bin/clang-23',mode)
+    (A/'tmp-prices').mkdir(exist_ok=True)
     db=json.loads((S/'compile_commands.json').read_text()); rows={w:[x for x in db if x['file'].endswith('/lib/'+w)][0] for w in WANT}
     def one(job):
         w,n,k=job; r=rows[w]; c=shlex.split(r['command']); o=A/f"o-{w.replace('/','_')}-{n}-{k}.o"; cnt=Path(str(o)+'.counter')

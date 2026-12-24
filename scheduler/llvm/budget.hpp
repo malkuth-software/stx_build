@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 // The price solver of Priroda's third allocator (docs/registers.md, "The third
@@ -101,6 +102,29 @@ struct Plan {
 [[nodiscard]] Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& lambda,
                          std::vector<Cost>& mu);
 
+// The cuts of one problem kept between its solves, which differ only in
+// budgets and prices (the root's callee-saved counts, the retries after a
+// binding failure): a cut whose value has the same shape keeps its flow.
+class Warm final {
+public:
+    Warm();
+    ~Warm();
+    Warm(Warm&&) noexcept;
+    Warm& operator=(Warm&&) noexcept;
+    Warm(const Warm&)=delete;
+    Warm& operator=(const Warm&)=delete;
+    void clear();
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+    friend Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& lambda,std::vector<Cost>& mu,
+                      Warm& warm);
+};
+
+[[nodiscard]] Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& lambda,
+                         std::vector<Cost>& mu,Warm& warm);
+
 // The real cost of a labelling: raisings and stores, weighted, no prices.
 [[nodiscard]] Cost real_cost(const Value& value,const std::vector<std::uint8_t>& in_register,
                              const std::vector<std::uint8_t>& invalid);
@@ -108,4 +132,24 @@ struct Plan {
 // Units that must hold a register at each point whatever the prices: uses
 // still live after the point, definitions, places fixed in a register.
 void forced_load(const Problem& problem,std::vector<Cost>& load);
+
+// Tests only: one value's least cut under each price vector in turn (one
+// price per place), on one graph warm-started from step to step.
+[[nodiscard]] std::vector<Cost> least_cuts(const Value& value,const std::vector<std::vector<Cost>>& prices);
+
+// Study only: the work the cuts did on this thread since the last reset.
+struct Work {
+    std::uint64_t cuts{};
+    std::uint64_t flows{};
+    std::uint64_t phases{};
+    std::uint64_t scanned{};
+    std::uint64_t nodes{};
+    std::uint64_t biggest{};
+    std::uint64_t kept{};
+    std::uint64_t failed_rounds{};
+    std::uint64_t failed_none{};
+    std::uint64_t failed_taken{};
+    std::uint64_t improved{};
+};
+[[nodiscard]] Work& work();
 } // namespace stx_budget

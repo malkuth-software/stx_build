@@ -36,7 +36,11 @@ ORDER={'off':dict(STX_SHAPING='demands'),
        'c-even':dict(STX_SHAPING='demands',STX_READY='live',STX_STUDY='no-bunch,slide-even',STX_SLIDE_PROFILE='1'),
        'd':dict(STX_SHAPING='demands',STX_READY='live',STX_SLIDE_PROFILE='1')}
 KINDS=['copy','pair','subs','fusion']
-ALLOC={'greedy':{},'own':dict(STX_REGISTERS='own'),'loops':dict(STX_REGISTERS='loops'),'budget':dict(STX_REGISTERS='budget')}
+# price: LLVM's greedy unchanged, each function's price written for floor;
+# floor: the third version keeping greedy wherever greedy costs no more in
+# the same model (prices from the price run in the same order).
+ALLOC={'greedy':{},'own':dict(STX_REGISTERS='own'),'loops':dict(STX_REGISTERS='loops'),'budget':dict(STX_REGISTERS='budget'),
+       'price':dict(STX_REGISTERS='price'),'floor':dict(STX_REGISTERS='budget')}
 PICK=[x.split(':')[1].split(',') for x in sys.argv[2:] if x.startswith('versions:')]
 VERSIONS=[tuple(v.split('+')) for v in PICK[0]] if PICK else [('off','greedy'),('before','greedy'),('a','greedy'),('b','greedy'),('c','greedy'),('c-even','greedy')]
 db=json.loads((S/'compile_commands.json').read_text())
@@ -58,7 +62,30 @@ def environment(o,a,stats,tag):
     st=OUT/('st-'+tag); st.mkdir(exist_ok=True)
     e=dict(clean,STX_NESTED=INDEX,STX_SHAPE_STATS=str(st),**ORDER[o],**ALLOC[a],**EXTRA)
     if stats: e['STX_REGISTERS_STATS']='1'
+    if a=='price': e['STX_REGISTERS_PRICES']=str(OUT/f'prices-{o}')
+    if a=='floor': e['STX_REGISTERS_GREEDY_PRICES']=str(OUT/f'greedy-{o}.prices')
     return e
+
+
+def prepare_prices(versions):
+    # Greedy's prices, per order a floor version uses: every file once under
+    # price, the files joined into one table.
+    orders=sorted({o for o,a in versions if a=='floor'})
+    if not orders: return
+    for o in orders:
+        d=OUT/f'prices-{o}'
+        if d.exists():
+            for f in d.glob('*'): f.unlink()
+        d.mkdir(exist_ok=True)
+    def one(job):
+        w,o=job; obj=OUT/f"price-{w.replace('/','_')}.{o}.o"
+        c,d=command(w,obj,[])
+        subprocess.run(['nice',*c],cwd=d,env=environment(o,'price',False,obj.stem),check=True,capture_output=True)
+        obj.unlink()
+    with ThreadPoolExecutor(4) as x: list(x.map(one,[(w,o) for w in WANT for o in orders]))
+    for o in orders:
+        with open(OUT/f'greedy-{o}.prices','w') as table:
+            for f in sorted((OUT/f'prices-{o}').glob('*.prices')): table.write(f.read_text())
 
 
 def kinds(obj):
@@ -113,7 +140,9 @@ def static(job):
             at=t.index('csr')
             functions[t[2]]=dict(who=t[1],copies=int(t[3]),spills=int(t[4]),reloads=int(t[5]),folded_spills=int(t[6]),
                                  folded_reloads=int(t[7]),weighted_copies=int(t[8]),weighted_spills=int(t[9]),
-                                 weighted_reloads=int(t[10]),csr=t[at+1:])
+                                 weighted_reloads=int(t[10]),csr=t[at+1:],
+                                 price=int(t[t.index('price')+1]),remat=int(t[t.index('remat')+1]),
+                                 allocated_csr=int(t[t.index('allocated_csr')+1]))
         elif t and t[0]=='STX-REGISTERS':
             for k,v in zip(t[1::2],t[2::2]): totals[k]=totals.get(k,0)+int(v)
         elif t and t[0]=='STX-MOVES':
@@ -238,12 +267,12 @@ def budget_report(res,F):
     # cost in the same model (weighted spills and reloads, and two
     # instructions per callee-saved register written), compile time.
     for v in VERSIONS:
-        if v[1]!='budget': continue
+        if v[1] not in ('budget','floor'): continue
         status=collections.Counter(); B={}
         for r in res:
             if (r['order'],r['alloc'])!=v: continue
             for n,c in r.get('budget',{}).items(): status[c['status']]+=1; B[(r['file'],n)]=c
-        print(f'\nbudget {v[0]}: functions by status',dict(sorted(status.items())))
+        print(f'\n{v[1]} {v[0]}: functions by status',dict(sorted(status.items())))
         tot=collections.Counter()
         for c in B.values():
             for k in ('raises','stores','remats','remat_weight','forced','forced_weight','moved','extra','dead','solves','tries'): tot[k]+=c.get(k,0)
@@ -253,7 +282,9 @@ def budget_report(res,F):
             if c['status']!='ok': continue
             g=F.get(((v[0],'greedy'),w,n))
             if not g: continue
-            gcost=g['weighted_spills']+g['weighted_reloads']+512*len(g['csr'])
+            # Greedy priced as the plan is: spills, reloads, recomputations,
+            # and the callee-saved registers it gave values (not LR).
+            gcost=g['price']
             if c['lower']>c['plan']: bad+=1
             rows.append((c['plan']-c['lower'],c['lower'],c['plan'],gcost,w,n))
             if gcost<=c['lower']: floor.append((c['lower'],gcost,w,n))
@@ -261,7 +292,18 @@ def budget_report(res,F):
         rows.sort(key=lambda x:(-x[0],x[5]))
         print('  largest gaps (plan - lower), visits per entry: lower, plan, greedy')
         for gap,lo,pl,gc,w,n in rows[:12]: print(f"   {gap/256:9.1f}  {lo/256:9.1f} {pl/256:9.1f} {gc/256:9.1f}  {w:22} {n[:70]}")
-        print(f'  functions where greedy costs no more than our lower bound: {len(floor)}')
+        print(f'  functions where greedy costs less than our lower bound: {sum(1 for x in floor if x[1]<x[0])}, no more: {len(floor)}')
+        # The allocation emitted, priced by the report, against greedy's in
+        # the same order: the floor holds where it is never above.
+        mine=sum(f['price'] for (vv,w,n),f in F.items() if vv==v); theirs=0; worse=[]
+        for (vv,w,n),f in F.items():
+            if vv!=v: continue
+            g=F.get(((v[0],'greedy'),w,n))
+            if not g: continue
+            theirs+=g['price']
+            if f['price']>g['price']: worse.append((f['price']-g['price'],w,n,B.get((w,n),{}).get('status')))
+        print(f"  emitted, priced: {mine/256:.1f} against greedy {theirs/256:.1f}; above greedy in {len(worse)} functions, by {sum(x[0] for x in worse)/256:.1f}")
+        for d,w,n,s in sorted(worse,reverse=True)[:8]: print(f"   +{d/256:.1f} {w:22} {n[:70]} {s}")
         floor.sort(key=lambda x:(-x[0],x[3]))
         for lo,gc,w,n in floor[:40]: print(f"   lower {lo/256:9.1f} greedy {gc/256:9.1f}  {w:22} {n[:80]}")
     print('\ncompile time (wall seconds, the study compiles with stats on and 4 jobs at once)')
@@ -297,6 +339,7 @@ def main():
     mode=sys.argv[1]
     if mode=='static':
         verify='--verify' in sys.argv
+        prepare_prices(VERSIONS)
         jobs=[(w,o,a,verify) for w in WANT for o,a in VERSIONS]
         with ThreadPoolExecutor(4) as x: res=list(x.map(static,jobs))
         (OUT/f'static{TAG}.json').write_text(json.dumps(res))
@@ -306,6 +349,7 @@ def main():
         # private one without any switch, and twice under each of the
         # versions given (default d with Priroda's allocator).
         picked=VERSIONS if PICK else [('d','own')]
+        prepare_prices(picked)
         def compile_one(job):
             w,who,k=job
             obj=OUT/f"same-{w.replace('/','_')}-{who}-{k}.o"

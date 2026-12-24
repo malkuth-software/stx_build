@@ -28,4 +28,7 @@ namespace stx_llvm {
 // ran. It changes nothing.
 [[nodiscard]] bool reports_registers(const llvm::TargetMachine& machine);
 [[nodiscard]] llvm::FunctionPass* create_register_report();
+// Study only, with the report: before allocation, the recomputable
+// instructions, so the report can count what an allocator recomputed.
+[[nodiscard]] llvm::FunctionPass* create_register_recorder();
 } // namespace stx_llvm

@@ -47,6 +47,8 @@ def own_registers(text):
     text=replace(text,'using namespace llvm;','#include "registers.hpp"\nusing namespace llvm;')
     text=replace(text,'  // Add the selected register allocation pass.\n  addPass(createRegAllocPass(true));\n',
                  '''  // Add the selected register allocation pass.
+  if (stx_llvm::reports_registers(*TM))
+    addPass(stx_llvm::create_register_recorder());
   if (stx_llvm::assigns_registers(*TM)) {
     addPass(stx_llvm::create_assignment());
     addPass(createGreedyRegisterAllocator(stx_llvm::left_to_greedy));

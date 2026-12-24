@@ -43,11 +43,16 @@
 #include <llvm/PassInfo.h>
 #include <llvm/PassRegistry.h>
 #include <llvm/Support/ErrorHandling.h>
+#include <llvm/IR/Module.h>
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Triple.h>
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -75,7 +80,7 @@ constexpr unsigned most_values=65536U;
 
 // Which allocator STX_REGISTERS asks for: own, the first version in line
 // order, or loops, the second, bottom-up by loops (docs/registers.md).
-enum class Mode { off, own, loops, budget };
+enum class Mode { off, own, loops, budget, price };
 [[nodiscard]] Mode read_mode() {
     const char* raw=std::getenv("STX_REGISTERS");
     if (!raw) return Mode::off;
@@ -84,7 +89,9 @@ enum class Mode { off, own, loops, budget };
     if (mode=="own") return Mode::own;
     if (mode=="loops") return Mode::loops;
     if (mode=="budget") return Mode::budget;
-    llvm::report_fatal_error("unknown STX_REGISTERS: own, loops or budget");
+    // Study and declared input: LLVM's greedy unchanged, its result priced.
+    if (mode=="price") return Mode::price;
+    llvm::report_fatal_error("unknown STX_REGISTERS: own, loops, budget or price");
 }
 [[nodiscard]] Mode mode() {
     static const Mode chosen=read_mode();
@@ -121,6 +128,23 @@ bool by_weight() {
 [[nodiscard]] bool counting() {
     static const bool wanted=flag("STX_REGISTERS_STATS");
     return wanted;
+}
+
+// Whether a function calls other than in tail position: then its prologue
+// saves the return address register whichever allocator runs.
+[[nodiscard]] bool calls_out(const llvm::MachineFunction& function) {
+    for (const MachineBasicBlock& block : function) {
+        for (const MachineInstr& instruction : block) {
+            if (instruction.isCall() && !instruction.isReturn()) return true;
+        }
+    }
+    return false;
+}
+
+// Greedy's prices are written (STX_REGISTERS_PRICES names a directory).
+[[nodiscard]] bool pricing() {
+    const char* folder=std::getenv("STX_REGISTERS_PRICES");
+    return folder && *folder;
 }
 
 // Study only: STX_REGISTERS_TRACE names one function whose decisions are
@@ -194,6 +218,7 @@ struct Totals {
     std::uint64_t budget_binding_failed{};
     std::uint64_t budget_lower{};
     std::uint64_t budget_plan{};
+    std::uint64_t budget_greedy_cheaper{};
 };
 thread_local Totals totals{};
 
@@ -375,13 +400,28 @@ struct Element {
 
 // A change between two elements, with where its code goes, resolved before
 // anything is inserted: before anchor, or at the end of block without one.
+// Where a change's code goes: before an instruction that is not a
+// terminator, at the top of its block, or at the end (before the
+// terminators). Top and end are found only when code is inserted, after any
+// edge is split, since splitting can rewrite a block's terminators.
+enum class Where : unsigned char { before, top, end };
+
+struct Anchor {
+    Where where{Where::end};
+    MachineInstr* instr{};
+};
+
 struct Link {
     stx_budget::Change change{};
     MachineBasicBlock* block{};
-    MachineInstr* anchor{};
+    Anchor anchor{};
     bool cross{};
     // A control-flow change placed at the top of the block it reaches.
     bool at_top{};
+    // A critical edge, split only if code goes on it.
+    bool split{};
+    MachineBasicBlock* edge_from{};
+    MachineBasicBlock* edge_to{};
 };
 
 // A value as the third version sees it, and its residences: final (reg,
@@ -457,7 +497,49 @@ struct BudgetCounts {
     std::uint64_t dead{};
     std::uint64_t forced{};
     std::uint64_t forced_weight{};
+    // Moves at one place that read each other's registers in a cycle.
+    std::uint64_t cycles{};
+    // Study only: microseconds by phase.
+    std::uint64_t us_curves{};
+    std::uint64_t us_root{};
+    std::uint64_t us_down{};
+    std::uint64_t us_bind{};
+    std::uint64_t us_realize{};
 };
+
+// Study only: microseconds since a start, for the phase times.
+[[nodiscard]] std::uint64_t since(const std::chrono::steady_clock::time_point start) {
+    const std::chrono::steady_clock::duration spent=std::chrono::steady_clock::now()-start;
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(spent).count());
+}
+
+// One change's code, before it is emitted: a store into the memory
+// register, a move between two parts of a region, or a raising (a reload or
+// a recomputation).
+enum class Emitted : unsigned char { store, move, raise };
+
+struct Emission {
+    unsigned pass{};
+    unsigned value{};
+    std::uint32_t link{};
+    Emitted kind{};
+    Register memory{};
+    const MachineInstr* remat_from{};
+};
+
+struct Shared {
+    std::uint32_t k{};
+    std::uint32_t point{};
+    std::uint32_t value{};
+    // The copy into the register: only the piece it reads may share it.
+    const MachineInstr* copy{};
+};
+
+[[nodiscard]] bool shared_before(const Shared& a,const Shared& b) {
+    if (a.k!=b.k) return a.k<b.k;
+    if (a.point!=b.point) return a.point<b.point;
+    return a.value<b.value;
+}
 
 // Block numbers by their place in the layout.
 struct Layout {
@@ -566,16 +648,25 @@ private:
     void budget_write(const Pair& pair,const stx_budget::Plan& plan,unsigned tile,bool down);
     [[nodiscard]] stx_budget::Cost budget_kept(unsigned tile,unsigned bank) const;
     [[nodiscard]] stx_budget::Cost budget_through_units(unsigned tile,unsigned bank) const;
-    [[nodiscard]] bool budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper);
+    [[nodiscard]] bool budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper,bool again);
     void budget_regions(std::vector<Region>& regions);
     void budget_order(Register reg,unsigned bank,llvm::SmallVectorImpl<MCRegister>& order) const;
     [[nodiscard]] bool budget_bind(std::vector<Region>& regions,std::vector<MCRegister>& chosen,unsigned& failed,bool split);
     [[nodiscard]] bool budget_free(const Planned& planned,const std::vector<std::uint32_t>& elements,MCRegister physical,
-                                   const std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied) const;
+                                   const std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied,
+                                   std::uint32_t value) const;
     void budget_mark(const Planned& planned,const std::vector<std::uint32_t>& elements,MCRegister physical,
-                     std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied) const;
+                     std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied);
+    [[nodiscard]] bool shared_with(unsigned bank,std::uint32_t k,std::uint32_t point,std::uint32_t value,
+                                   const std::vector<const MachineInstr*>& copies) const;
     [[nodiscard]] bool budget_realize(const std::vector<Region>& regions,const std::vector<MCRegister>& chosen);
     [[nodiscard]] bool budget_assign(Register reg,MCRegister wanted);
+    [[nodiscard]] bool budget_split_edges();
+    [[nodiscard]] bool budget_emit(MachineBasicBlock& block,MachineBasicBlock::iterator where,
+                                   const std::vector<std::uint32_t>& group,const std::vector<Emission>& emissions,
+                                   const std::vector<Register>& piece,const std::vector<MCRegister>& chosen,
+                                   std::vector<MachineInstr*>& inserted);
+    [[nodiscard]] MachineBasicBlock::iterator anchor_at(MachineBasicBlock& block,const Anchor& anchor) const;
     void budget_line_counts(const llvm::MachineFunction& function,const char* status,stx_budget::Cost lower,
                             stx_budget::Cost upper) const;
     void summarize(unsigned tile);
@@ -632,6 +723,16 @@ private:
     std::array<std::vector<MCRegister>,2> csr_order_{};
     std::array<unsigned,2> caller_{};
     std::array<std::vector<std::vector<std::uint64_t>>,2> busy_{};
+    // Points where a physical register holds a copy of a value still live:
+    // that value may share it, as LLVM's interference check lets it
+    // (CoalescerPair). Sorted by register, point.
+    std::array<std::vector<Shared>,2> shared_{};
+    // During binding: the points each register's regions cover.
+    std::array<std::vector<std::vector<std::uint64_t>>,2> marked_{};
+    // At a call's definition side: the caller-saved registers its mask
+    // preserves (the returned this, for one) that no physical register
+    // holds there.
+    std::array<std::vector<std::uint8_t>,2> preserved_{};
     std::array<std::vector<std::uint16_t>,2> fixed_{};
     std::array<std::vector<std::uint16_t>,2> fixed_csr_{};
     std::array<std::vector<stx_budget::Cost>,2> penalty_{};
@@ -644,6 +745,16 @@ private:
     std::vector<Curves> curves_{};
     std::array<unsigned,2> chosen_m_{};
     BudgetCounts budget_counts_{};
+    // Cuts kept between solves of one problem: the root's per bank, over
+    // the callee-saved counts and the retries; each tile's down solve per
+    // bank, over the retries.
+    std::array<stx_budget::Warm,2> warm_root_{};
+    // The first try's bound for each callee-saved count, per bank.
+    std::array<std::vector<stx_budget::Cost>,2> first_lower_{};
+    std::vector<stx_budget::Warm> warm_down_{};
+    // Where top and end anchors resolve, by block number, after the splits.
+    std::vector<MachineInstr*> top_of_{};
+    std::vector<MachineInstr*> end_of_{};
 };
 
 char Assignment::ID=0;
@@ -719,6 +830,11 @@ void Assignment::releaseMemory() {
     planned_.clear();
     values_in_.clear();
     curves_.clear();
+    warm_root_[0].clear();
+    warm_root_[1].clear();
+    warm_down_.clear();
+    shared_[0].clear();
+    shared_[1].clear();
     slots_.clear();
     instrs_.clear();
     calls_.clear();
@@ -2238,6 +2354,12 @@ bool Assignment::budget_banks() {
             if (llvm::StringRef((*TRI).getRegClassName(rc))==names[bank]) found=rc;
         }
         if (!found) return false;
+        // The return address register is in the callee-saved list. In a
+        // function that calls (other than in tail position), every call
+        // writes it and the prologue saves it anyway: it holds nothing across
+        // a call and costs nothing, a caller-saved register. In a leaf it is
+        // one more callee-saved register: one save, usable throughout.
+        const MCRegister returns=calls_out(*function_)?(*TRI).getRARegister():MCRegister();
         for (const MCRegister physical : RegClassInfo.getOrder(found)) {
             bool callee=false;
             const llvm::MCPhysReg* walk=saved;
@@ -2245,6 +2367,7 @@ bool Assignment::budget_banks() {
                 if ((*TRI).regsOverlap(physical,MCRegister(*walk))) callee=true;
                 ++walk;
             }
+            if (returns && (*TRI).regsOverlap(physical,returns)) callee=false;
             primaries_[bank].push_back(physical);
             saved_[bank].push_back(callee?1U:0U);
             if (callee) csr_order_[bank].push_back(physical);
@@ -2261,31 +2384,87 @@ void Assignment::budget_fixed() {
     const std::size_t words=points/64U+1U;
     for (unsigned bank=0U;bank<2U;++bank) {
         busy_[bank].assign(primaries_[bank].size(),std::vector<std::uint64_t>(words,0U));
+        shared_[bank].clear();
         fixed_[bank].assign(points,0U);
         fixed_csr_[bank].assign(points,0U);
+        preserved_[bank].assign(points,0U);
         for (std::size_t k=0U;k<primaries_[bank].size();++k) {
             std::vector<std::uint64_t>& bits=busy_[bank][k];
+            // Busy points a copy of a live value fills: counted for that
+            // value, not for the register.
+            std::vector<std::uint64_t> copied(words,0U);
             for (const llvm::MCRegUnit unit : (*TRI).regunits(primaries_[bank][k])) {
                 const llvm::LiveRange& range=(*LIS).getRegUnit(unit);
                 for (const llvm::LiveRange::Segment& segment : range.segments) {
+                    Register source{};
+                    const MachineInstr* def=(*segment.valno).isPHIDef()?nullptr:(*LIS).getInstructionFromIndex((*segment.valno).def);
+                    if (def && (*def).isFullCopy() && (*def).getOperand(1U).getReg().isVirtual()) source=(*def).getOperand(1U).getReg();
+                    const LiveInterval* from_interval=source && (*LIS).hasInterval(source)?&(*LIS).getInterval(source):nullptr;
                     std::vector<SlotIndex>::const_iterator from=
                         std::lower_bound(slots_.begin(),slots_.end(),segment.start.getBaseIndex());
                     for (;from!=slots_.end();++from) {
                         const SlotIndex at=*from;
                         if (!(at.getBaseIndex()<segment.end)) break;
                         const std::uint32_t i=static_cast<std::uint32_t>(from-slots_.begin());
-                        if (range.liveAt(at.getBaseIndex())) bits[use_side(i)/64U]|=std::uint64_t{1}<<(use_side(i)%64U);
-                        if (range.liveAt(at.getRegSlot())) bits[def_side(i)/64U]|=std::uint64_t{1}<<(def_side(i)%64U);
+                        const SlotIndex sides[2]={at.getBaseIndex(),at.getRegSlot()};
+                        const std::uint32_t point[2]={use_side(i),def_side(i)};
+                        for (unsigned s=0U;s<2U;++s) {
+                            if (!range.liveAt(sides[s])) continue;
+                            bits[point[s]/64U]|=std::uint64_t{1}<<(point[s]%64U);
+                            if (!from_interval || !(*from_interval).liveAt(sides[s])) continue;
+                            copied[point[s]/64U]|=std::uint64_t{1}<<(point[s]%64U);
+                            Shared entry{};
+                            entry.k=static_cast<std::uint32_t>(k);
+                            entry.point=point[s];
+                            entry.value=source.virtRegIndex();
+                            entry.copy=def;
+                            shared_[bank].push_back(entry);
+                        }
                     }
                 }
             }
+            // Caller-saved ones are counted; callee-saved ones by their
+            // place in the callee-saved order, since only the first m count
+            // against a plan with m.
+            // One outside that order, or past 16 places, is counted always.
+            unsigned csr_index=16U;
+            for (std::size_t c=0U;c<csr_order_[bank].size() && c<16U;++c) {
+                if (csr_order_[bank][c]==primaries_[bank][k]) csr_index=static_cast<unsigned>(c);
+            }
             for (std::uint32_t p=0U;p<points;++p) {
                 if (!((bits[p/64U]>>(p%64U))&1U)) continue;
-                ++fixed_[bank][p];
-                if (saved_[bank][k]) ++fixed_csr_[bank][p];
+                if ((copied[p/64U]>>(p%64U))&1U) continue;
+                if (saved_[bank][k] && csr_index<16U) fixed_csr_[bank][p]=static_cast<std::uint16_t>(fixed_csr_[bank][p]|(1U<<csr_index));
+                else ++fixed_[bank][p];
+            }
+            if (saved_[bank][k]) continue;
+            for (std::uint32_t i=0U;i<instrs_.size();++i) {
+                if (!calls_[i]) continue;
+                const std::uint32_t p=def_side(i);
+                bool clobbered=false;
+                for (const llvm::MachineOperand& operand : (*instrs_[i]).operands()) {
+                    if (operand.isRegMask() && operand.clobbersPhysReg(primaries_[bank][k])) clobbered=true;
+                }
+                const bool held=((bits[p/64U]>>(p%64U))&1U) && !((copied[p/64U]>>(p%64U))&1U);
+                if (!clobbered && !held) ++preserved_[bank][p];
             }
         }
+        std::stable_sort(shared_[bank].begin(),shared_[bank].end(),shared_before);
     }
+}
+
+// Whether a busy point of a register is a copy of the given value made by
+// one of the instructions given (sorted), the region's own.
+bool Assignment::shared_with(const unsigned bank,const std::uint32_t k,const std::uint32_t point,const std::uint32_t value,
+                             const std::vector<const MachineInstr*>& copies) const {
+    Shared wanted{};
+    wanted.k=k;
+    wanted.point=point;
+    wanted.value=value;
+    const std::vector<Shared>& list=shared_[bank];
+    const std::vector<Shared>::const_iterator found=std::lower_bound(list.begin(),list.end(),wanted,shared_before);
+    if (found==list.end() || (*found).k!=k || (*found).point!=point || (*found).value!=value) return false;
+    return std::binary_search(copies.begin(),copies.end(),(*found).copy);
 }
 
 // The budget at a point for a plan that may use the first m callee-saved
@@ -2294,10 +2473,14 @@ void Assignment::budget_fixed() {
 // binding's penalty.
 stx_budget::Cost Assignment::budget_at(const unsigned bank,const unsigned m,const std::uint32_t point) const {
     stx_budget::Cost base=0;
+    // A physical register live here takes a unit only if the plan could
+    // use it: a caller-saved one, or one of the first m callee-saved ones.
+    const unsigned first_m=m>=16U?0xffffU:((1U<<m)-1U);
+    const stx_budget::Cost chosen_fixed=static_cast<stx_budget::Cost>(std::popcount(static_cast<unsigned>(fixed_csr_[bank][point])&first_m));
     // Only the definition side of a call is across it: its uses read
     // before the call clobbers anything.
-    if (calls_[point/2U] && (point&1U)) base=static_cast<stx_budget::Cost>(m)-static_cast<stx_budget::Cost>(fixed_csr_[bank][point]);
-    else base=static_cast<stx_budget::Cost>(caller_[bank]+m)-static_cast<stx_budget::Cost>(fixed_[bank][point]);
+    if (calls_[point/2U] && (point&1U)) base=static_cast<stx_budget::Cost>(m+preserved_[bank][point])-chosen_fixed;
+    else base=static_cast<stx_budget::Cost>(caller_[bank]+m)-static_cast<stx_budget::Cost>(fixed_[bank][point])-chosen_fixed;
     if (point<penalty_[bank].size()) base-=penalty_[bank][point];
     return base<0?0:base;
 }
@@ -2329,29 +2512,26 @@ std::uint32_t Assignment::point_of(const MachineInstr& instruction) const {
 
 // Where code for a change goes, before anything is inserted: before an
 // instruction, or at the end of the block when there is none.
-[[nodiscard]] MachineInstr* end_anchor(MachineBasicBlock& block) {
-    const MachineBasicBlock::iterator at=block.getFirstTerminator();
-    return at==block.end()?nullptr:&*at;
+[[nodiscard]] Anchor end_anchor() {
+    return Anchor{Where::end,nullptr};
 }
 
-[[nodiscard]] MachineInstr* top_anchor(MachineBasicBlock& block) {
-    const MachineBasicBlock::iterator at=block.SkipPHIsAndLabels(block.begin());
-    return at==block.end()?nullptr:&*at;
+[[nodiscard]] Anchor top_anchor() {
+    return Anchor{Where::top,nullptr};
 }
 
-[[nodiscard]] MachineInstr* after_anchor(MachineInstr& instruction) {
+[[nodiscard]] Anchor after_anchor(MachineInstr& instruction) {
     MachineBasicBlock& block=*instruction.getParent();
-    if (instruction.isTerminator()) return end_anchor(block);
+    if (instruction.isTerminator()) return end_anchor();
     MachineBasicBlock::iterator next=std::next(MachineBasicBlock::iterator(instruction));
     while (next!=block.end() && (*next).isDebugInstr()) ++next;
-    if (next==block.end()) return nullptr;
-    if ((*next).isTerminator()) return end_anchor(block);
-    return &*next;
+    if (next==block.end() || (*next).isTerminator()) return end_anchor();
+    return Anchor{Where::before,&*next};
 }
 
-[[nodiscard]] MachineInstr* before_anchor(MachineInstr& instruction) {
-    if (instruction.isTerminator()) return end_anchor(*instruction.getParent());
-    return &instruction;
+[[nodiscard]] Anchor before_anchor(MachineInstr& instruction) {
+    if (instruction.isTerminator()) return end_anchor();
+    return Anchor{Where::before,&instruction};
 }
 
 struct Visit {
@@ -2484,8 +2664,8 @@ void Assignment::budget_value(const Register reg) {
             if (is_entry) entry_of[bi]=here_index;
             if (is_exit) exit_of[bi]=here_index;
             if (previous!=none && previous_flows) {
-                MachineInstr* after=previous_instr?after_anchor(*previous_instr):top_anchor(*block);
-                MachineInstr* before=is_exit?end_anchor(*block):before_anchor(*instr);
+                const Anchor after=previous_instr?after_anchor(*previous_instr):top_anchor();
+                const Anchor before=is_exit?end_anchor():before_anchor(*instr);
                 if (lo>previous_end) {
                     Element gap{};
                     gap.block=number;
@@ -2547,14 +2727,28 @@ void Assignment::budget_value(const Register reg) {
                 link.change.raise=weight;
                 link.change.store=weight;
                 link.block=block;
-                link.anchor=end_anchor(*block);
+                link.anchor=end_anchor();
             } else if ((*successor).pred_size()==1U) {
                 const stx_budget::Cost weight=static_cast<stx_budget::Cost>(visits_of(successor));
                 link.change.raise=weight;
                 link.change.store=weight;
                 link.block=successor;
-                link.anchor=top_anchor(*successor);
+                link.anchor=top_anchor();
                 link.at_top=true;
+            } else if ((*block).canSplitCriticalEdge(successor,loops_)) {
+                // A critical edge: code on it goes into a block split there
+                // only if some change uses it, at the edge's own visits.
+                const double share=(*probabilities_).getEdgeProbability(block,successor).getNumerator()/
+                                   static_cast<double>(llvm::BranchProbability::getDenominator());
+                const double relative=(*frequencies_).getBlockFreqRelativeToEntryBlock(block)*share;
+                const stx_budget::Cost weight=std::max<stx_budget::Cost>(1,static_cast<stx_budget::Cost>(relative*256.0+0.5));
+                link.change.raise=weight;
+                link.change.store=weight;
+                link.block=nullptr;
+                link.anchor=end_anchor();
+                link.split=true;
+                link.edge_from=block;
+                link.edge_to=successor;
             } else {
                 link.change.frozen=true;
                 link.block=block;
@@ -2841,6 +3035,52 @@ stx_budget::Cost Assignment::budget_through_units(const unsigned tile,const unsi
     return units;
 }
 
+// Greedy's prices, the declared input STX_REGISTERS_GREEDY_PRICES: lines of
+// source, function and price, sorted once and searched by name.
+struct Priced {
+    std::string key{};
+    stx_budget::Cost price{};
+};
+
+[[nodiscard]] bool key_before(const Priced& a,const Priced& b) {
+    return a.key<b.key;
+}
+
+[[nodiscard]] std::vector<Priced> read_prices() {
+    std::vector<Priced> table{};
+    const char* path=std::getenv("STX_REGISTERS_GREEDY_PRICES");
+    if (!path || !*path) return table;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> file=llvm::MemoryBuffer::getFile(path,false,false);
+    if (!file) llvm::report_fatal_error("cannot read STX_REGISTERS_GREEDY_PRICES");
+    llvm::StringRef rest=(*(*file)).getBuffer();
+    while (!rest.empty()) {
+        const std::pair<llvm::StringRef,llvm::StringRef> line=rest.split('\n');
+        rest=line.second;
+        const size_t cut=line.first.rfind('\t');
+        if (cut==llvm::StringRef::npos) continue;
+        Priced entry{};
+        entry.key=line.first.substr(0,cut).str();
+        long long value=0;
+        if (line.first.substr(cut+1).getAsInteger(10,value)) continue;
+        entry.price=static_cast<stx_budget::Cost>(value);
+        table.push_back(entry);
+    }
+    std::stable_sort(table.begin(),table.end(),key_before);
+    return table;
+}
+
+// Greedy's price for the function, if the table has it.
+[[nodiscard]] bool greedy_price(const llvm::MachineFunction& function,stx_budget::Cost& price) {
+    static const std::vector<Priced> table=read_prices();
+    if (table.empty()) return false;
+    Priced wanted{};
+    wanted.key=(*function.getFunction().getParent()).getSourceFileName()+"\t"+function.getName().str();
+    const std::vector<Priced>::const_iterator found=std::lower_bound(table.begin(),table.end(),wanted,key_before);
+    if (found==table.end() || (*found).key!=wanted.key) return false;
+    price=(*found).price;
+    return true;
+}
+
 // A callee-saved register costs a save and a restore per entry.
 [[nodiscard]] stx_budget::Cost saved_cost(const unsigned m) noexcept {
     return static_cast<stx_budget::Cost>(m)*2*256;
@@ -2848,13 +3088,17 @@ stx_budget::Cost Assignment::budget_through_units(const unsigned tile,const unsi
 
 // Up, the callee-saved choice at the root, down. False when no feasible
 // plan was found; lower and upper are the function's bounds.
-bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper) {
+// again: a retry after a binding failure. It only lowered budgets, so the
+// curves of the first try are still lower bounds and are kept; the root,
+// over every callee-saved count, and the down pass are solved again.
+bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper,const bool again) {
     const unsigned root=static_cast<unsigned>(tiles_.size())-1U;
     stx_budget::Settings curve_settings{};
     curve_settings.steps=8U;
     curve_settings.repair_every=4U;
     stx_budget::Settings settings{};
-    for (unsigned t=0U;t<root;++t) {
+    std::chrono::steady_clock::time_point phase=std::chrono::steady_clock::now();
+    for (unsigned t=0U;t<root && !again;++t) {
         if (depth_[t]<2U) continue;
         for (unsigned bank=0U;bank<2U;++bank) {
             // h runs over the units kept through it and every callee-saved
@@ -2868,6 +3112,7 @@ bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper) {
             upper_curve.assign(static_cast<std::size_t>(through)+1U,stx_budget::infinite);
             std::vector<stx_budget::Cost> lambda{};
             std::vector<stx_budget::Cost> mu{};
+            stx_budget::Warm warm{};
             stx_budget::Cost previous=0;
             // Solved at h = 0..4, then at doubling steps; between two solved
             // points the curve keeps the lower one's bound, still a lower
@@ -2878,7 +3123,7 @@ bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper) {
                 stx_budget::Problem problem{};
                 Pair pair{};
                 budget_problem(t,false,bank,static_cast<unsigned>(csr_order_[bank].size()),h,problem,pair);
-                const stx_budget::Plan plan=stx_budget::solve(problem,curve_settings,lambda,mu);
+                const stx_budget::Plan plan=stx_budget::solve(problem,curve_settings,lambda,mu,warm);
                 ++budget_counts_.solves;
                 if (plan.lower>=stx_budget::infinite) break;
                 previous=std::max(previous,plan.lower);
@@ -2899,6 +3144,8 @@ bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper) {
             }
         }
     }
+    budget_counts_.us_curves+=since(phase);
+    phase=std::chrono::steady_clock::now();
     lower=0;
     upper=0;
     for (unsigned bank=0U;bank<2U;++bank) {
@@ -2910,13 +3157,38 @@ bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper) {
         std::vector<stx_budget::Cost> lambda{};
         std::vector<stx_budget::Cost> mu{};
         const unsigned most=static_cast<unsigned>(csr_order_[bank].size());
-        for (unsigned m=0U;m<=most;++m) {
+        // A retry only lowers budgets, so each count's bound from the first
+        // try still holds: counts are taken in the order of those bounds,
+        // and one whose bound with its saves reaches the best plan so far
+        // is not solved again (it cannot win).
+        // A count the first sweep did not solve has bound zero: its saves
+        // alone then decide.
+        if (!again) first_lower_[bank].assign(most+1U,0);
+        std::vector<unsigned> counts{};
+        for (unsigned m=0U;m<=most;++m) counts.push_back(m);
+        if (again) {
+            const std::vector<stx_budget::Cost>& known=first_lower_[bank];
+            for (std::size_t a=1U;a<counts.size();++a) {
+                const unsigned moving=counts[a];
+                std::size_t b=a;
+                while (b>0U && known[counts[b-1U]]+saved_cost(counts[b-1U])>known[moving]+saved_cost(moving)) {
+                    counts[b]=counts[b-1U];
+                    --b;
+                }
+                counts[b]=moving;
+            }
+        }
+        for (const unsigned m : counts) {
+            if (again && found && first_lower_[bank][m]+saved_cost(m)>=best_upper) continue;
             stx_budget::Problem problem{};
             Pair pair{};
             budget_problem(root,true,bank,m,0,problem,pair);
-            const stx_budget::Plan plan=stx_budget::solve(problem,settings,lambda,mu);
+            const stx_budget::Plan plan=stx_budget::solve(problem,settings,lambda,mu,warm_root_[bank]);
             ++budget_counts_.solves;
+            if (tracing) llvm::errs()<<"  root bank "<<bank<<" m "<<m<<" lower "<<plan.lower<<" feasible "<<plan.feasible
+                                    <<" upper "<<plan.upper<<" saves "<<saved_cost(m)<<'\n';
             if (plan.lower<stx_budget::infinite) best_lower=std::min(best_lower,plan.lower+saved_cost(m));
+            if (!again) first_lower_[bank][m]=plan.lower<stx_budget::infinite?plan.lower:stx_budget::infinite;
             if (!plan.feasible) continue;
             const stx_budget::Cost total=plan.upper+saved_cost(m);
             if (!found || total<best_upper) {
@@ -2928,12 +3200,16 @@ bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper) {
             }
             if (problem.values.empty()) break;
             // The saves of one more register alone cost more than the best.
-            if (found && saved_cost(m+1U)>=best_upper) break;
+            if (!again && found && saved_cost(m+1U)>=best_upper) break;
         }
         if (!found) return false;
-        lower+=best_lower;
+        // The counts the sweep left out cost at least their saves, above the
+        // best plan: the bound is the lesser of the two.
+        lower+=std::min(best_lower,best_upper);
         budget_write(best_pair,best,root,true);
     }
+    budget_counts_.us_root+=since(phase);
+    phase=std::chrono::steady_clock::now();
     // Down: each tile in preorder, with the level around fixed at its edges.
     for (unsigned k=root;k>0U;--k) {
         const unsigned t=k-1U;
@@ -2945,7 +3221,7 @@ bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper) {
             if (problem.values.empty()) continue;
             std::vector<stx_budget::Cost> lambda{};
             std::vector<stx_budget::Cost> mu{};
-            const stx_budget::Plan plan=stx_budget::solve(problem,settings,lambda,mu);
+            const stx_budget::Plan plan=stx_budget::solve(problem,settings,lambda,mu,warm_down_[2U*t+bank]);
             ++budget_counts_.solves;
             if (!plan.feasible) {
                 if (tracing) llvm::errs()<<"  down solve infeasible: tile "<<printMBBReference(*(*tiles_[t].loop).getHeader())
@@ -2955,6 +3231,7 @@ bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper) {
             budget_write(pair,plan,t,true);
         }
     }
+    budget_counts_.us_down+=since(phase);
     // The plan's cost over every value, with every change, and the saves.
     const unsigned count=(*MRI).getNumVirtRegs();
     for (unsigned k=0U;k<count && k<planned_.size();++k) {
@@ -3087,15 +3364,30 @@ void Assignment::budget_order(const Register reg,const unsigned bank,llvm::Small
 // physical registers live there, the regions already given one, and the
 // clobbers of the calls they are across.
 bool Assignment::budget_free(const Planned& planned,const std::vector<std::uint32_t>& elements,const MCRegister physical,
-                             const std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied) const {
+                             const std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied,
+                             const std::uint32_t value) const {
     const unsigned bank=planned.bank;
+    // The copies these places read: a register busy with one of them may be
+    // shared.
+    std::vector<const MachineInstr*> copies{};
+    for (const std::uint32_t e : elements) {
+        const Element& element=planned.elements[e];
+        if (element.spot==Spot::node && element.instr && (*element.instr).isFullCopy()) copies.push_back(element.instr);
+    }
+    std::sort(copies.begin(),copies.end());
     for (std::size_t k=0U;k<primaries_[bank].size();++k) {
         if (!(*TRI).regsOverlap(primaries_[bank][k],physical)) continue;
         const std::vector<std::uint64_t>& bits=occupied[bank][k];
         for (const std::uint32_t e : elements) {
             const stx_budget::Place& place=planned.elements[e].place;
             for (std::uint32_t p=place.first;p<place.first+place.count;++p) {
-                if ((bits[p/64U]>>(p%64U))&1U) return false;
+                if (!((bits[p/64U]>>(p%64U))&1U)) continue;
+                // Busy with a copy of this value, and no region holds it.
+                const bool fixed_only=((busy_[bank][k][p/64U]>>(p%64U))&1U) &&
+                                      !((marked_[bank][k][p/64U]>>(p%64U))&1U);
+                if (fixed_only && primaries_[bank][k]==physical && shared_with(bank,static_cast<std::uint32_t>(k),p,value,copies))
+                    continue;
+                return false;
             }
         }
     }
@@ -3112,14 +3404,18 @@ bool Assignment::budget_free(const Planned& planned,const std::vector<std::uint3
 }
 
 void Assignment::budget_mark(const Planned& planned,const std::vector<std::uint32_t>& elements,const MCRegister physical,
-                             std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied) const {
+                             std::array<std::vector<std::vector<std::uint64_t>>,2>& occupied) {
     const unsigned bank=planned.bank;
     for (std::size_t k=0U;k<primaries_[bank].size();++k) {
         if (!(*TRI).regsOverlap(primaries_[bank][k],physical)) continue;
         std::vector<std::uint64_t>& bits=occupied[bank][k];
+        std::vector<std::uint64_t>& marks=marked_[bank][k];
         for (const std::uint32_t e : elements) {
             const stx_budget::Place& place=planned.elements[e].place;
-            for (std::uint32_t p=place.first;p<place.first+place.count;++p) bits[p/64U]|=std::uint64_t{1}<<(p%64U);
+            for (std::uint32_t p=place.first;p<place.first+place.count;++p) {
+                bits[p/64U]|=std::uint64_t{1}<<(p%64U);
+                marks[p/64U]|=std::uint64_t{1}<<(p%64U);
+            }
         }
     }
 }
@@ -3144,6 +3440,9 @@ struct Ordered {
 bool Assignment::budget_bind(std::vector<Region>& regions,std::vector<MCRegister>& chosen,unsigned& failed,const bool split) {
     chosen.assign(regions.size(),MCRegister());
     std::array<std::vector<std::vector<std::uint64_t>>,2> occupied=busy_;
+    for (unsigned bank=0U;bank<2U;++bank) {
+        marked_[bank].assign(busy_[bank].size(),std::vector<std::uint64_t>(busy_[bank].empty()?0U:busy_[bank][0].size(),0U));
+    }
     for (std::uint32_t r=0U;r<regions.size();++r) {
         if (regions[r].elements.empty()) continue;
         const Region region=regions[r];
@@ -3180,7 +3479,7 @@ bool Assignment::budget_bind(std::vector<Region>& regions,std::vector<MCRegister
                     for (const MCRegister hint : hints) hinted=hinted || hint==physical;
                     if (!hinted) continue;
                 }
-                if (!budget_free(planned,region.elements,physical,occupied)) continue;
+                if (!budget_free(planned,region.elements,physical,occupied,region.value)) continue;
                 found=physical;
                 break;
             }
@@ -3237,7 +3536,7 @@ bool Assignment::budget_bind(std::vector<Region>& regions,std::vector<MCRegister
                 const std::uint32_t other=from_atom?link.change.to:link.change.from;
                 const std::uint32_t part=part_of[other];
                 if (part==none) continue;
-                if (budget_free(planned,atom,part_reg[part],occupied)) {
+                if (budget_free(planned,atom,part_reg[part],occupied,region.value)) {
                     joined=part;
                     break;
                 }
@@ -3245,7 +3544,7 @@ bool Assignment::budget_bind(std::vector<Region>& regions,std::vector<MCRegister
             if (joined==none) {
                 MCRegister pick{};
                 for (const MCRegister physical : order) {
-                    if (budget_free(planned,atom,physical,occupied)) {
+                    if (budget_free(planned,atom,physical,occupied,region.value)) {
                         pick=physical;
                         break;
                     }
@@ -3295,9 +3594,157 @@ bool Assignment::budget_bind(std::vector<Region>& regions,std::vector<MCRegister
     return true;
 }
 
-[[nodiscard]] MachineBasicBlock::iterator anchor_at(MachineBasicBlock& block,MachineInstr* anchor) {
-    if (!anchor) return block.end();
-    return MachineBasicBlock::iterator(anchor);
+// The instruction a change's code goes before, found once after any edge
+// is split and before any code is inserted, so that changes at one place
+// keep their order.
+MachineBasicBlock::iterator Assignment::anchor_at(MachineBasicBlock& block,const Anchor& anchor) const {
+    if (anchor.where==Where::before) return MachineBasicBlock::iterator(anchor.instr);
+    const unsigned number=static_cast<unsigned>(block.getNumber());
+    MachineInstr* found=anchor.where==Where::top?top_of_[number]:end_of_[number];
+    if (!found) return block.end();
+    return MachineBasicBlock::iterator(found);
+}
+
+// The code of the changes at one place, as one parallel copy.
+bool Assignment::budget_emit(MachineBasicBlock& block,const MachineBasicBlock::iterator where,
+                             const std::vector<std::uint32_t>& group,const std::vector<Emission>& emissions,
+                             const std::vector<Register>& piece,const std::vector<MCRegister>& chosen,
+                             std::vector<MachineInstr*>& inserted) {
+    const llvm::TargetInstrInfo& info=*(*function_).getSubtarget().getInstrInfo();
+    std::vector<std::uint32_t> moves{};
+    for (const std::uint32_t g : group) {
+        if (emissions[g].kind==Emitted::move) moves.push_back(g);
+    }
+    // Stores.
+    for (const std::uint32_t g : group) {
+        const Emission& emission=emissions[g];
+        if (emission.kind!=Emitted::store) continue;
+        const Planned& planned=planned_[emission.value];
+        const Link& link=planned.links[emission.link];
+        llvm::MachineInstrBuilder copy=llvm::BuildMI(block,where,llvm::DebugLoc(),info.get(llvm::TargetOpcode::COPY),emission.memory);
+        copy.addReg(piece[planned.region[link.change.from]]);
+        inserted.push_back(copy.getInstr());
+        ++budget_counts_.stores;
+    }
+    // Moves: each one whose register no other waiting move reads.
+    std::vector<std::uint8_t> left(moves.size(),1U);
+    std::size_t remaining=moves.size();
+    while (remaining) {
+        std::size_t pick=moves.size();
+        for (std::size_t i=0U;i<moves.size() && pick==moves.size();++i) {
+            if (!left[i]) continue;
+            const Emission& mine=emissions[moves[i]];
+            const Planned& planned=planned_[mine.value];
+            const MCRegister writes=chosen[planned.region[planned.links[mine.link].change.to]];
+            bool read=false;
+            for (std::size_t j=0U;j<moves.size();++j) {
+                if (j==i || !left[j]) continue;
+                const Emission& other=emissions[moves[j]];
+                const Planned& theirs=planned_[other.value];
+                const MCRegister reads=chosen[theirs.region[theirs.links[other.link].change.from]];
+                if (writes && reads && (*TRI).regsOverlap(writes,reads)) read=true;
+            }
+            if (!read) pick=i;
+        }
+        if (pick==moves.size()) {
+            if (tracing) llvm::errs()<<"  moves at one place form a cycle in "<<printMBBReference(block)<<'\n';
+            ++budget_counts_.cycles;
+            return false;
+        }
+        const Emission& emission=emissions[moves[pick]];
+        const Planned& planned=planned_[emission.value];
+        const Link& link=planned.links[emission.link];
+        llvm::MachineInstrBuilder copy=llvm::BuildMI(block,where,llvm::DebugLoc(),info.get(llvm::TargetOpcode::COPY),
+                                                     piece[planned.region[link.change.to]]);
+        copy.addReg(piece[planned.region[link.change.from]]);
+        inserted.push_back(copy.getInstr());
+        budget_counts_.forced_weight+=static_cast<std::uint64_t>(visits_of(&block));
+        left[pick]=0U;
+        --remaining;
+    }
+    // Raisings and recomputations.
+    for (const std::uint32_t g : group) {
+        const Emission& emission=emissions[g];
+        if (emission.kind!=Emitted::raise) continue;
+        const Planned& planned=planned_[emission.value];
+        const Link& link=planned.links[emission.link];
+        const Register into=piece[planned.region[link.change.to]];
+        if (planned.remat) {
+            if (!emission.remat_from) return false;
+            info.reMaterialize(block,where,into,0U,*emission.remat_from);
+            MachineBasicBlock::iterator made=where;
+            --made;
+            inserted.push_back(&*made);
+            ++budget_counts_.remats;
+            budget_counts_.remat_weight+=static_cast<std::uint64_t>(link.change.raise);
+        } else {
+            llvm::MachineInstrBuilder copy=llvm::BuildMI(block,where,llvm::DebugLoc(),info.get(llvm::TargetOpcode::COPY),into);
+            copy.addReg(emission.memory);
+            inserted.push_back(copy.getInstr());
+            ++budget_counts_.raises;
+        }
+    }
+    return true;
+}
+
+// Whether a change carries code under the final residences.
+[[nodiscard]] bool carries_code(const Planned& planned,const Link& link) {
+    const std::uint32_t a=link.change.from;
+    const std::uint32_t b=link.change.to;
+    if (link.change.frozen) return false;
+    if (planned.reg[a] && planned.reg[b] && planned.region[a]!=planned.region[b]) return true;
+    if (planned.inv[a] && !planned.inv[b]) return true;
+    return !planned.reg[a] && planned.reg[b];
+}
+
+// Critical edges are split only where some change puts code on them; the
+// new block gets the edge's estimated visits. Then every change's place is
+// resolved.
+bool Assignment::budget_split_edges() {
+    std::vector<Edge> edges{};
+    llvm::DenseMap<std::pair<MachineBasicBlock*,MachineBasicBlock*>,MachineBasicBlock*> made{};
+    for (const Planned& planned : planned_) {
+        if (!planned.present || !planned.lowered) continue;
+        for (const Link& link : planned.links) {
+            if (!link.split || !carries_code(planned,link)) continue;
+            const std::pair<MachineBasicBlock*,MachineBasicBlock*> key(link.edge_from,link.edge_to);
+            if (made.contains(key)) continue;
+            made[key]=nullptr;
+            edges.push_back(Edge{link.edge_from,link.edge_to});
+        }
+    }
+    if (!edges.empty()) {
+        llvm::MachineDomTreeUpdater updater(dominators_,llvm::MachineDomTreeUpdater::UpdateStrategy::Lazy);
+        for (const Edge& edge : edges) {
+            const std::vector<unsigned> units=edge_units(*TRI,*edge.from,*edge.to);
+            MachineBasicBlock* block=(*edge.from).SplitCriticalEdge(edge.to,*this,nullptr,&updater);
+            if (!block) return false;
+            recompute_units(*LIS,units);
+            (*frequencies_).onEdgeSplit(*edge.from,*block,*probabilities_);
+            made[std::pair<MachineBasicBlock*,MachineBasicBlock*>(edge.from,edge.to)]=block;
+            ++local_.edges_split;
+        }
+        updater.flush();
+        for (Planned& planned : planned_) {
+            if (!planned.present) continue;
+            for (Link& link : planned.links) {
+                if (!link.split) continue;
+                const std::pair<MachineBasicBlock*,MachineBasicBlock*> key(link.edge_from,link.edge_to);
+                if (made.contains(key)) link.block=made.lookup(key);
+            }
+        }
+    }
+    const unsigned blocks=(*function_).getNumBlockIDs();
+    top_of_.assign(blocks,nullptr);
+    end_of_.assign(blocks,nullptr);
+    for (MachineBasicBlock& block : *function_) {
+        const unsigned number=static_cast<unsigned>(block.getNumber());
+        const MachineBasicBlock::iterator top=block.SkipPHIsAndLabels(block.begin());
+        if (top!=block.end()) top_of_[number]=&*top;
+        const MachineBasicBlock::iterator end=block.getFirstTerminator();
+        if (end!=block.end()) end_of_[number]=&*end;
+    }
+    return true;
 }
 
 // The residences as code. Each lowered value's regions become registers of
@@ -3307,12 +3754,14 @@ bool Assignment::budget_bind(std::vector<Region>& regions,std::vector<MCRegister
 // original keeps its interval, which LLVM's spiller reads.
 bool Assignment::budget_realize(const std::vector<Region>& regions,const std::vector<MCRegister>& chosen) {
     const llvm::TargetInstrInfo& info=*(*function_).getSubtarget().getInstrInfo();
+    if (!budget_split_edges()) return false;
     std::vector<Register> piece(regions.size(),Register());
     std::vector<Register> memories{};
     std::vector<Register> changed{};
     std::vector<Register> fresh{};
     std::vector<MCRegister> fresh_phys{};
     std::vector<MachineInstr*> inserted{};
+    std::vector<Emission> emissions{};
     for (unsigned k=0U;k<planned_.size();++k) {
         Planned& planned=planned_[k];
         if (!planned.present || !planned.lowered) continue;
@@ -3333,8 +3782,10 @@ bool Assignment::budget_realize(const std::vector<Region>& regions,const std::ve
         std::vector<const MachineInstr*> remat_from(planned.links.size(),nullptr);
         for (std::size_t l=0U;l<planned.links.size();++l) {
             const Link& link=planned.links[l];
-            if (!planned.remat || planned.reg[link.change.from] || !planned.reg[link.change.to]) continue;
-            const SlotIndex at=link.anchor?(*LIS).getInstructionIndex(*link.anchor):(*LIS).getMBBEndIdx(link.block);
+            if (!planned.remat || planned.reg[link.change.from] || !planned.reg[link.change.to] || !link.block) continue;
+            SlotIndex at=(*LIS).getMBBEndIdx(link.block);
+            if (link.anchor.where==Where::before) at=(*LIS).getInstructionIndex(*link.anchor.instr);
+            if (link.anchor.where==Where::top) at=(*LIS).getMBBStartIdx(link.block).getNextSlot();
             const LiveInterval& whole=(*LIS).getInterval(original);
             const llvm::VNInfo* value=whole.getVNInfoBefore(at);
             if (!value || (*value).isPHIDef()) return false;
@@ -3356,55 +3807,65 @@ bool Assignment::budget_realize(const std::vector<Region>& regions,const std::ve
             if (element==0xffffffffU || planned.region[element]==0xffffffffU) return false;
             (*operand).setReg(piece[planned.region[element]]);
         }
-        // Three passes keep the order of changes at one anchor: those at the
-        // top of a block a control-flow edge reaches, those inside blocks,
-        // those at the end of a block an edge leaves.
-        for (unsigned pass=0U;pass<3U;++pass)
+        // The changes that carry code, emitted below by anchor.
         for (std::size_t l=0U;l<planned.links.size();++l) {
             const Link& link=planned.links[l];
-            const unsigned phase=link.cross?(link.at_top?0U:2U):1U;
-            if (phase!=pass) continue;
+            if (!carries_code(planned,link) || !link.block) continue;
             const std::uint32_t a=link.change.from;
             const std::uint32_t b=link.change.to;
-            if (link.change.frozen) continue;
-            MachineBasicBlock& block=*link.block;
-            // A forced move between two parts of one region.
-            if (planned.reg[a] && planned.reg[b] && planned.region[a]!=planned.region[b]) {
-                llvm::MachineInstrBuilder copy=llvm::BuildMI(block,anchor_at(block,link.anchor),llvm::DebugLoc(),
-                                                             info.get(llvm::TargetOpcode::COPY),piece[planned.region[b]]);
-                copy.addReg(piece[planned.region[a]]);
-                inserted.push_back(copy.getInstr());
-                budget_counts_.forced_weight+=static_cast<std::uint64_t>(visits_of(&block));
-            }
+            Emission emission{};
+            emission.pass=link.cross?(link.at_top?0U:2U):1U;
+            emission.value=k;
+            emission.link=static_cast<std::uint32_t>(l);
+            emission.memory=memory;
+            emission.remat_from=remat_from[l];
             if (planned.inv[a] && !planned.inv[b]) {
                 if (!memory || planned.region[a]==0xffffffffU) return false;
-                llvm::MachineInstrBuilder copy=llvm::BuildMI(block,anchor_at(block,link.anchor),llvm::DebugLoc(),
-                                                             info.get(llvm::TargetOpcode::COPY),memory);
-                copy.addReg(piece[planned.region[a]]);
-                inserted.push_back(copy.getInstr());
-                ++budget_counts_.stores;
+                emission.kind=Emitted::store;
+                emissions.push_back(emission);
+            }
+            if (planned.reg[a] && planned.reg[b] && planned.region[a]!=planned.region[b]) {
+                emission.kind=Emitted::move;
+                emissions.push_back(emission);
             }
             if (!planned.reg[a] && planned.reg[b]) {
-                const Register into=piece[planned.region[b]];
-                if (planned.remat) {
-                    const MachineBasicBlock::iterator where=anchor_at(block,link.anchor);
-                    info.reMaterialize(block,where,into,0U,*remat_from[l]);
-                    MachineBasicBlock::iterator made=where;
-                    --made;
-                    inserted.push_back(&*made);
-                    ++budget_counts_.remats;
-                    budget_counts_.remat_weight+=static_cast<std::uint64_t>(link.change.raise);
-                } else {
-                    llvm::MachineInstrBuilder copy=llvm::BuildMI(block,anchor_at(block,link.anchor),llvm::DebugLoc(),
-                                                                 info.get(llvm::TargetOpcode::COPY),into);
-                    copy.addReg(memory);
-                    inserted.push_back(copy.getInstr());
-                    ++budget_counts_.raises;
-                }
+                emission.kind=Emitted::raise;
+                emissions.push_back(emission);
             }
         }
         changed.push_back(reg);
         if (memory) memories.push_back(memory);
+    }
+    // By pass, then block, then place: at the top of a block an edge
+    // reaches, inside blocks, at the end of a block an edge leaves. The
+    // changes at one place are one parallel copy, as the plan and the
+    // binding read them: stores first (they only read), then moves so that
+    // no register is written while a move still reads it, then raisings and
+    // recomputations (they only write).
+    for (unsigned pass=0U;pass<3U;++pass) {
+        for (MachineBasicBlock& block : *function_) {
+            std::vector<std::uint32_t> here{};
+            for (std::uint32_t i=0U;i<emissions.size();++i) {
+                const Emission& emission=emissions[i];
+                if (emission.pass!=pass || planned_[emission.value].links[emission.link].block!=&block) continue;
+                here.push_back(i);
+            }
+            std::vector<std::uint8_t> done(here.size(),0U);
+            for (std::size_t first=0U;first<here.size();++first) {
+                if (done[first]) continue;
+                const MachineBasicBlock::iterator where=
+                    anchor_at(block,planned_[emissions[here[first]].value].links[emissions[here[first]].link].anchor);
+                std::vector<std::uint32_t> group{};
+                for (std::size_t j=first;j<here.size();++j) {
+                    if (done[j]) continue;
+                    const Emission& other=emissions[here[j]];
+                    if (anchor_at(block,planned_[other.value].links[other.link].anchor)!=where) continue;
+                    done[j]=1U;
+                    group.push_back(here[j]);
+                }
+                if (!budget_emit(block,where,group,emissions,piece,chosen,inserted)) return false;
+            }
+        }
     }
     for (MachineInstr* instruction : inserted) (*LIS).InsertMachineInstrInMaps(*instruction);
     (*VRM).grow();
@@ -3565,7 +4026,20 @@ bool Assignment::budget_assign(const Register reg,const MCRegister wanted) {
         ++budget_counts_.moved;
         return true;
     }
-    if (tracing) llvm::errs()<<"  no register for "<<llvm::printReg(reg,TRI)<<' '<<interval<<'\n';
+    if (tracing) {
+        llvm::errs()<<"  no register for "<<llvm::printReg(reg,TRI)<<' '<<interval<<" wanted "<<llvm::printReg(wanted,TRI)<<'\n';
+        for (const MCRegister physical : order) {
+            const LiveRegMatrix::InterferenceKind kind=(*Matrix).checkInterference(interval,physical);
+            llvm::errs()<<"    "<<llvm::printReg(physical,TRI)<<" kind "<<static_cast<unsigned>(kind);
+            if (kind==LiveRegMatrix::IK_VirtReg) {
+                for (const llvm::MCRegUnit unit : (*TRI).regunits(physical)) {
+                    llvm::LiveIntervalUnion::Query& query=(*Matrix).query(interval,unit);
+                    for (const LiveInterval* other : query.interferingVRegs()) llvm::errs()<<' '<<llvm::printReg((*other).reg(),TRI);
+                }
+            }
+            llvm::errs()<<'\n';
+        }
+    }
     return false;
 }
 
@@ -3576,13 +4050,19 @@ void Assignment::budget_line_counts(const llvm::MachineFunction& function,const 
     llvm::errs()<<"STX-BUDGET "<<function.getName()<<' '<<status<<" lower "<<lower<<" plan "<<upper<<" m_general "
                 <<chosen_m_[0]<<" m_float "<<chosen_m_[1]<<" tries "<<c.tries<<" solves "<<c.solves<<" raises "<<c.raises
                 <<" stores "<<c.stores<<" remats "<<c.remats<<" remat_weight "<<c.remat_weight<<" moved "<<c.moved
-                <<" extra "<<c.extra<<" dead "<<c.dead<<" forced "<<c.forced<<" forced_weight "<<c.forced_weight<<" tiles "<<(tiles_.empty()?0U:tiles_.size()-1U)<<" flattened "<<local_.flattened
-                <<" edges "<<local_.edges_split<<" entry_unsplit "<<local_.entry_unsplit<<'\n';
+                <<" extra "<<c.extra<<" dead "<<c.dead<<" forced "<<c.forced<<" forced_weight "<<c.forced_weight<<" cycles "<<c.cycles<<" tiles "<<(tiles_.empty()?0U:tiles_.size()-1U)<<" flattened "<<local_.flattened
+                <<" edges "<<local_.edges_split<<" entry_unsplit "<<local_.entry_unsplit;
+    const stx_budget::Work& w=stx_budget::work();
+    llvm::errs()<<" us_curves "<<c.us_curves<<" us_root "<<c.us_root<<" us_down "<<c.us_down<<" us_bind "<<c.us_bind
+                <<" us_realize "<<c.us_realize<<" cuts "<<w.cuts<<" flows "<<w.flows<<" phases "<<w.phases<<" scanned "
+                <<w.scanned<<" nodes "<<w.nodes<<" biggest "<<w.biggest<<" kept "<<w.kept<<" failed_rounds "<<w.failed_rounds
+                <<" failed_none "<<w.failed_none<<" failed_taken "<<w.failed_taken<<" improved "<<w.improved<<'\n';
 }
 
 // The third version's whole run on one function.
 bool Assignment::run_budget(llvm::MachineFunction& function,llvm::SlotIndexes& indexes) {
     budget_counts_=BudgetCounts{};
+    stx_budget::work()=stx_budget::Work{};
     chosen_m_[0]=0U;
     chosen_m_[1]=0U;
     (void)build_tiles();
@@ -3597,17 +4077,13 @@ bool Assignment::run_budget(llvm::MachineFunction& function,llvm::SlotIndexes& i
     frequencies_=&getAnalysis<llvm::MachineBlockFrequencyInfoWrapperPass>().getMBFI();
     debug_=&getAnalysis<llvm::LiveDebugVariablesWrapperLegacy>().getLDV();
     dominators_=&getAnalysis<llvm::MachineDominatorTreeWrapperPass>().getDomTree();
-    indexes.packIndexes();
-    const std::uint64_t merged_before=totals.merged;
-    merge_copies(function);
-    const std::uint64_t merged=totals.merged-merged_before;
+    // Nothing changes before the plan is chosen, neither a merge of copies
+    // nor a split edge nor the numbering of slots (which sizes intervals for
+    // greedy's weights): a function left to greedy reaches it as LLVM gives
+    // it, the function greedy's price was taken on (rule 13: LLVM's choice
+    // is the floor).
+    const std::uint64_t merged=0U;
     const std::size_t before=instructions(function);
-    if (!prepare_edges()) {
-        ++totals.abandoned;
-        budget_line_counts(function,"edges",0,0);
-        releaseMemory();
-        return true;
-    }
     map_blocks();
     budget_tree();
     budget_line();
@@ -3660,8 +4136,30 @@ bool Assignment::run_budget(llvm::MachineFunction& function,llvm::SlotIndexes& i
             std::fill(planned.proposed_reg.begin(),planned.proposed_reg.end(),1U);
             std::fill(planned.proposed_inv.begin(),planned.proposed_inv.end(),1U);
         }
-        curves_.assign(tiles_.size(),Curves{});
-        if (!budget_plan(lower,upper)) {
+        if (attempt==0U) {
+            curves_.assign(tiles_.size(),Curves{});
+            warm_root_[0].clear();
+            warm_root_[1].clear();
+            warm_down_.clear();
+            warm_down_.resize(2U*tiles_.size());
+        }
+        stx_budget::Cost tried_lower=0;
+        const bool planned_ok=budget_plan(tried_lower,upper,attempt>0U);
+        // The bound reported is the first try's: the retries solve a model
+        // with lower budgets, and only the first is over every m.
+        if (attempt==0U) lower=tried_lower;
+        // Greedy's allocation of this same function, priced in the same
+        // terms, where the declared input has it: if it costs no more than
+        // the plan, the function is left to greedy unchanged.
+        // A retry's plan is compared again: it can cost more than the first.
+        stx_budget::Cost greedy_cost=0;
+        if (planned_ok && greedy_price(function,greedy_cost) && greedy_cost<=upper) {
+            ++totals.budget_greedy_cheaper;
+            budget_line_counts(function,"greedy",lower,upper);
+            releaseMemory();
+            return true;
+        }
+        if (!planned_ok) {
             ++totals.budget_plan_failed;
             budget_line_counts(function,"plan",lower,0);
             releaseMemory();
@@ -3671,7 +4169,9 @@ bool Assignment::run_budget(llvm::MachineFunction& function,llvm::SlotIndexes& i
         unsigned failed=0U;
         // The plan is solved again with a unit less where a region found no
         // register; only the last try splits regions with forced moves.
+        const std::chrono::steady_clock::time_point binding=std::chrono::steady_clock::now();
         bound=budget_bind(regions,chosen,failed,attempt==3U);
+        budget_counts_.us_bind+=since(binding);
         if (bound) break;
         // The count fitted but no register did: one unit less there, and
         // the whole plan again.
@@ -3689,7 +4189,11 @@ bool Assignment::run_budget(llvm::MachineFunction& function,llvm::SlotIndexes& i
         return true;
     }
     owner.handled=true;
-    if (!budget_realize(regions,chosen)) {
+    indexes.packIndexes();
+    const std::chrono::steady_clock::time_point realizing=std::chrono::steady_clock::now();
+    const bool realized=budget_realize(regions,chosen);
+    budget_counts_.us_realize+=since(realizing);
+    if (!realized) {
         abandon(function,before,merged);
         owner.handled=false;
         owner.abandoned=true;
@@ -3731,6 +4235,11 @@ bool Assignment::runOnMachineFunction(llvm::MachineFunction& function) {
     llvm::SlotIndexes& indexes=getAnalysis<llvm::SlotIndexesWrapperPass>().getSI();
     loops_=&getAnalysis<llvm::MachineLoopInfoWrapperPass>().getLI();
     if (by_budget()) return run_budget(function,indexes);
+    // Price: LLVM's greedy as it is, priced by the report.
+    if (mode()==Mode::price) {
+        releaseMemory();
+        return false;
+    }
     if (by_loops()) {
         // Tiles, and the functions they cannot take, before anything
         // changes.
@@ -3842,12 +4351,94 @@ bool Assignment::doFinalization(llvm::Module&) {
         }
         if (by_budget()) {
             llvm::errs()<<" plan_failed "<<t.budget_plan_failed<<" binding_failed "<<t.budget_binding_failed
+                        <<" greedy_cheaper "<<t.budget_greedy_cheaper
                         <<" budget_lower "<<t.budget_lower<<" budget_plan "<<t.budget_plan;
         }
         llvm::errs()<<'\n';
     }
     totals=Totals{};
     return false;
+}
+
+// Recomputable instructions, weighted by visits: counted before and after
+// allocation, their difference is the recomputations an allocator added
+// (LLVM's spiller rematerializes without marking what it made). Pointer
+// identity is not used: a freed instruction's memory can be reused.
+[[nodiscard]] std::int64_t weighted_recomputable(const llvm::MachineFunction& function,
+                                                 const llvm::MachineBlockFrequencyInfo& frequencies) {
+    const llvm::TargetInstrInfo& info=*function.getSubtarget().getInstrInfo();
+    std::int64_t total=0;
+    for (const MachineBasicBlock& block : function) {
+        std::int64_t count=0;
+        for (const MachineInstr& instruction : block) {
+            if (instruction.isDebugInstr() || instruction.isCopy() || instruction.getNumDefs()!=1U) continue;
+            const llvm::MachineOperand& def=instruction.getOperand(0U);
+            if (!def.isReg() || !def.getReg().isVirtual()) continue;
+            if (info.isTriviallyReMaterializable(instruction)) ++count;
+        }
+        const double relative=frequencies.getBlockFreqRelativeToEntryBlock(&block);
+        total+=count*static_cast<std::int64_t>(relative*256.0+0.5);
+    }
+    return total;
+}
+
+struct Recorded {
+    const llvm::MachineRegisterInfo* registers{};
+    std::int64_t recomputable{};
+};
+thread_local Recorded recorded{};
+
+class Recorder final : public llvm::MachineFunctionPass {
+public:
+    static char ID;
+    Recorder();
+    [[nodiscard]] llvm::StringRef getPassName() const override { return "Priroda register recorder"; }
+    void getAnalysisUsage(llvm::AnalysisUsage& usage) const override {
+        usage.addRequired<llvm::MachineBlockFrequencyInfoWrapperPass>();
+        usage.setPreservesAll();
+        llvm::MachineFunctionPass::getAnalysisUsage(usage);
+    }
+    bool runOnMachineFunction(llvm::MachineFunction& function) override {
+        recorded.registers=&function.getRegInfo();
+        recorded.recomputable=weighted_recomputable(function,getAnalysis<llvm::MachineBlockFrequencyInfoWrapperPass>().getMBFI());
+        return false;
+    }
+};
+
+char Recorder::ID=0;
+
+void* register_recorder(llvm::PassRegistry& registry) {
+    llvm::initializeMachineBlockFrequencyInfoWrapperPassPass(registry);
+    llvm::PassInfo* info=new llvm::PassInfo("Priroda register recorder","priroda-register-recorder",&Recorder::ID,
+                                            llvm::PassInfo::NormalCtor_t(llvm::callDefaultCtor<Recorder>),false,false);
+    registry.registerPass(*info,true);
+    return info;
+}
+
+void initialize_recorder() {
+    static void* const done=register_recorder(*llvm::PassRegistry::getPassRegistry());
+    (void)done;
+}
+
+Recorder::Recorder() : llvm::MachineFunctionPass(ID) {
+    initialize_recorder();
+}
+
+// With STX_REGISTERS_PRICES naming a directory, each function's price goes
+// to one file per module there: the declared input the third version reads
+// back as STX_REGISTERS_GREEDY_PRICES.
+void write_price(const llvm::MachineFunction& function,const std::int64_t price) {
+    const char* folder=std::getenv("STX_REGISTERS_PRICES");
+    if (!folder || !*folder) return;
+    const std::string source=(*function.getFunction().getParent()).getSourceFileName();
+    std::string name=source;
+    for (char& c : name) {
+        if (c=='/' || c=='\\') c='_';
+    }
+    std::error_code failure{};
+    llvm::raw_fd_ostream out(std::string(folder)+"/"+name+".prices",failure,llvm::sys::fs::OF_Append);
+    if (failure) llvm::report_fatal_error("cannot write the price file");
+    out<<source<<'\t'<<function.getName()<<'\t'<<price<<'\n';
 }
 
 // Study only, after allocation and before the rewrite, whichever allocator
@@ -3868,7 +4459,7 @@ public:
     }
     bool runOnMachineFunction(llvm::MachineFunction& function) override;
     bool doFinalization(llvm::Module&) override {
-        moves_line(llvm::errs());
+        if (counting()) moves_line(llvm::errs());
         return false;
     }
 };
@@ -3987,7 +4578,26 @@ bool Report::runOnMachineFunction(llvm::MachineFunction& function) {
     llvm::raw_string_ostream line(text);
     line<<"STX-ALLOC "<<who<<' '<<function.getName()<<' '<<tally.copies<<' '<<tally.spills<<' '<<tally.reloads<<' '
         <<tally.folded_spills<<' '<<tally.folded_reloads<<' '<<tally.weighted_copies<<' '<<tally.weighted_spills<<' '
-        <<tally.weighted_reloads<<" csr";
+        <<tally.weighted_reloads;
+    // The terms the third version's plan and bound use: spills, reloads,
+    // recomputations, and a save and a restore per callee-saved register the
+    // allocator gave a value (registers written for other reasons, such as
+    // the link register by a call, are written whichever allocator ran).
+    const bool same=recorded.registers==&registers;
+    const std::int64_t remat=same?weighted_recomputable(function,frequencies)-recorded.recomputable:0;
+    // The return address register is saved anyway in a function that
+    // calls: it counts only in a leaf.
+    std::int64_t allocated=0;
+    const MCRegister returns=calls_out(function)?info.getRARegister():MCRegister();
+    const llvm::MCPhysReg* walk=registers.getCalleeSavedRegs();
+    while (walk && *walk) {
+        if (matrix.isPhysRegUsed(MCRegister(*walk)) && MCRegister(*walk)!=returns) ++allocated;
+        ++walk;
+    }
+    std::int64_t price=static_cast<std::int64_t>(tally.weighted_spills+tally.weighted_reloads)+remat+allocated*512;
+    if (price<0) price=0;
+    line<<" remat "<<remat<<" allocated_csr "<<allocated<<" price "<<price<<" csr";
+    write_price(function,price);
     const llvm::MCPhysReg* saved=registers.getCalleeSavedRegs();
     while (saved && *saved) {
         const MCRegister reg(*saved);
@@ -3996,7 +4606,7 @@ bool Report::runOnMachineFunction(llvm::MachineFunction& function) {
     }
     line<<'\n';
     line.flush();
-    llvm::errs()<<text;
+    if (counting()) llvm::errs()<<text;
     return false;
 }
 
@@ -4006,6 +4616,7 @@ struct Registration {
     Registration() {
         initialize_assignment();
         initialize_report();
+        initialize_recorder();
     }
 };
 const Registration registration{};
@@ -4026,7 +4637,12 @@ bool left_to_greedy(const llvm::TargetRegisterInfo&,const llvm::MachineRegisterI
 }
 
 bool reports_registers(const llvm::TargetMachine& machine) {
-    return counting() && machine.getTargetTriple().isAArch64();
+    return (counting() || pricing()) && machine.getTargetTriple().isAArch64();
+}
+
+llvm::FunctionPass* create_register_recorder() {
+    llvm::FunctionPass* pass=new Recorder();
+    return pass;
 }
 
 llvm::FunctionPass* create_register_report() {
