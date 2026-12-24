@@ -1,7 +1,7 @@
-"""spread.py BASE OUT1.jsonl OUT2.jsonl ... : does one run's standard error cover the next run?
+"""tally_spread.py BASE OUT1.jsonl OUT2.jsonl ... : does one run's standard error cover the next run?
 
 For each compiler, the mean cycle and instruction differences against BASE in each run (as
-stats2.py), their spread between runs, and chi-square = sum((m_i - m)^2 / se_i^2) with m the
+tally_stats.py), their spread between runs, and chi-square = sum((m_i - m)^2 / se_i^2) with m the
 weighted mean, on runs-1 degrees of freedom. The judge passes for a compiler when chi-square is
 not beyond its 95% point; it passes when it passes for every compiler."""
 import json,math,sys,statistics as st,collections

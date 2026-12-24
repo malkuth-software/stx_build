@@ -1,6 +1,6 @@
-"""stats2.py OUT.jsonl BASE : judge2 records, per compiler against BASE.
+"""tally_stats.py OUT.jsonl BASE : judge records, per compiler against BASE.
 
-Mean of the per-round paired differences of the file totals, and its standard error (as stats.py).
+Mean of the per-round paired differences of the file totals, and its standard error (as tally_stats.py).
 Then the parts of the noise: for each compiler, the spread of its copies (the mean of each copy's
 records, as log-ratios to the round's and file's mean over all compilers, against what the
 scatter of single records predicts), the share of cycles on performance cores, and the clock

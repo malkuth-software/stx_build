@@ -1,7 +1,7 @@
-"""judge2.py OUT.jsonl ROUNDS SEED [--copies K] [--fixed] name=path ...
+"""tally.py OUT.jsonl ROUNDS SEED [--copies K] [--fixed] name=path ...
 
 The shared judge. Every compiler compiles the same files each round, shuffled, PAR (2) at a time,
-counted by tools/measure2. What a run must not hold fixed, it varies inside the run, so that one
+counted by the measure launcher (tally_launch.cpp). What a run must not hold fixed, it varies inside the run, so that one
 run's standard error covers what another run would show:
 
   * Placement. A binary's file pages are placed in physical memory once, when the file is
@@ -14,15 +14,19 @@ run's standard error covers what another run would show:
 Each record keeps the copy used, the counters on performance cores, user, runnable and wall time,
 the job running beside it when it started, and the round's thermal note (pmset -g therm). A
 record is clean when no foreign compiler, linker or ninja ran during it; while one runs, the next
-job waits. Run it under the measure lock (measure2.sh).
+job waits. Run it under the measure lock: tally.sh does that.
 
-Env: LAYOUT_ROOT (tools/measure2, tmp, logs), LAYOUT_LAB (the stock tree that gives the compile
-commands and resource directory), FILES (default: the twelve judge files), PAR (2)."""
+Env: TALLY_ROOT (the caller's folder: tmp/ and logs/ go there, and its processes are not foreign),
+TALLY_LAB (the lab folder whose data/tier/stock gives the compile commands and resource
+directory), TALLY_MEASURE (the launcher built from tally_launch.cpp; default ./tally_launch beside this
+file), FILES (default: the twelve judge files), PAR (2)."""
 import hashlib,json,os,random,shlex,shutil,subprocess,sys,threading,time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-R=Path(os.environ['LAYOUT_ROOT']); L=Path(os.environ['LAYOUT_LAB']); S=L/'data/tier/stock'
+R=Path(os.environ['TALLY_ROOT']); L=Path(os.environ['TALLY_LAB']); S=L/'data/tier/stock'
+MEASURE=Path(os.environ.get('TALLY_MEASURE',Path(__file__).resolve().parent/'tally_launch'))
+(R/'tmp').mkdir(parents=True,exist_ok=True); (R/'logs').mkdir(parents=True,exist_ok=True)
 args=sys.argv[1:]; copies=3; fixed=False
 if '--copies' in args: i=args.index('--copies'); copies=int(args[i+1]); del args[i:i+2]
 if '--fixed' in args: args.remove('--fixed'); fixed=True
@@ -30,7 +34,7 @@ out=Path(args[0]); rounds=int(args[1]); seed=int(args[2]); comp=dict(a.split('='
 want=os.environ.get('FILES','Lex/Lexer.cpp Lex/PPExpressions.cpp Basic/Diagnostic.cpp Parse/ParseExpr.cpp CodeGen/CGExpr.cpp Support/APInt.cpp Analysis/ValueTracking.cpp IR/Verifier.cpp CodeGen/MachineScheduler.cpp AST/Decl.cpp Sema/SemaStmt.cpp MC/MCAssembler.cpp').split()
 db=json.loads((S/'compile_commands.json').read_text()); rows={w:[x for x in db if x['file'].endswith('/lib/'+w)][0] for w in want}
 clean={k:v for k,v in os.environ.items() if not k.startswith(('STX_','CMAKE_'))}
-work=R/'tmp'/('judge2-'+out.stem); shutil.rmtree(work,ignore_errors=True); work.mkdir(parents=True)
+work=R/'tmp'/('tally-'+out.stem); shutil.rmtree(work,ignore_errors=True); work.mkdir(parents=True)
 lock=threading.Lock(); free=list(range(int(os.environ.get('PAR','2'))*2)); running={}
 image={n:Path(p).read_bytes() for n,p in comp.items()}
 
@@ -76,7 +80,7 @@ def one(job):
         o=R/f'tmp/j2out-{s}.o'; cnt=Path(str(o)+'.counter'); o.unlink(missing_ok=True); cnt.unlink(missing_ok=True)
         cmd=shlex.split(rows[w]['command']); cmd[cmd.index('-o')+1]=str(o); cmd[0]=str(exe)
         cmd[1:1]=['--driver-mode=g++','-resource-dir',str(S/'lib/clang/23')]
-        subprocess.run([R/'tools/measure2',*cmd],cwd=rows[w]['directory'],env=clean,check=True,capture_output=True)
+        subprocess.run([MEASURE,*cmd],cwd=rows[w]['directory'],env=clean,check=True,capture_output=True)
         f=list(map(int,cnt.read_text().split())); h=hashlib.sha256(o.read_bytes()).hexdigest(); o.unlink(); cnt.unlink()
     finally:
         with lock: running.pop(s,None); free.append(s)

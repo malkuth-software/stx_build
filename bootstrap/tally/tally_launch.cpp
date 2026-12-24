@@ -1,4 +1,4 @@
-// Compiler launcher for judge2.py: spawns the real compiler and, once it has exited but before it
+// Compiler launcher for tally.py: spawns the real compiler and, once it has exited but before it
 // is reaped, writes its rusage_info_v6 counters to <-o argument>.counter as one line:
 //   pid instructions cycles p_instructions p_cycles user_time system_time user_ptime
 //   runnable_time pageins energy_nj start_abstime exit_abstime
