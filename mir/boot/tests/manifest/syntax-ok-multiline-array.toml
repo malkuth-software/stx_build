@@ -1,0 +1,16 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "library"
+name = "p"
+sources = [
+  "src/a.cpp", # first
+
+  # a comment line inside the array
+	"src/b.cpp"
+  ,
+  { path = "src/c.cpp", when = { os = ["macos", "linux",] } },
+]

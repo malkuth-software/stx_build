@@ -1,0 +1,1 @@
+{"dependencies":{"gui":{"branch":"main","features":{"touch":true},"git":"https://example.org/gui.git"}},"format":1,"package":{"name":"p"}}

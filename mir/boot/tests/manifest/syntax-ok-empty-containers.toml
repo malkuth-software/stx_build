@@ -1,0 +1,17 @@
+format = 1
+
+[package]
+name = "p"
+
+[features]
+
+[[profile]]
+name = "dev"
+features = {}
+
+[[target]]
+kind = "library"
+name = "p"
+uses = []
+link = [
+]

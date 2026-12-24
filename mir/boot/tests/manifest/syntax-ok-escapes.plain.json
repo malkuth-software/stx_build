@@ -1,0 +1,1 @@
+{"format":1,"package":{"name":"p"},"target":[{"defines":["Q=\"a\\b\""],"kind":"library","name":"p","public_defines":[{"define":"H=#1","when":{"os":"linux"}}]}]}

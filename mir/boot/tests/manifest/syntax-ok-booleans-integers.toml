@@ -1,0 +1,16 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "library"
+name = "p"
+export = true
+whole = false
+
+[[target]]
+kind = "test"
+name = "t"
+uses = ["p"]
+runs = [{ name = "r", timeout = 3600 }]

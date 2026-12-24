@@ -1,0 +1,1 @@
+{"format":1,"package":{"name":"p"},"target":[{"kind":"library","name":"p","sources":["src/a.cpp","src/b.cpp",{"path":"src/c.cpp","when":{"os":["macos","linux"]}}]}]}

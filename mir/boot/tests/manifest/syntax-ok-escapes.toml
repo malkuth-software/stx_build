@@ -1,0 +1,10 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "library"
+name = "p"
+defines = ["Q=\"a\\b\""]
+public_defines = [{ define = "H=#1", when = { os = "linux" } }]

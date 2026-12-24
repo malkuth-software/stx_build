@@ -1,0 +1,7 @@
+# lead comment
+
+	# indented, with a tab	
+  format = 1 # after the format
+[package] # after a header
+name = "p" # after a value
+# last

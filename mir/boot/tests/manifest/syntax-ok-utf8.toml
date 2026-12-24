@@ -1,0 +1,10 @@
+format = 1
+
+[package]
+name = "p"
+
+# Grüße, 日本, 𝄞
+[[target]]
+kind = "library"
+name = "p"
+sources = ["src/grüße.cpp"] # 𝄞
