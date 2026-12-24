@@ -4014,7 +4014,7 @@ bool dependency_inside(const Tree& tree, u32 index, Bytes view, Bytes dependency
 
 // Parses a make-format dependency file; returns false with the first
 // dependency outside the view in `outside`.
-bool check_dependencies(State& state, const Tree& tree, u32 index, Bytes view, Bytes text, Bytes& outside) {
+bool check_dependencies(const Tree& tree, u32 index, Bytes view, Bytes text, Bytes& outside) {
     Bytes empty = {};
     outside = empty;
     usize position = 0;
@@ -4109,7 +4109,7 @@ void finish_compile(State& state, Tree& tree, Item& item, const Job& job) {
             return;
         }
         Bytes outside = {};
-        if (!check_dependencies(state, tree, item.block, view, dependencies, outside)) {
+        if (!check_dependencies(tree, item.block, view, dependencies, outside)) {
             Text detail = {};
             add(detail, item.name);
             add(detail, " ");
