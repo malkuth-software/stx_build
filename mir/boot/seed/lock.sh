@@ -328,11 +328,13 @@ prefix_records() {
     done
     # lld-link takes /Brepro, not the MinGW driver's --no-insert-timestamp;
     # the compiler stamps COFF objects with the time unless told
-    # -mno-incremental-linker-compatible, and names libcmt as a default
-    # library in each object unless told -fms-omit-default-lib.
+    # -mno-incremental-linker-compatible. The clang++ driver leaves
+    # -fms-omit-default-lib unused (an error under -Werror; it belongs to the
+    # clang-cl driver), so the default-library directives objects may carry
+    # are ignored at the link by /nodefaultlib instead.
     for arch in x86_64 aarch64; do
-        printf 'compile %s-windows --target=%s-pc-windows-msvc -resource-dir=%s -mno-incremental-linker-compatible -fms-omit-default-lib %s\n' "$arch" "$arch" "$resource" "$stable"
-        printf 'link %s-windows --target=%s-pc-windows-msvc -resource-dir=%s --ld-path=%s/bin/lld-link -fuse-ld=lld -nostdlib -Wl,/Brepro%s\n' \
+        printf 'compile %s-windows --target=%s-pc-windows-msvc -resource-dir=%s -mno-incremental-linker-compatible %s\n' "$arch" "$arch" "$resource" "$stable"
+        printf 'link %s-windows --target=%s-pc-windows-msvc -resource-dir=%s --ld-path=%s/bin/lld-link -fuse-ld=lld -nostdlib -Wl,/Brepro -Wl,/nodefaultlib%s\n' \
             "$arch" "$arch" "$resource" "$S" "$(builtins_word "$arch-pc-windows-msvc")"
     done
 }
