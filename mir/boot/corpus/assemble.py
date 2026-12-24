@@ -268,7 +268,7 @@ def run_logged(command: list[str], log: Path, environment: dict[str, str], cwd: 
 
 def git(arguments: list[str], cwd: Path | None = None) -> str:
     completed: subprocess.CompletedProcess[str] = subprocess.run(
-        ['git', *arguments], cwd=cwd, capture_output=True, text=True, check=False)
+        ['git', '-c', 'safe.directory=*', *arguments], cwd=cwd, capture_output=True, text=True, check=False)
     if completed.returncode != 0:
         common.fail('git ' + ' '.join(arguments) + ' failed: ' + completed.stderr.strip())
     return completed.stdout
@@ -276,7 +276,7 @@ def git(arguments: list[str], cwd: Path | None = None) -> str:
 
 def check_out(places: common.Places, repo: str, commit: str) -> Path:
     """The work tree of repo at commit, detached and clean: cloned from the mirror with
-    --no-hardlinks when absent, fetched from it when the commit is missing."""
+    --no-local when absent, fetched from it when the commit is missing."""
     if commit == '-' or len(commit) != 40:
         common.fail('pins: repo ' + repo + ' has no 40-digit commit (the integrator fills the pins)')
     mirror: Path = places.mirrors / (repo + '.git')
@@ -285,7 +285,12 @@ def check_out(places: common.Places, repo: str, commit: str) -> Path:
         if not mirror.is_dir():
             common.fail('no mirror at ' + str(mirror))
         work.parent.mkdir(parents=True, exist_ok=True)
-        git(['clone', '--quiet', '--no-hardlinks', '--no-checkout', '-c', 'core.autocrlf=false', str(mirror), str(work)])
+        # The mirrors belong to another user (safe.directory, set per command in git())
+        # and borrow objects from rotating generations through alternates; a clone over
+        # the pack protocol (--no-local, file://) copies every object it needs and
+        # inherits no alternate.
+        git(['clone', '--quiet', '--no-local', '--no-checkout', '-c', 'core.autocrlf=false',
+             'file://' + str(mirror), str(work)])
     else:
         status: str = git(['-C', str(work), 'status', '--porcelain', '--untracked-files=all', '--ignored=no'])
         if status.strip():

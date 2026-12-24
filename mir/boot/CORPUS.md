@@ -6,7 +6,7 @@ Every program of MIR is judged against the seed on the same pinned inputs. The c
 
 | Input | Origin in the lock | Where it comes from |
 |---|---|---|
-| Every tracked file of STXlib, stx, GUI.Forms, gui_forms_tests and gui_forms_devkit | `repo:<name>` | the read-only mirrors `/srv/gf-mirror/current/<name>.git`, cloned with `--no-hardlinks` into `~/mir/corpus/work/<name>/` and checked out detached at the commit `pins` names |
+| Every tracked file of STXlib, stx, GUI.Forms, gui_forms_tests and gui_forms_devkit | `repo:<name>` | the read-only mirrors `/srv/gf-mirror/current/<name>.git`, cloned over the pack protocol (`--no-local`) into `~/mir/corpus/work/<name>/` and checked out detached at the commit `pins` names |
 | Every translation unit of those trees, per build configuration of `configs`, with the exact seed command that compiles it | `unit`, `command` | the compilation database of the configuration, configured with CMake and Ninja in `~/mir/corpus/configure/<repo>/<config>/` with the seed as compiler |
 | Files a configure or a generator writes and a unit reads (generated headers and sources, the stx package's installed headers, a provider's test cache) | `generated` | the configure trees and `~/mir/corpus/provide/`, recorded by their path relative to `~/mir/corpus/` |
 | The libc++ headers as the units include them | `libcxx` | `~/mir/seed/runtimes/`, from the preprocessing depfiles |
