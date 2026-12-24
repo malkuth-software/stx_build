@@ -11,40 +11,23 @@
 
 #include "mir/core/number.hpp"
 
+#include "number_internal.hpp"
+
 namespace mir::core {
 
+// x87_propagation and x87_noncanonical are unused on AArch64, which has no
+// x87 format; they are set to the target's own rule and to the 387 reading.
 extern const FloatRules float_rules_x86_64 = {
-    Tininess::after_rounding, NanPropagation::first_nan_operand, NanSign::negative,
-    FmaInfZeroNan::raise_invalid, IntegerOverflow::indefinite,
+    Tininess::after_rounding, NanPropagation::first_nan_operand, NanPropagation::larger_significand, NanSign::negative,
+    FmaInfZeroNan::raise_invalid, FmaNanOrder::abc, IntegerOverflow::indefinite, X87Noncanonical::pseudo_denormal_value,
 };
 
 extern const FloatRules float_rules_aarch64 = {
-    Tininess::before_rounding, NanPropagation::signaling_first, NanSign::positive,
-    FmaInfZeroNan::raise_invalid, IntegerOverflow::saturate,
+    Tininess::before_rounding, NanPropagation::signaling_first, NanPropagation::signaling_first, NanSign::positive,
+    FmaInfZeroNan::raise_invalid_default_nan, FmaNanOrder::cab, IntegerOverflow::saturate, X87Noncanonical::pseudo_denormal_value,
 };
 
-namespace {
-
-constexpr u128 all_ones = ~u128{0};
-constexpr u128 top_bit = u128{1} << 127;
-
-// ---- Format parameters ---------------------------------------------------------
-
-// One row per format. `precision` counts the integer bit. The encoding is
-// sign | biased exponent << exponent_shift | significand field, where the
-// field is `stored_mask` wide: the fraction alone for the interchange
-// formats (integer bit implicit, `implicit_bit`), the integer bit and the
-// fraction for x87 (`explicit_bit` marks the integer bit).
-struct FormatParameters {
-    u32 precision;
-    u32 width;
-    u32 exponent_shift;
-    u32 exponent_all_ones;
-    i32 bias;
-    u128 stored_mask;
-    u128 implicit_bit;
-    u128 explicit_bit;
-};
+namespace number_internal {
 
 constexpr u32 format_count = 5;
 
@@ -58,11 +41,28 @@ constexpr FormatParameters format_table[format_count] = {
 
 static_assert(static_cast<u32>(FloatFormat::x87_extended) == 4, "format table order");
 
-const FormatParameters& parameters(FloatFormat format) {
+const FormatParameters& format_parameters(FloatFormat format) {
     u32 index = static_cast<u32>(format);
     require(index < format_count, MIR_SITE);
     return format_table[index];
 }
+
+} // namespace number_internal
+
+namespace {
+
+using number_internal::FormatParameters;
+using number_internal::Kind;
+using number_internal::Unpacked;
+using number_internal::decode;
+using number_internal::format_parameters;
+using number_internal::round_pack;
+using number_internal::format_count;
+
+constexpr u128 all_ones = ~u128{0};
+constexpr u128 top_bit = u128{1} << 127;
+
+// ---- Format parameters ---------------------------------------------------------
 
 void require_format(FloatFormat format) {
     u32 index = static_cast<u32>(format);
@@ -221,30 +221,18 @@ u32 leading_zeros_256(U256 x) {
 
 // ---- The unpacked form -----------------------------------------------------------
 
-enum class Kind : u8 { zero, finite, infinity, nan, invalid };
-
-// A decoded operand. finite: value = significand * 2^(exponent - 127) with
-// bit 127 of the significand set. nan: the fraction left-aligned so that
-// the quiet bit is bit 127; `signaling` when it was clear. invalid: an x87
-// invalid encoding. zero and infinity carry only the sign.
-struct Unpacked {
-    Kind kind;
-    bool negative;
-    bool signaling;
-    i32 exponent;
-    u128 significand;
-};
-
 void require_float(Float a) {
-    const FormatParameters& f = parameters(a.format);
+    const FormatParameters& f = format_parameters(a.format);
     if (f.width < 128) {
         require((a.bits >> f.width) == 0, MIR_SITE);
     }
 }
 
-Unpacked decode(Float a) {
+} // namespace
+
+Unpacked number_internal::decode(Float a, X87Noncanonical noncanonical) {
     require_float(a);
-    const FormatParameters& f = parameters(a.format);
+    const FormatParameters& f = format_parameters(a.format);
     u32 p = f.precision;
     Unpacked u = {Kind::zero, false, false, 0, 0};
     u.negative = ((a.bits >> (f.width - 1)) & 1) != 0;
@@ -270,6 +258,11 @@ Unpacked decode(Float a) {
         u.kind = Kind::invalid; // unnormal
         return u;
     }
+    bool pseudo_denormal = explicit_integer && biased == 0 && (stored & f.explicit_bit) != 0;
+    if (pseudo_denormal && noncanonical == X87Noncanonical::invalid_operand) {
+        u.kind = Kind::invalid;
+        return u;
+    }
     u128 integer = stored;
     if (biased != 0) {
         integer = integer | f.implicit_bit;
@@ -287,6 +280,8 @@ Unpacked decode(Float a) {
     u.exponent = scale + 127 - static_cast<i32>(shift);
     return u;
 }
+
+namespace {
 
 // ---- Encoding -----------------------------------------------------------------
 
@@ -313,24 +308,24 @@ FloatResult make_result(Float value, u8 flags) {
 }
 
 Float zero_of(FloatFormat format, bool negative) {
-    const FormatParameters& f = parameters(format);
+    const FormatParameters& f = format_parameters(format);
     return make_float(format, sign_bit(f, negative));
 }
 
 Float infinity_of(FloatFormat format, bool negative) {
-    const FormatParameters& f = parameters(format);
+    const FormatParameters& f = format_parameters(format);
     u128 bits = sign_bit(f, negative) | (static_cast<u128>(f.exponent_all_ones) << f.exponent_shift) | f.explicit_bit;
     return make_float(format, bits);
 }
 
 Float largest_of(FloatFormat format, bool negative) {
-    const FormatParameters& f = parameters(format);
+    const FormatParameters& f = format_parameters(format);
     u128 bits = sign_bit(f, negative) | (static_cast<u128>(f.exponent_all_ones - 1) << f.exponent_shift) | f.stored_mask;
     return make_float(format, bits);
 }
 
 Float default_nan_of(FloatFormat format, const FloatRules& rules) {
-    const FormatParameters& f = parameters(format);
+    const FormatParameters& f = format_parameters(format);
     bool negative = rules.default_nan_sign == NanSign::negative;
     u128 quiet = u128{1} << (f.precision - 2);
     u128 bits = sign_bit(f, negative) | (static_cast<u128>(f.exponent_all_ones) << f.exponent_shift) | f.explicit_bit | quiet;
@@ -339,7 +334,7 @@ Float default_nan_of(FloatFormat format, const FloatRules& rules) {
 
 // The NaN `nan` in `format`, quieted, its payload's high-order bits kept.
 Float quiet_nan_of(FloatFormat format, const Unpacked& nan) {
-    const FormatParameters& f = parameters(format);
+    const FormatParameters& f = format_parameters(format);
     u128 fraction = (nan.significand | top_bit) >> (129 - f.precision);
     u128 bits = sign_bit(f, nan.negative) | (static_cast<u128>(f.exponent_all_ones) << f.exponent_shift) | f.explicit_bit | fraction;
     return make_float(format, bits);
@@ -418,14 +413,14 @@ RoundedInteger round_shift(u128 significand, u32 drop, bool negative, Rounding r
     return rounded;
 }
 
-// Rounds the value significand * 2^(exponent - 127), significand with bit
-// 127 set and any sticky bit folded into its low bits, into `format`, and
-// encodes it: the one rounding of every operation. Overflow gives the
-// mode's infinity or largest finite value with overflow and inexact; a
-// result below 2^emin is rounded on the subnormal grid and raises underflow
-// when tiny (by the rules) and inexact.
-FloatResult round_pack(FloatFormat format, bool negative, i32 exponent, u128 significand, Rounding rounding, const FloatRules& rules) {
-    const FormatParameters& f = parameters(format);
+} // namespace
+
+// The one rounding of every operation and of literal parsing (contract in
+// number_internal.hpp). An exponent above emax + 1 overflows whatever the
+// rounding does, so it is clamped there before the carry can add one.
+FloatResult number_internal::round_pack(FloatFormat format, bool negative, i32 exponent, u128 significand, Rounding rounding,
+                                        const FloatRules& rules) {
+    const FormatParameters& f = format_parameters(format);
     require((significand & top_bit) != 0, MIR_SITE);
     u32 p = f.precision;
     i32 emin = minimum_exponent(f);
@@ -435,7 +430,7 @@ FloatResult round_pack(FloatFormat format, bool negative, i32 exponent, u128 sig
     if (exponent >= emin) {
         RoundedInteger rounded = round_shift(significand, 128 - p, negative, rounding);
         u128 keep = rounded.value;
-        i32 e = exponent;
+        i32 e = exponent > emax + 1 ? emax + 1 : exponent;
         if ((keep >> p) != 0) {
             keep = keep >> 1;
             e += 1;
@@ -476,6 +471,8 @@ FloatResult round_pack(FloatFormat format, bool negative, i32 exponent, u128 sig
     return make_result(make_float(format, bits), flags);
 }
 
+namespace {
+
 // An operand re-encoded in its own format, exact.
 FloatResult repack(FloatFormat format, const Unpacked& u, const FloatRules& rules) {
     if (u.kind == Kind::zero) {
@@ -505,13 +502,47 @@ bool is_signaling(const Unpacked& u) {
     return u.kind == Kind::nan && u.signaling;
 }
 
-// The result when at least one of `ordered` (the operands in the rules'
-// order of consideration) is a NaN: `invalid` for any signaling NaN, and the
-// NaN the propagation rule chooses, quieted, in `format`.
+// The propagation rule for results in `format`: x87 has its own.
+NanPropagation propagation_for(FloatFormat format, const FloatRules& rules) {
+    if (format == FloatFormat::x87_extended) {
+        return rules.x87_propagation;
+    }
+    return rules.propagation;
+}
+
+// The x87 choice between two operands of which at least one is a NaN
+// (Intel SDM vol. 1, table 4-7): a signaling NaN gives way to a quiet NaN;
+// two NaNs of one kind give the one with the larger significand, the
+// positive one on equal significands; a NaN beats a number.
+const Unpacked* larger_nan(const Unpacked* x, const Unpacked* y) {
+    bool x_nan = is_nan(*x);
+    bool y_nan = is_nan(*y);
+    if (!y_nan) {
+        return x;
+    }
+    if (!x_nan) {
+        return y;
+    }
+    if ((*x).signaling != (*y).signaling) {
+        return (*x).signaling ? y : x;
+    }
+    if ((*x).significand != (*y).significand) {
+        return (*x).significand > (*y).significand ? x : y;
+    }
+    if (!(*x).negative && (*y).negative) {
+        return x;
+    }
+    return y;
+}
+
+// The result when at least one of `ordered` (the operands in the order of
+// consideration) is a NaN: `invalid` for any signaling NaN, and the NaN the
+// format's propagation rule chooses, quieted, in `format`.
 FloatResult nan_result(Span<const Unpacked> ordered, FloatFormat format, const FloatRules& rules, u8 flags) {
     u8 raised = flags;
     const Unpacked* first_nan = nullptr;
     const Unpacked* first_signaling = nullptr;
+    const Unpacked* larger = nullptr;
     for (usize i = 0; i < ordered.count; i += 1) {
         const Unpacked& u = ordered[i];
         if (is_signaling(u)) {
@@ -523,15 +554,19 @@ FloatResult nan_result(Span<const Unpacked> ordered, FloatFormat format, const F
         if (is_nan(u) && first_nan == nullptr) {
             first_nan = &u;
         }
+        larger = larger == nullptr ? &u : larger_nan(larger, &u);
     }
     require(first_nan != nullptr, MIR_SITE);
     const Unpacked* chosen = nullptr;
-    switch (rules.propagation) {
+    switch (propagation_for(format, rules)) {
     case NanPropagation::first_nan_operand:
         chosen = first_nan;
         break;
     case NanPropagation::signaling_first:
         chosen = first_signaling != nullptr ? first_signaling : first_nan;
+        break;
+    case NanPropagation::larger_significand:
+        chosen = larger;
         break;
     case NanPropagation::default_nan:
         chosen = nullptr;
@@ -661,16 +696,16 @@ SquareRoot square_root_256(U256 radicand, u32 pairs) {
 
 FloatResult float_add(Float a, Float b, Rounding rounding, const FloatRules& rules) {
     require_same_format(a, b);
-    Unpacked x = decode(a);
-    Unpacked y = decode(b);
+    Unpacked x = decode(a, rules.x87_noncanonical);
+    Unpacked y = decode(b, rules.x87_noncanonical);
     return add_unpacked(a.format, x, y, rounding, rules);
 }
 
 // A NaN subtrahend keeps its sign: only numbers are negated.
 FloatResult float_sub(Float a, Float b, Rounding rounding, const FloatRules& rules) {
     require_same_format(a, b);
-    Unpacked x = decode(a);
-    Unpacked y = decode(b);
+    Unpacked x = decode(a, rules.x87_noncanonical);
+    Unpacked y = decode(b, rules.x87_noncanonical);
     if (y.kind == Kind::zero || y.kind == Kind::finite || y.kind == Kind::infinity) {
         y.negative = !y.negative;
     }
@@ -683,8 +718,8 @@ FloatResult float_sub(Float a, Float b, Rounding rounding, const FloatRules& rul
 FloatResult float_mul(Float a, Float b, Rounding rounding, const FloatRules& rules) {
     require_same_format(a, b);
     FloatFormat format = a.format;
-    Unpacked x = decode(a);
-    Unpacked y = decode(b);
+    Unpacked x = decode(a, rules.x87_noncanonical);
+    Unpacked y = decode(b, rules.x87_noncanonical);
     if (x.kind == Kind::invalid || y.kind == Kind::invalid) {
         return invalid_result(format, rules);
     }
@@ -727,9 +762,9 @@ FloatResult float_mul(Float a, Float b, Rounding rounding, const FloatRules& rul
 FloatResult float_div(Float a, Float b, Rounding rounding, const FloatRules& rules) {
     require_same_format(a, b);
     FloatFormat format = a.format;
-    const FormatParameters& f = parameters(format);
-    Unpacked x = decode(a);
-    Unpacked y = decode(b);
+    const FormatParameters& f = format_parameters(format);
+    Unpacked x = decode(a, rules.x87_noncanonical);
+    Unpacked y = decode(b, rules.x87_noncanonical);
     if (x.kind == Kind::invalid || y.kind == Kind::invalid) {
         return invalid_result(format, rules);
     }
@@ -793,9 +828,9 @@ FloatResult float_fma(Float a, Float b, Float c, Rounding rounding, const FloatR
     require_same_format(a, b);
     require_same_format(a, c);
     FloatFormat format = a.format;
-    Unpacked x = decode(a);
-    Unpacked y = decode(b);
-    Unpacked z = decode(c);
+    Unpacked x = decode(a, rules.x87_noncanonical);
+    Unpacked y = decode(b, rules.x87_noncanonical);
+    Unpacked z = decode(c, rules.x87_noncanonical);
     if (x.kind == Kind::invalid || y.kind == Kind::invalid || z.kind == Kind::invalid) {
         return invalid_result(format, rules);
     }
@@ -805,12 +840,23 @@ FloatResult float_fma(Float a, Float b, Float c, Rounding rounding, const FloatR
     bool y_zero = y.kind == Kind::zero;
     bool product_invalid = (x_infinite && y_zero) || (x_zero && y_infinite);
     if (is_nan(x) || is_nan(y) || is_nan(z)) {
+        // Only z can be a NaN when the product is invalid.
         u8 flags = 0;
-        if (product_invalid && rules.fma_inf_zero_nan == FmaInfZeroNan::raise_invalid) {
-            flags = float_invalid;
+        if (product_invalid && !is_signaling(z)) {
+            switch (rules.fma_inf_zero_nan) {
+            case FmaInfZeroNan::raise_invalid:
+                flags = float_invalid;
+                break;
+            case FmaInfZeroNan::raise_invalid_default_nan:
+                return invalid_result(format, rules);
+            case FmaInfZeroNan::quiet:
+                break;
+            default:
+                trap(Fault::invariant, MIR_SITE);
+            }
         }
         Unpacked ordered[3] = {x, y, z};
-        if (rules.propagation == NanPropagation::signaling_first) {
+        if (rules.fma_nan_order == FmaNanOrder::cab) {
             ordered[0] = z;
             ordered[1] = x;
             ordered[2] = y;
@@ -897,8 +943,8 @@ FloatResult float_fma(Float a, Float b, Float c, Rounding rounding, const FloatR
 // remainder gives the sticky bit.
 FloatResult float_sqrt(Float a, Rounding rounding, const FloatRules& rules) {
     FloatFormat format = a.format;
-    const FormatParameters& f = parameters(format);
-    Unpacked x = decode(a);
+    const FormatParameters& f = format_parameters(format);
+    Unpacked x = decode(a, rules.x87_noncanonical);
     if (x.kind == Kind::invalid) {
         return invalid_result(format, rules);
     }
@@ -939,9 +985,9 @@ FloatResult float_sqrt(Float a, Rounding rounding, const FloatRules& rules) {
 FloatResult float_remainder(Float a, Float b, const FloatRules& rules) {
     require_same_format(a, b);
     FloatFormat format = a.format;
-    const FormatParameters& f = parameters(format);
-    Unpacked x = decode(a);
-    Unpacked y = decode(b);
+    const FormatParameters& f = format_parameters(format);
+    Unpacked x = decode(a, rules.x87_noncanonical);
+    Unpacked y = decode(b, rules.x87_noncanonical);
     if (x.kind == Kind::invalid || y.kind == Kind::invalid) {
         return invalid_result(format, rules);
     }
@@ -1005,7 +1051,7 @@ FloatResult float_remainder(Float a, Float b, const FloatRules& rules) {
 // ---- Conversion and rounding to integral ----------------------------------------
 
 FloatResult float_convert(Float a, FloatFormat to, Rounding rounding, const FloatRules& rules) {
-    Unpacked x = decode(a);
+    Unpacked x = decode(a, rules.x87_noncanonical);
     require_format(to);
     if (x.kind == Kind::invalid) {
         return invalid_result(to, rules);
@@ -1027,8 +1073,8 @@ FloatResult float_convert(Float a, FloatFormat to, Rounding rounding, const Floa
 // bits, any count) and rounded by the mode.
 FloatResult float_round_to_integral(Float a, Rounding rounding, const FloatRules& rules, bool raise_inexact) {
     FloatFormat format = a.format;
-    const FormatParameters& f = parameters(format);
-    Unpacked x = decode(a);
+    const FormatParameters& f = format_parameters(format);
+    Unpacked x = decode(a, rules.x87_noncanonical);
     if (x.kind == Kind::invalid) {
         return invalid_result(format, rules);
     }
@@ -1084,8 +1130,8 @@ i32 compare_magnitude(const Unpacked& x, const Unpacked& y) {
 
 FloatComparison compare_floats(Float a, Float b, bool signaling) {
     require_same_format(a, b);
-    Unpacked x = decode(a);
-    Unpacked y = decode(b);
+    Unpacked x = decode(a, X87Noncanonical::pseudo_denormal_value);
+    Unpacked y = decode(b, X87Noncanonical::pseudo_denormal_value);
     if (x.kind == Kind::invalid || y.kind == Kind::invalid) {
         return make_comparison(FloatOrder::unordered, float_invalid);
     }
@@ -1129,7 +1175,7 @@ namespace {
 // The rules' integer for a NaN (nan) or an out-of-range value of sign
 // `negative`.
 FixedInt overflow_integer(u32 width, Interpret interpret, bool negative, bool nan, const FloatRules& rules) {
-    switch (rules.integer_overflow) {
+    switch (rules.int_conversion_overflow) {
     case IntegerOverflow::indefinite:
         if (interpret == Interpret::as_signed) {
             return fixed_minimum(width, interpret);
@@ -1156,7 +1202,7 @@ FloatToFixed make_to_fixed(FixedInt value, u8 flags) {
 
 FloatToFixed float_to_fixed(Float a, u32 width, Interpret interpret, Rounding rounding, const FloatRules& rules) {
     require(width >= 1 && width <= 128, MIR_SITE);
-    Unpacked x = decode(a);
+    Unpacked x = decode(a, rules.x87_noncanonical);
     if (x.kind == Kind::invalid || x.kind == Kind::nan) {
         return make_to_fixed(overflow_integer(width, interpret, x.negative, true, rules), float_invalid);
     }
@@ -1212,7 +1258,7 @@ FloatResult fixed_to_float(FixedInt a, Interpret interpret, FloatFormat to, Roun
 
 FloatClass float_class(Float a) {
     require_float(a);
-    const FormatParameters& f = parameters(a.format);
+    const FormatParameters& f = format_parameters(a.format);
     u32 p = f.precision;
     bool negative = ((a.bits >> (f.width - 1)) & 1) != 0;
     u32 biased = static_cast<u32>(a.bits >> f.exponent_shift) & f.exponent_all_ones;
@@ -1249,6 +1295,292 @@ FloatClass float_class(Float a) {
 
 Float float_default_nan(FloatFormat format, const FloatRules& rules) {
     return default_nan_of(format, rules);
+}
+
+// ---- Minimum and maximum --------------------------------------------------------------
+
+namespace {
+
+// -1, 0, 1 for two numbers (neither a NaN) with -0 below +0: of different
+// signs the negative one is less, zeros included.
+i32 order_with_signed_zeros(const Unpacked& x, const Unpacked& y) {
+    if (x.negative != y.negative) {
+        return x.negative ? -1 : 1;
+    }
+    i32 magnitude = compare_magnitude(x, y);
+    if (x.negative) {
+        magnitude = -magnitude;
+    }
+    return magnitude;
+}
+
+// minNum (want_less) or maxNum, IEEE 754-2008.
+FloatResult select_num(Float a, Float b, const FloatRules& rules, bool want_less) {
+    require_same_format(a, b);
+    FloatFormat format = a.format;
+    Unpacked x = decode(a, rules.x87_noncanonical);
+    Unpacked y = decode(b, rules.x87_noncanonical);
+    if (x.kind == Kind::invalid || y.kind == Kind::invalid) {
+        return invalid_result(format, rules);
+    }
+    bool any_signaling = is_signaling(x) || is_signaling(y);
+    if (any_signaling || (is_nan(x) && is_nan(y))) {
+        return nan_result_2(x, y, format, rules);
+    }
+    if (is_nan(x)) {
+        return repack(format, y, rules);
+    }
+    if (is_nan(y)) {
+        return repack(format, x, rules);
+    }
+    i32 order = order_with_signed_zeros(x, y);
+    bool take_x = want_less ? order <= 0 : order >= 0;
+    return repack(format, take_x ? x : y, rules);
+}
+
+// minimum (want_less) or maximum, IEEE 754-2019.
+FloatResult select_propagating(Float a, Float b, const FloatRules& rules, bool want_less) {
+    require_same_format(a, b);
+    FloatFormat format = a.format;
+    Unpacked x = decode(a, rules.x87_noncanonical);
+    Unpacked y = decode(b, rules.x87_noncanonical);
+    if (x.kind == Kind::invalid || y.kind == Kind::invalid) {
+        return invalid_result(format, rules);
+    }
+    if (is_nan(x) || is_nan(y)) {
+        return nan_result_2(x, y, format, rules);
+    }
+    i32 order = order_with_signed_zeros(x, y);
+    bool take_x = want_less ? order <= 0 : order >= 0;
+    return repack(format, take_x ? x : y, rules);
+}
+
+// MINSD (want_less) or MAXSD: a only when strictly less (greater).
+FloatResult select_x86(Float a, Float b, bool want_less) {
+    require_same_format(a, b);
+    Unpacked x = decode(a, X87Noncanonical::pseudo_denormal_value);
+    Unpacked y = decode(b, X87Noncanonical::pseudo_denormal_value);
+    bool unordered = is_nan(x) || is_nan(y) || x.kind == Kind::invalid || y.kind == Kind::invalid;
+    if (unordered) {
+        return make_result(b, float_invalid);
+    }
+    if (x.kind == Kind::zero && y.kind == Kind::zero) {
+        return make_result(b, 0);
+    }
+    i32 order = order_with_signed_zeros(x, y);
+    bool take_a = want_less ? order < 0 : order > 0;
+    return make_result(take_a ? a : b, 0);
+}
+
+} // namespace
+
+FloatResult float_min_num(Float a, Float b, const FloatRules& rules) {
+    return select_num(a, b, rules, true);
+}
+
+FloatResult float_max_num(Float a, Float b, const FloatRules& rules) {
+    return select_num(a, b, rules, false);
+}
+
+FloatResult float_minimum(Float a, Float b, const FloatRules& rules) {
+    return select_propagating(a, b, rules, true);
+}
+
+FloatResult float_maximum(Float a, Float b, const FloatRules& rules) {
+    return select_propagating(a, b, rules, false);
+}
+
+FloatResult float_min_x86(Float a, Float b) {
+    return select_x86(a, b, true);
+}
+
+FloatResult float_max_x86(Float a, Float b) {
+    return select_x86(a, b, false);
+}
+
+// ---- Exponents ----------------------------------------------------------------------------
+
+// The exponent moves by n in 64 bits and is clamped well past both ends of
+// every format's range, where round_pack's result no longer depends on it.
+FloatResult float_scale_b(Float a, i32 n, Rounding rounding, const FloatRules& rules) {
+    FloatFormat format = a.format;
+    Unpacked x = decode(a, rules.x87_noncanonical);
+    if (x.kind == Kind::invalid) {
+        return invalid_result(format, rules);
+    }
+    if (is_nan(x)) {
+        return nan_result_1(x, format, rules);
+    }
+    if (x.kind != Kind::finite) {
+        return repack(format, x, rules);
+    }
+    i64 exponent = static_cast<i64>(x.exponent) + n;
+    constexpr i64 clamp = i64{1} << 20;
+    if (exponent > clamp) {
+        exponent = clamp;
+    }
+    if (exponent < -clamp) {
+        exponent = -clamp;
+    }
+    return round_pack(format, x.negative, static_cast<i32>(exponent), x.significand, rounding, rules);
+}
+
+FloatResult float_log_b(Float a, const FloatRules& rules) {
+    FloatFormat format = a.format;
+    Unpacked x = decode(a, rules.x87_noncanonical);
+    if (x.kind == Kind::invalid) {
+        return invalid_result(format, rules);
+    }
+    if (is_nan(x)) {
+        return nan_result_1(x, format, rules);
+    }
+    if (x.kind == Kind::zero) {
+        return make_result(infinity_of(format, true), float_divide_by_zero);
+    }
+    if (x.kind == Kind::infinity) {
+        return make_result(infinity_of(format, false), 0);
+    }
+    FixedInt exponent = fixed_from_i64(x.exponent, 32);
+    return fixed_to_float(exponent, Interpret::as_signed, format, Rounding::nearest_even, rules);
+}
+
+Result<i32> float_ilogb(Float a) {
+    Unpacked x = decode(a, X87Noncanonical::pseudo_denormal_value);
+    if (x.kind == Kind::zero) {
+        return failure(Status::invalid, float_ilogb_zero);
+    }
+    if (x.kind == Kind::infinity) {
+        return failure(Status::invalid, float_ilogb_infinity);
+    }
+    if (x.kind != Kind::finite) {
+        return failure(Status::invalid, float_ilogb_nan);
+    }
+    return success(x.exponent);
+}
+
+// ---- Neighbours ---------------------------------------------------------------------------
+
+namespace {
+
+// nextUp (up) or nextDown. A finite value is N * 2^q with q the exponent of
+// its last place; the neighbour away from zero is N + 1, the one toward
+// zero N - 1, except that below a power of two in a normal binade the step
+// halves (2N - 1 at q - 1). Every neighbour is representable, so packing is
+// exact; only the step from the largest finite value leaves the format.
+FloatResult next_step(Float a, const FloatRules& rules, bool up) {
+    FloatFormat format = a.format;
+    const FormatParameters& f = format_parameters(format);
+    Unpacked x = decode(a, rules.x87_noncanonical);
+    if (x.kind == Kind::invalid) {
+        return invalid_result(format, rules);
+    }
+    if (is_nan(x)) {
+        return nan_result_1(x, format, rules);
+    }
+    if (x.kind == Kind::zero) {
+        return make_result(make_float(format, sign_bit(f, !up) | 1), 0);
+    }
+    if (x.kind == Kind::infinity) {
+        if (x.negative == !up) {
+            return make_result(largest_of(format, x.negative), 0);
+        }
+        return make_result(infinity_of(format, x.negative), 0);
+    }
+    u32 p = f.precision;
+    i32 emin = minimum_exponent(f);
+    i32 emax = f.bias;
+    u128 normalized = x.significand >> (128 - p);
+    i32 e = x.exponent;
+    u128 n = normalized;
+    i32 q = e - static_cast<i32>(p - 1);
+    if (e < emin) {
+        n = normalized >> static_cast<u32>(emin - e);
+        q = emin - static_cast<i32>(p - 1);
+    }
+    bool away = up != x.negative;
+    u128 stepped = 0;
+    i32 exponent = q;
+    if (away) {
+        stepped = n + 1;
+        if ((stepped >> p) != 0 && e == emax) {
+            return make_result(infinity_of(format, x.negative), 0);
+        }
+    } else {
+        bool power_of_two = n == (u128{1} << (p - 1));
+        if (power_of_two && e > emin) {
+            stepped = 2 * n - 1;
+            exponent = q - 1;
+        } else {
+            stepped = n - 1;
+        }
+        if (stepped == 0) {
+            return make_result(zero_of(format, x.negative), 0);
+        }
+    }
+    FloatResult result = pack_integer(format, x.negative, stepped, exponent, Rounding::toward_zero, rules);
+    result.flags = make_flags(0);
+    return result;
+}
+
+} // namespace
+
+FloatResult float_next_up(Float a, const FloatRules& rules) {
+    return next_step(a, rules, true);
+}
+
+FloatResult float_next_down(Float a, const FloatRules& rules) {
+    return next_step(a, rules, false);
+}
+
+// ---- Signs and total order ------------------------------------------------------------------
+
+Float float_copy_sign(Float a, Float b) {
+    require_same_format(a, b);
+    require_float(a);
+    require_float(b);
+    const FormatParameters& f = format_parameters(a.format);
+    u128 sign = sign_bit(f, true);
+    return make_float(a.format, (a.bits & ~sign) | (b.bits & sign));
+}
+
+Float float_abs(Float a) {
+    require_float(a);
+    const FormatParameters& f = format_parameters(a.format);
+    return make_float(a.format, a.bits & ~sign_bit(f, true));
+}
+
+Float float_negate(Float a) {
+    require_float(a);
+    const FormatParameters& f = format_parameters(a.format);
+    return make_float(a.format, a.bits ^ sign_bit(f, true));
+}
+
+// With the quiet bit the most significant fraction bit, sign-magnitude order
+// of the encodings is the total order: a signaling NaN's magnitude lies
+// below a quiet NaN's of the same payload, payloads order the rest.
+i32 float_total_order(Float a, Float b) {
+    require_same_format(a, b);
+    require_float(a);
+    require_float(b);
+    const FormatParameters& f = format_parameters(a.format);
+    u128 sign = sign_bit(f, true);
+    bool a_negative = (a.bits & sign) != 0;
+    bool b_negative = (b.bits & sign) != 0;
+    if (a_negative != b_negative) {
+        return a_negative ? -1 : 1;
+    }
+    u128 a_magnitude = a.bits & ~sign;
+    u128 b_magnitude = b.bits & ~sign;
+    i32 order = 0;
+    if (a_magnitude < b_magnitude) {
+        order = -1;
+    } else if (a_magnitude > b_magnitude) {
+        order = 1;
+    }
+    if (a_negative) {
+        order = -order;
+    }
+    return order;
 }
 
 } // namespace mir::core
