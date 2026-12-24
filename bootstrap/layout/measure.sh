@@ -5,7 +5,8 @@ R=$1; L=$2; N=$3; K=$4; E=$5; shift 5
 LOCK=${LAYOUT_LOCK:?set LAYOUT_LOCK to the shared measure lock}
 export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin PYTHONDONTWRITEBYTECODE=1 TMPDIR=$R/tmp LAYOUT_ROOT=$R LAYOUT_LAB=$L
 cd $R
-foreign() { ps -axo command | grep -E "ninja|clang|ld64" | grep -v grep | grep -v "$R" | grep -v /opt/homebrew/ | grep -v "^(" | grep -q .; }
+# foreign: a running (not stopped) compiler, linker or ninja outside R; a shell or guard naming one is not
+foreign() { ps -axo stat=,comm= | awk '$1 !~ /^T/ {print $2}' | grep -v "$R" | grep -v /opt/homebrew/ | awk -F/ '{print $NF}' | grep -qE "^(ninja|clang|ld)"; }
 while true; do
   quiet=0
   while [ $quiet -lt ${LAYOUT_QUIET:-180} ]; do
