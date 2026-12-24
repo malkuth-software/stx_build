@@ -211,6 +211,12 @@ for triple in "${other_targets[@]}"; do
         "$resource"/lib/?*/?*) ;;
         *) fail "the driver names $archive for $triple, outside $resource/lib" ;;
     esac
+    # One archive per macOS architecture (runtimes.sh: the seed has no
+    # llvm-lipo to make the universal archive the driver names).
+    case $triple in
+        x86_64-apple-macos13) archive=${archive%/*}/libclang_rt.osx.x86_64.a ;;
+        aarch64-apple-macos13) archive=${archive%/*}/libclang_rt.osx.arm64.a ;;
+    esac
     builtins_of[$triple]=$archive
     builtins_present[$triple]=no
     if [ -f "$archive" ]; then

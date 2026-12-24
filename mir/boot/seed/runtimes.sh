@@ -202,10 +202,15 @@ for triple in "${builtins_triples[@]}"; do
         *) fail "the driver names ${builtins_path[$triple]} for $triple, outside $resource_lib; nothing written" ;;
     esac
 done
+# The driver names one universal archive for both macOS architectures, and the
+# seed has no llvm-lipo to make one. MIR's macOS links are -nostdlib and name
+# their builtins archive explicitly (the lock's link records), so each
+# architecture gets its own archive beside the driver's name instead.
 macos_joined=no
 if [ "${builtins_path[x86_64-apple-macos13]}" = "${builtins_path[aarch64-apple-macos13]}" ]; then
-    macos_joined=yes
-    [ -e "$seed_root/llvm/bin/llvm-lipo" ] || fail "both macOS targets take ${builtins_path[x86_64-apple-macos13]}, and the seed has no llvm-lipo; nothing written"
+    macos_dir=${builtins_path[x86_64-apple-macos13]%/*}
+    builtins_path[x86_64-apple-macos13]=$macos_dir/libclang_rt.osx.x86_64.a
+    builtins_path[aarch64-apple-macos13]=$macos_dir/libclang_rt.osx.arm64.a
 fi
 for triple in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
     case ${builtins_path[$triple]} in
