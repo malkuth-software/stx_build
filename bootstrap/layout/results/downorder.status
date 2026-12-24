@@ -1,0 +1,20 @@
+Wed Dec 23 18:08:51 CST 2026 round2
+round two product d40c35c50b28e6dae9a88eb39cf2067c22b6ce55061a47fbb017757607b8efdc
+kept 114 files, deleted 4358
+Wed Dec 23 18:19:44 CST 2026 kit relink reproduces round two's clang-23
+cb1c613c6cf53e00e7dd0d5030c384635719ef93be2dfa243dc14b2f304e4d26  $LAYOUT/bins/d/clang-23
+173335 functions, 55040 local; text 0x1000010c0 0x1049f3a60
+entries kept 90.5953% functions 25875 pairs 74148
+c3-262144 executed functions placed 25875 bytes 19431652
+d40c35c50b28e6dae9a88eb39cf2067c22b6ce55061a47fbb017757607b8efdc  $LAYOUT/bins/d-order/clang-23
+c2526c677f55262474e477b4279b7f2d76588054b0daf4fc149dd8c56fabb4c0  $LAYOUT/bins/d-own/clang-23
+c2526c677f55262474e477b4279b7f2d76588054b0daf4fc149dd8c56fabb4c0  $LAYOUT/tmp/again/clang-23
+187bfbe3df641c78b4cfcd71c34d60b005e6e2d3e9ec8478855a42b563c2bc10  $LAYOUT/orders/d/c3-262144.order
+{"lines": 25875, "found": 25873, "entries_share": 1.0}
+Wed Dec 23 18:20:59 CST 2026 done
+entries kept 99.8901% functions 27851 pairs 83606
+c3-262144 executed functions placed 27851 bytes 19869104
+9d1d3258de2cd91ee4ff6f20d4917087f5492a42eba5098cffcf1f6950f7dad3  bins/d-own/clang-23
+9d1d3258de2cd91ee4ff6f20d4917087f5492a42eba5098cffcf1f6950f7dad3  tmp/again/clang-23
+9cee9e798ffebe7b1a1dffa44440eb617ff009de95ead2d3009c857904b13301  orders/d/c3-262144.order
+{"lines": 27851, "found": 27849, "entries_share": 1.0}
