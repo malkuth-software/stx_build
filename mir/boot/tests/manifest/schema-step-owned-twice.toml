@@ -1,0 +1,24 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "tool"
+name = "t"
+
+[[target]]
+kind = "generate"
+name = "g"
+tool = "t"
+outputs = ["a.cpp"]
+
+[[target]]
+kind = "library"
+name = "a"
+sources = [{ generated = "g" }]
+
+[[target]]
+kind = "library"
+name = "b"
+sources = [{ generated = "g" }]

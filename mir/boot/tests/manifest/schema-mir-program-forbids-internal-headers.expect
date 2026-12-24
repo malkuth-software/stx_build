@@ -1,0 +1,1 @@
+error mir-program-forbids target[0].internal_headers 11:1

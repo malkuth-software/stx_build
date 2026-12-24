@@ -1,0 +1,7 @@
+format = 1
+
+[package]
+name = "p"
+
+[features]
+f = { values = ["a", "b"], default = "c" }

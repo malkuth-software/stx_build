@@ -1,0 +1,9 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "executable"
+name = "p"
+system_headers = { directory = "c", files = ["c/a.h"] }

@@ -1,0 +1,8 @@
+format = 1
+
+[package]
+name = "p"
+
+[[profile]]
+name = "dev"
+exceptions = false

@@ -1,0 +1,9 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "test"
+name = "t"
+runs = [{ env = { MIR_X = "1" } }]

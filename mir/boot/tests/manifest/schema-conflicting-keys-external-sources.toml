@@ -1,0 +1,10 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "tool"
+name = "py"
+external = "python3"
+sources = ["tools/a.cpp"]

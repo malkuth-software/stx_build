@@ -1,0 +1,1 @@
+{"features":{"surface":{"default":"unsupported","values":["unsupported","framebuffer"]}},"format":1,"package":{"name":"p"},"target":[{"kind":"library","name":"p","sources":[{"path":"src/fb.cpp","when":{"features":{"surface":["framebuffer"]},"os":"linux"}}]}]}

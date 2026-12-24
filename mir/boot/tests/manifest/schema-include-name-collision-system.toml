@@ -1,0 +1,19 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "library"
+name = "c"
+system_headers = { directory = "c", files = ["c/math.h"] }
+
+[[target]]
+kind = "library"
+name = "d"
+system_headers = { directory = "d", files = ["d/math.h"] }
+
+[[target]]
+kind = "executable"
+name = "p"
+uses = ["c", "d"]

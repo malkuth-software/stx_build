@@ -1,0 +1,5 @@
+program order
+
+module b
+header include/mir/order/b.hpp
+parent core.a

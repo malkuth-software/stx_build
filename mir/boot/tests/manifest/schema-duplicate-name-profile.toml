@@ -1,0 +1,10 @@
+format = 1
+
+[package]
+name = "p"
+
+[[profile]]
+name = "dev"
+
+[[profile]]
+name = "dev"

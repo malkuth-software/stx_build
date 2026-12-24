@@ -1,0 +1,30 @@
+format = 1
+
+# hello_forms: one window on GUI.Forms.
+
+[package]
+name = "hello_forms"
+
+[dependencies]
+gui_forms = { git = "https://git.example/gui_forms", branch = "main" }
+
+[[profile]]
+name = "shipping"
+dependencies = { gui_forms = { reference_arithmetic = false } }
+
+[[target]]
+kind = "generate"
+name = "main_window"
+tool = "gui_forms.form_compiler"
+inputs = ["forms/main_window.form"]
+outputs = ["main_window_form.hpp"]
+
+[[target]]
+kind = "executable"
+name = "hello_forms"
+sources = [{ tree = "src" }, { generated = "main_window" }]
+uses = ["gui_forms.application"]
+
+[[install]]
+to = "share/licenses/hello_forms"
+files = ["LICENSE"]

@@ -1,0 +1,11 @@
+format = 1
+
+[package]
+name = "core"
+kind = "mir-program"
+
+[[target]]
+kind = "library"
+name = "a"
+headers = ["include/mir/core/a.hpp"]
+internal_headers = ["src/a.h"]

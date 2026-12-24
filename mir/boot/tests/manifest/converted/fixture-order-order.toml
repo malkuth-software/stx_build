@@ -1,0 +1,14 @@
+format = 1
+
+[package]
+name = "order"
+kind = "mir-program"
+
+# A child program of core: built from --root while core comes from --parents.
+
+[[target]]
+kind = "library"
+name = "m"
+headers = ["include/mir/order/m.hpp"]
+sources = ["src/m.cpp"]
+uses = ["core.c"]

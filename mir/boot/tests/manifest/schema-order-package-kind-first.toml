@@ -1,0 +1,6 @@
+format = 1
+
+[package]
+rules = 5
+name = "p"
+kind = "x"

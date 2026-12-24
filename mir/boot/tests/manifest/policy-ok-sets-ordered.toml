@@ -1,0 +1,6 @@
+format = 1
+
+[[row]]
+phase = "target"
+when = { os = ["windows", "linux"], exceptions = [false, true], debug = "full" }
+words = ["-g"]

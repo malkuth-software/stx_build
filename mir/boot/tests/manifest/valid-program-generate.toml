@@ -1,0 +1,30 @@
+format = 1
+
+[package]
+name = "core"
+kind = "mir-program"
+
+[[target]]
+kind = "tool"
+name = "gen"
+sources = ["tools/gen.cpp"]
+
+[[target]]
+kind = "generate"
+name = "g_gen1"
+tool = "gen"
+inputs = ["tables.txt"]
+outputs = ["table.hpp", "table.cpp"]
+
+[[target]]
+kind = "library"
+name = "g"
+sources = [
+  { generated = "g_gen1" },
+]
+
+[[target]]
+kind = "test"
+name = "g_test"
+sources = ["tests/g_test.cpp"]
+uses = ["g", "stxlib.algorithms"]

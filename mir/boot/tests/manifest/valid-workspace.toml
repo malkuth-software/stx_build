@@ -1,0 +1,8 @@
+format = 1
+
+[workspace]
+members = ["b", "a"]
+
+[[profile]]
+name = "dev"
+opt = "o0"

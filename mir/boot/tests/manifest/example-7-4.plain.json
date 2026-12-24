@@ -1,0 +1,1 @@
+{"format":1,"package":{"kind":"mir-program","name":"core"},"target":[{"headers":["include/mir/core/number.hpp"],"kind":"library","name":"number","sources":["src/number.cpp"],"uses":["stxlib.algorithms"]},{"kind":"test","name":"number_test","sources":["tests/number_test.cpp"],"uses":["number"]}]}

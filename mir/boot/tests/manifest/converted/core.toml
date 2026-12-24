@@ -1,0 +1,155 @@
+format = 1
+
+[package]
+name = "core"
+kind = "mir-program"
+
+# MIR.Core (notes: planning/briefs/core.md), in the format of mir/boot/MANIFEST.md version 1.
+# Modules in inheritance order; a module includes only the headers of its declared parents.
+# tools/observe_os.c, tools/float_oracle.c and tools/text_oracle.c are compiled with a vendor's
+# headers on that vendor's system by the integrator and are not built from here.
+# Modules still being written (number, context) and the tool mir-core join when they merge.
+
+[[target]]
+kind = "library"
+name = "base"
+headers = ["include/mir/core/base.hpp"]
+sources = ["src/base.cpp", "src/base_runtime.cpp"]
+
+[[target]]
+kind = "library"
+name = "os"
+headers = [
+  "include/mir/core/os.hpp",
+  "include/mir/core/os_facts_linux_x86_64.hpp",
+  "include/mir/core/os_facts_linux_aarch64.hpp",
+  "include/mir/core/os_facts_macos_x86_64.hpp",
+  "include/mir/core/os_facts_macos_aarch64.hpp",
+  "include/mir/core/os_facts_windows_x86_64.hpp",
+  "include/mir/core/os_facts_windows_aarch64.hpp",
+]
+sources = [
+  "src/os_foreign_posix.hpp",
+  "src/os_foreign_linux.hpp",
+  "src/os_foreign_macos.hpp",
+  "src/os_foreign_windows.hpp",
+  "src/os_posix.cpp",
+  { path = "src/os_linux.cpp", when = { os = "linux" } },
+  { path = "src/os_macos.cpp", when = { os = "macos" } },
+  { path = "src/os_windows.cpp", when = { os = "windows" } },
+  { path = "src/os_windows_chkstk_x86_64.S", when = { os = "windows", arch = "x86_64" } },
+  { path = "src/os_windows_chkstk_aarch64.S", when = { os = "windows", arch = "aarch64" } },
+]
+link = [
+  { path = "os_link_macos.tbd", when = { os = "macos" } },
+  { path = "os_link_windows_kernel32.def", when = { os = "windows" } },
+  { path = "os_link_windows_ntdll.def", when = { os = "windows" } },
+]
+link_words = [
+  { word = "-nostdlib", when = { os = "macos" } },
+  { word = "-nostdlib", when = { os = "windows" } },
+  { word = "-Wl,/entry:mir_entry", when = { os = "windows" } },
+  { word = "-Wl,/subsystem:console", when = { os = "windows" } },
+]
+uses = ["base"]
+
+[[target]]
+kind = "library"
+name = "memory"
+headers = ["include/mir/core/memory.hpp"]
+sources = ["src/memory.cpp"]
+uses = ["base", "os"]
+
+[[target]]
+kind = "library"
+name = "containers"
+headers = ["include/mir/core/containers.hpp"]
+sources = ["src/containers.cpp"]
+uses = ["base", "memory"]
+
+[[target]]
+kind = "library"
+name = "text"
+headers = ["include/mir/core/text.hpp"]
+sources = ["src/text.cpp"]
+uses = ["base"]
+
+[[target]]
+kind = "library"
+name = "simd"
+headers = ["include/mir/core/simd.hpp", "include/mir/core/simd_tiers.hpp"]
+sources = [
+  "src/simd.cpp",
+  { path = "src/simd_avx2.cpp", when = { arch = "x86_64" } },
+  { path = "src/simd_x86_64.S", when = { arch = "x86_64" } },
+]
+uses = ["base", "os"]
+
+[[target]]
+kind = "library"
+name = "hash"
+headers = ["include/mir/core/hash.hpp"]
+sources = [
+  "src/hash_blake3.hpp",
+  "src/hash.cpp",
+  { path = "src/hash_avx2.cpp", when = { arch = "x86_64" } },
+]
+uses = ["base", "simd"]
+
+[[target]]
+kind = "library"
+name = "finding"
+headers = ["include/mir/core/finding.hpp"]
+uses = ["base", "memory", "containers", "hash"]
+
+[[target]]
+kind = "library"
+name = "thread"
+headers = ["include/mir/core/thread.hpp"]
+sources = ["src/thread.cpp"]
+uses = ["base", "os", "memory"]
+
+[[target]]
+kind = "library"
+name = "cli"
+headers = ["include/mir/core/cli.hpp"]
+sources = ["src/cli.cpp"]
+uses = ["base", "os", "memory", "containers", "text"]
+
+[[target]]
+kind = "library"
+name = "test"
+headers = ["include/mir/core/test.hpp"]
+sources = ["src/test.cpp", "src/test_generator.cpp", "src/test_golden.cpp"]
+uses = ["base", "os", "memory", "containers", "text"]
+
+[[target]]
+kind = "test"
+name = "all"
+sources = [
+  "tests/all.cpp",
+  "tests/base_test.cpp",
+  "tests/os_test.cpp",
+  "tests/memory_test.cpp",
+  "tests/containers_test.cpp",
+  "tests/text_test.cpp",
+  "tests/simd_test.cpp",
+  "tests/hash_test.cpp",
+  "tests/hash_vectors.cpp",
+  "tests/thread_test.cpp",
+  "tests/cli_test.cpp",
+  "tests/test_test.cpp",
+]
+uses = [
+  "base",
+  "os",
+  "memory",
+  "containers",
+  "text",
+  "simd",
+  "hash",
+  "finding",
+  "thread",
+  "cli",
+  "test",
+]

@@ -1,0 +1,16 @@
+format = 1
+
+[package]
+name = "core"
+kind = "mir-program"
+
+[[target]]
+kind = "tool"
+name = "t"
+sources = ["tools/t.cpp"]
+
+[[target]]
+kind = "generate"
+name = "g"
+tool = "t"
+outputs = ["a.cpp"]

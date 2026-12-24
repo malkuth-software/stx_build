@@ -1,0 +1,10 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "generate"
+name = "g"
+tool = "@epochs"
+outputs = ["a.txt"]

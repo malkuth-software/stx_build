@@ -1,0 +1,15 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "generate"
+name = "g"
+tool = "x.t"
+outputs = ["a.txt"]
+
+[[target]]
+kind = "test"
+name = "t"
+data = [{ generated = "g", output = "b.txt" }]

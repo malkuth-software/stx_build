@@ -1,0 +1,20 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "tool"
+name = "t"
+
+[[target]]
+kind = "generate"
+name = "g"
+tool = "t"
+outputs = ["x.hpp"]
+
+[[target]]
+kind = "library"
+name = "p"
+headers = ["include/p/x.hpp"]
+sources = [{ generated = "g" }]

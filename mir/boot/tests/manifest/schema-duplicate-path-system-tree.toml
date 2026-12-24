@@ -1,0 +1,10 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "library"
+name = "p"
+sources = [{ tree = "src" }]
+system_headers = { directory = "src/c", files = [{ tree = "src/c" }] }

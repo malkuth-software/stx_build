@@ -1,0 +1,21 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "library"
+name = "c_overrides"
+system_headers = { directory = "src/c", files = [{ tree = "src/c" }] }
+
+[[target]]
+kind = "library"
+name = "windows_crt"
+when = { os = "windows" }
+system_headers = { directory = "src/w", files = ["src/w/stdio.h"], place = "c_library" }
+
+[[target]]
+kind = "library"
+name = "state"
+internal_headers = [{ tree = "src/state" }]
+uses = ["c_overrides"]

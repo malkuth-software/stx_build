@@ -1,0 +1,44 @@
+format = 1
+
+[package]
+name = "core"
+kind = "mir-program"
+
+# A small program named after MIR.Core: a .S and a .s source for x86-64 Linux
+# only, a module without parents, a test with data, and the program's tool.
+
+[[target]]
+kind = "library"
+name = "a"
+headers = ["include/mir/core/a.hpp"]
+sources = [
+  "src/a.cpp",
+  { path = "src/zero.S", when = { os = "linux", arch = "x86_64" } },
+  { path = "src/one.s", when = { os = "linux", arch = "x86_64" } },
+]
+
+[[target]]
+kind = "library"
+name = "b"
+headers = ["include/mir/core/b.hpp"]
+sources = ["src/b.cpp"]
+uses = ["a"]
+
+[[target]]
+kind = "library"
+name = "c"
+headers = ["include/mir/core/c.hpp"]
+sources = ["src/c.cpp"]
+
+[[target]]
+kind = "test"
+name = "t"
+sources = ["tests/t.cpp"]
+uses = ["b", "c"]
+data = ["tests/data/d.txt"]
+
+[[target]]
+kind = "tool"
+name = "core"
+sources = ["tools/main.cpp"]
+uses = ["c"]

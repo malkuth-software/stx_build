@@ -1,0 +1,6 @@
+format = 1
+
+[package]
+name = "core"
+kind = "mir-program"
+exceptions = false
