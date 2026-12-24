@@ -358,7 +358,8 @@ void test_generator_steps(Test& test) {
 }
 
 // `below` stays in range for 1, 2, 3, 2^63 + 1 (rejecting about half the
-// draws) and 2^64 - 1, reaches the upper half of 2^63 + 1, and for bound 3
+// draws) and 2^64 - 1, reaches the upper half [2^62, 2^63] of the range of
+// 2^63 + 1, and for bound 3
 // gives each value 333333 +- 3000 times in 10^6 draws: each count is
 // binomial(10^6, 1/3), standard deviation about 471, so the tolerance is
 // about 6.4 deviations (the seed is fixed, so the outcome is too).
@@ -372,7 +373,7 @@ void test_generator_below(Test& test) {
         for (usize draw = 0; draw != 10000; ++draw) {
             u64 value = generator.below(bound);
             in_range = in_range && value < bound;
-            if (bound_index == 3 && value >= (static_cast<u64>(1) << 63)) {
+            if (bound_index == 3 && value >= (static_cast<u64>(1) << 62)) {
                 upper_half = true;
             }
         }
