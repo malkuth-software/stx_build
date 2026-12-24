@@ -1885,6 +1885,14 @@ Result<usize> current_directory(MutableBytes storage) {
     return narrow_into(units, reported, storage);
 }
 
+Result<usize> read_in(MutableBytes into) {
+    void* handle = foreign::GetStdHandle(os_facts::std_input_handle);
+    if (handle == nullptr || is_invalid_handle(handle)) {
+        return failure<usize>(Status::invalid);
+    }
+    return pipe_read(file_of(handle), into);
+}
+
 Status write_out(Bytes bytes) {
     return write_standard(os_facts::std_output_handle, bytes);
 }

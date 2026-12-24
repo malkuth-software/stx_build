@@ -8,8 +8,9 @@
 // and offsets come from the generated os_facts_<os>_<arch>.hpp files.
 //
 // Paths are UTF-8 byte strings without a terminator, at most `path_limit - 1`
-// bytes; a longer path is refused with `limit` before any system call. Every
-// call that the system may interrupt is retried inside the boundary. A
+// bytes; a longer path is refused with `limit` before any system call, and a
+// path holding a zero byte is refused with `invalid`, after the length check.
+// Every call that the system may interrupt is retried inside the boundary. A
 // function returning Status or Result leaves no system state changed on
 // failure unless its comment says otherwise.
 
@@ -306,6 +307,10 @@ struct Exit {
 
 // As `environment`, for the absolute current directory.
 [[nodiscard]] Result<usize> current_directory(MutableBytes storage);
+
+// Reads what is available from the standard input, blocking until at least
+// one byte or the end; 0 at the end.
+[[nodiscard]] Result<usize> read_in(MutableBytes into);
 
 // Write all of `bytes` to the standard output and error streams.
 [[nodiscard]] Status write_out(Bytes bytes);

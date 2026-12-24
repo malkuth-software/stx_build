@@ -36,12 +36,8 @@ namespace mir::core::os_test_foreign {
 
 // Declared here, for this test only: creating a symbolic link is no part of
 // os. Windows has no unprivileged equivalent, so the link check is skipped
-// there with a note. os.hpp has no File for the standard input, which the
-// echo child reads; on Windows its handle comes from GetStdHandle
-// (kernel32, in os_link_windows_kernel32.def), elsewhere it is descriptor 0.
-#if defined(_WIN32)
-extern "C" void* __stdcall GetStdHandle(unsigned long std_handle);
-#else
+// there with a note.
+#if !defined(_WIN32)
 extern "C" int symlink(const char* target, const char* link_path); // <unistd.h>
 #endif
 
@@ -1231,17 +1227,6 @@ void test_spawn_kill(Test& test) {
 
 // ---- The child -----------------------------------------------------------
 
-[[nodiscard]] os::File standard_input() {
-#if defined(_WIN32)
-    // STD_INPUT_HANDLE, (DWORD)-10.
-    void* handle = os_test_foreign::GetStdHandle(0xfffffff6UL);
-    os::File file = {reinterpret_cast<isize>(handle)};
-#else
-    os::File file = {0};
-#endif
-    return file;
-}
-
 [[nodiscard]] i32 parse_code(Bytes text) {
     i32 value = 0;
     for (usize i = 0; i < text.count; ++i) {
@@ -1259,9 +1244,8 @@ void test_spawn_kill(Test& test) {
     if (equal(behaviour, literal("echo")) && arguments.count == 4) {
         u8 buffer[4096];
         MutableBytes storage = {buffer, sizeof buffer};
-        os::File input = standard_input();
         while (true) {
-            Result<usize> read = os::pipe_read(input, storage);
+            Result<usize> read = os::read_in(storage);
             if (read.status != Status::ok) {
                 return 101;
             }
