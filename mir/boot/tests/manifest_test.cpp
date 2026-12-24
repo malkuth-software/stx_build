@@ -272,7 +272,7 @@ void conversions(Test& test) noexcept { run_list(test, "tests/manifest/converted
 // --- canonical documents, locks and fragments ---------------------------------------
 
 // The context of every lock case: row 0 of the corpus, the root of stx_build.
-constexpr TextView row0_url = "https://git.example/stxlib";
+constexpr TextView row0_url = "https://github.com/malkuth-software/stxlib";
 constexpr TextView row0_branch = "mir/requests";
 
 mir::boot::ProgramTableRow0 corpus_row0() noexcept {

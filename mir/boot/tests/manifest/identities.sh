@@ -20,7 +20,7 @@
 #                                             the `lock` value, after the
 #                                             declarations are replaced
 #
-# Row 0 for the corpus is url https://git.example/stxlib, branch
+# Row 0 for the corpus is url https://github.com/malkuth-software/stxlib, branch
 # mir/requests (tests/manifest_test.cpp). tests/manifest_test.cpp admits an
 # identity case only when the module's digest equals the one written here;
 # a `-` is not admitted.
@@ -70,7 +70,7 @@ for line in lines:
     written.append(" ".join([stem, kind, index, digest]))
 open(os.path.join(here, "identities.txt"), "w", encoding="utf-8").write("".join(l + "\n" for l in written))
 
-URL = "https://git.example/stxlib"
+URL = "https://github.com/malkuth-software/stxlib"
 def declaration(branch):
     return ('[{"branch":"%s","features":{},"git":"%s","package":"stxlib"}]' % (branch, URL)).encode("utf-8")
 DECLARED = "DECLARED" + "_" * 56
