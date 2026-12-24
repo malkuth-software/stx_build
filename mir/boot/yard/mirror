@@ -1,0 +1,68 @@
+#!/bin/sh
+# mirror: copy the mir/ folder of an integrator's tree on the laptop to its
+# program's src/ in the build yard, by content. Contract: mir/boot/YARD.md.
+#
+#   mirror <program> <tree>
+#
+# Runs on the laptop, under /bin/sh, bash or zsh alike, with macOS openrsync or
+# GNU rsync. Files are compared by checksum, never by time (the laptop's clock
+# is not comparable with the host's), and files the tree no longer has are
+# deleted. src/MIRROR is removed before the copy and written after it, so a
+# src/ without MIRROR is one whose last mirror did not finish.
+# Exit status: 0 when the copy and MIRROR are complete, 1 otherwise.
+set -euo pipefail
+
+program_name=mirror
+host=linux_build
+# The yard on the host, relative to the host's home unless absolute.
+host_yard="${MIR_HOST_YARD:-mir}"
+
+fail() {
+	printf '%s: %s\n' "$program_name" "$1" >&2
+	exit 1
+}
+
+[ "$#" -eq 2 ] || fail "usage: mirror <program> <tree>; nothing copied"
+program="$1"
+tree="$2"
+
+# Letters are spelled out so that no locale's collation widens the range.
+case "$program" in
+'' | *[!abcdefghijklmnopqrstuvwxyz]*)
+	fail "program name '$program' is not a lower-case word; nothing copied"
+	;;
+seed | corpus | bin | run | log)
+	fail "program name '$program' is a fixed folder of the yard; nothing copied"
+	;;
+esac
+case "$host_yard" in
+'' | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]*)
+	fail "MIR_HOST_YARD '$host_yard' holds characters mirror does not pass to the host's shell; nothing copied"
+	;;
+esac
+[ -d "$tree/mir" ] || fail "$tree has no mir/ folder; nothing copied"
+tree_root="$(cd "$tree" && pwd -P)" || fail "cannot enter $tree; nothing copied"
+head="$(git -C "$tree_root" rev-parse --verify HEAD)" ||
+	fail "$tree_root is not a git work tree with a commit; nothing copied"
+# Uncommitted means a tracked change or an untracked file under mir/, the part
+# that is copied.
+changes="$(git -C "$tree_root" status --porcelain --untracked-files=all -- mir)" ||
+	fail "git status failed in $tree_root; nothing copied"
+if [ -n "$changes" ]; then
+	uncommitted=yes
+else
+	uncommitted=no
+fi
+laptop_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+src="$host_yard/$program/src"
+out="$host_yard/$program/out"
+ssh -o BatchMode=yes "$host" "mkdir -p '$src/mir' '$out' && rm -f '$src/MIRROR'" </dev/null ||
+	fail "could not prepare $host:$src (mkdir, rm MIRROR); nothing copied"
+rsync -rlpc --delete "$tree_root/mir/" "$host:$src/mir/" </dev/null ||
+	fail "rsync to $host:$src/mir failed; it is partly updated and $src/MIRROR is absent"
+printf 'head %s\nuncommitted %s\nlaptop-utc %s (laptop clock; not comparable with any other host)\n' \
+	"$head" "$uncommitted" "$laptop_time" |
+	ssh -o BatchMode=yes "$host" "cat >'$src/MIRROR.new' && mv -f '$src/MIRROR.new' '$src/MIRROR'" ||
+	fail "could not write $host:$src/MIRROR; $src/mir is complete but MIRROR is absent"
+printf 'mirrored %s %s (uncommitted %s) to %s:%s/mir\n' "$program" "$head" "$uncommitted" "$host" "$src"
