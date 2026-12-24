@@ -449,7 +449,9 @@ def produce(places: common.Places, seed_identity: str, request: Request) -> tupl
         reduction = run_dump([*base, '-Xclang', '-dump-raw-tokens', '-fsyntax-only'], cwd, answer_path, True, runs,
                              'raw')
         tokens = reduction.tokens
-        result = judged(reduction, runs.statuses[-1][1], 'raw-status')
+        # The raw dump ends at the end of the seed's output with no eof record
+        # (observed on the seed); a complete run with status 0 is a complete stream.
+        result = judged(reduction, runs.statuses[-1][1], 'raw-status', False)
     record: list[bytes] = [
         common.record_line(['answer', '1']),
         common.record_line(['kind', request.kind]),
@@ -485,12 +487,12 @@ def produce(places: common.Places, seed_identity: str, request: Request) -> tupl
     return request.key, ' '.join(result[1:])
 
 
-def judged(reduction: DumpReduction, status: int, status_reason: str) -> list[str]:
+def judged(reduction: DumpReduction, status: int, status_reason: str, eof_required: bool = True) -> list[str]:
     if status != 0:
         return ['result', 'rejected', status_reason]
     if reduction.malformed:
         return ['result', 'rejected', reduction.malformed]
-    if not reduction.ended:
+    if eof_required and not reduction.ended:
         return ['result', 'rejected', 'no-eof']
     return ['result', 'accepted']
 
