@@ -48,7 +48,7 @@ build_root=""
 twice=no
 here=$(cd "$(dirname "$0")" && pwd -P)
 
-readonly triple=aarch64-unknown-linux-gnu
+readonly a64_triple=aarch64-unknown-linux-gnu
 readonly source_name=llvm-runtimes-23.1.7
 # The files the driver looks for in the per-target directory, in the order the
 # summary lists them; each gets its .syms companion when the x86-64 directory
@@ -113,7 +113,7 @@ cxx_runtime=$seed_root/runtimes/linux-arm64
 resource=$seed_root/llvm/lib/clang/23
 resource_lib=$resource/lib
 x64_dir=$resource_lib/x86_64-unknown-linux-gnu
-a64_dir=$resource_lib/$triple
+a64_dir=$resource_lib/$a64_triple
 [ -f "$sysroot/usr/lib/gcc/aarch64-linux-gnu/13/libgcc.a" ] || fail "no AArch64 sysroot at $sysroot; nothing written"
 [ -f "$cxx_runtime/lib/libc++.a" ] || fail "no AArch64 C++ runtime at $cxx_runtime; nothing written"
 [ -d "$x64_dir" ] || fail "no x86-64 compiler-rt at $x64_dir to name the .syms files by; nothing written"
@@ -277,7 +277,7 @@ build_runtime() {
 
     rm -rf -- "$build_root"
     mkdir -p -- "$build" "$stage" "$build_root/collect"
-    step "configuring compiler-rt for $triple in $build"
+    step "configuring compiler-rt for $a64_triple in $build"
     cmake -G Ninja -S "$source_copy/runtimes" -B "$build" \
         -DCMAKE_MAKE_PROGRAM="$ninja_program" \
         -DCMAKE_BUILD_TYPE=Release \
@@ -288,9 +288,9 @@ build_runtime() {
         -DCMAKE_C_COMPILER="$seed_root/bin/clang" \
         -DCMAKE_CXX_COMPILER="$seed_root/bin/clang++" \
         -DCMAKE_ASM_COMPILER="$seed_root/bin/clang" \
-        -DCMAKE_C_COMPILER_TARGET="$triple" \
-        -DCMAKE_CXX_COMPILER_TARGET="$triple" \
-        -DCMAKE_ASM_COMPILER_TARGET="$triple" \
+        -DCMAKE_C_COMPILER_TARGET="$a64_triple" \
+        -DCMAKE_CXX_COMPILER_TARGET="$a64_triple" \
+        -DCMAKE_ASM_COMPILER_TARGET="$a64_triple" \
         -DCMAKE_AR="$seed_root/bin/llvm-ar" \
         -DCMAKE_RANLIB="$seed_root/bin/llvm-ranlib" \
         -DCMAKE_NM="$seed_root/bin/llvm-nm" \
@@ -306,7 +306,7 @@ build_runtime() {
         -DCMAKE_MODULE_LINKER_FLAGS="$link_words" \
         -DPython3_EXECUTABLE="$python" \
         -DLLVM_ENABLE_RUNTIMES=compiler-rt \
-        -DLLVM_DEFAULT_TARGET_TRIPLE="$triple" \
+        -DLLVM_DEFAULT_TARGET_TRIPLE="$a64_triple" \
         -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON \
         -DLLVM_INCLUDE_TESTS=OFF \
         -DLLVM_INCLUDE_DOCS=OFF \
@@ -370,7 +370,7 @@ build_runtime
 # exactly the driver's files; lib/ is writable for this step only.
 
 step "installing into $a64_dir"
-fresh_dir=$resource_lib/.$triple.new
+fresh_dir=$resource_lib/.$a64_triple.new
 chmod u+w -- "$resource_lib" || fail "cannot make $resource_lib writable"
 for old in "$fresh_dir" "$a64_dir"; do
     if [ -e "$old" ]; then
