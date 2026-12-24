@@ -1,0 +1,7 @@
+format = 1
+
+[package]
+name = "p"
+
+[dependencies]
+gui = { git = "https://example.org/gui.git", branch = "main", features = { touch = true } }

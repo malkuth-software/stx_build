@@ -1,0 +1,1 @@
+{"format":1,"package":{"name":"p"},"target":[{"export":true,"kind":"library","name":"p","whole":false},{"kind":"test","name":"t","runs":[{"name":"r","timeout":3600}],"uses":["p"]}]}
