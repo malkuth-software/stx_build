@@ -1,9 +1,11 @@
-// MIR.Core module 11, `test`, skeleton: `check` and the table runner of
-// test.hpp. Decimal formatting is a local routine here because `text` (3)
-// lies between `base` and `test` and the skeleton does not wait for it; the
-// full `test` replaces the routine with `text`'s.
+// MIR.Core module 11, `test`: `check`, `note` and the table runner of
+// test.hpp, with its optional timing report. Decimal digits come from
+// `text`'s Writer.
 
 #include "mir/core/test.hpp"
+
+#include "mir/core/os.hpp"
+#include "mir/core/text.hpp"
 
 namespace mir::core {
 
@@ -59,21 +61,14 @@ void write_bytes(TestSink sink, Bytes bytes) {
     sink.write(sink.context, bytes);
 }
 
-// The shortest decimal form of `value`; a u32 has at most 10 digits. The
-// digits are formed least significant first at the end of a local buffer and
-// written before the buffer ends.
-void write_decimal(TestSink sink, u32 value) {
-    u8 digits[10] = {};
-    usize start = sizeof(digits);
-    u32 rest = value;
-    do {
-        start -= 1;
-        u32 digit = rest % 10;
-        digits[start] = static_cast<u8>('0' + digit);
-        rest /= 10;
-    } while (rest != 0);
-    Bytes text = {digits + start, sizeof(digits) - start};
-    write_bytes(sink, text);
+// The shortest decimal form of `value`: at most 20 digits, formed in a local
+// buffer by text's Writer.
+void write_decimal(TestSink sink, u64 value) {
+    u8 digits[20] = {};
+    MutableBytes storage = {digits, sizeof(digits)};
+    Writer writer = writer_over(storage);
+    writer.unsigned_decimal(value);
+    write_bytes(sink, writer.written());
 }
 
 // "  at <file>:<line>\n" for each recorded site, then "  and <n> more\n" when
@@ -95,9 +90,21 @@ void write_failure_sites(TestSink sink, const Test& test) {
     }
 }
 
+constexpr u64 nanoseconds_per_millisecond = 1000000;
+
 } // namespace
 
-u32 run_tests(Span<const TestTable* const> tables, Bytes filter, TestSink sink) {
+void note(Test& test, Bytes text) {
+    if (test.sink.write == nullptr) {
+        return;
+    }
+    write_bytes(test.sink, literal("  note "));
+    write_bytes(test.sink, text);
+    write_bytes(test.sink, literal("\n"));
+}
+
+u32 run_tests_timed(Span<const TestTable* const> tables, Bytes filter, TestSink sink, TestSink timing) {
+    bool timed = timing.write != nullptr;
     u32 passed = 0;
     u32 failed = 0;
     for (usize table_index = 0; table_index < tables.count; table_index += 1) {
@@ -111,7 +118,19 @@ u32 run_tests(Span<const TestTable* const> tables, Bytes filter, TestSink sink) 
             require(test_case.function != nullptr, MIR_SITE);
             Test test = {};
             test.name = name;
+            test.sink = sink;
+            u64 started = 0;
+            if (timed) {
+                started = os::monotonic_ns();
+            }
             test_case.function(test);
+            if (timed) {
+                u64 elapsed = os::monotonic_ns() - started;
+                write_decimal(timing, elapsed / nanoseconds_per_millisecond);
+                write_bytes(timing, literal(" "));
+                write_bytes(timing, name);
+                write_bytes(timing, literal("\n"));
+            }
             if (test.failures == 0) {
                 passed += 1;
                 write_bytes(sink, literal("ok "));
@@ -130,6 +149,12 @@ u32 run_tests(Span<const TestTable* const> tables, Bytes filter, TestSink sink) 
     write_bytes(sink, literal(" passed, "));
     write_decimal(sink, failed);
     write_bytes(sink, literal(" failed\n"));
+    return failed;
+}
+
+u32 run_tests(Span<const TestTable* const> tables, Bytes filter, TestSink sink) {
+    TestSink no_timing = {nullptr, nullptr};
+    u32 failed = run_tests_timed(tables, filter, sink, no_timing);
     return failed;
 }
 

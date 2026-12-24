@@ -1,0 +1,15 @@
+# mir.slice: the systemd user slice in which every job of MIR on the build host
+# runs (mir/boot/YARD.md). The weights are low so that the CI runner slots win
+# every contention for processor time and disk; there is no AllowedCPUs, so the
+# slice yields through weight rather than by fencing and still uses idle
+# processors. The memory ceiling throttles at MemoryHigh and kills inside the
+# slice at MemoryMax, never outside it.
+[Unit]
+Description=MIR build yard
+
+[Slice]
+CPUWeight=10
+IOWeight=10
+MemoryHigh=10G
+MemoryMax=12G
+TasksMax=4096

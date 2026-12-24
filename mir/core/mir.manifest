@@ -1,0 +1,156 @@
+program core
+
+# MIR.Core (notes: planning/briefs/core.md), in the format of mir/boot/MANIFEST.md version 1.
+# Modules in inheritance order; a module includes only the headers of its declared parents.
+# tools/observe_os.c, tools/float_oracle.c and tools/text_oracle.c are compiled with a vendor's
+# headers on that vendor's system by the integrator and are not built from here.
+# Modules still being written (number, context) join when they merge; tools/check_baseline.py
+# runs on the build host over the objects of a build.
+
+module base
+header include/mir/core/base.hpp
+source src/base.cpp
+source src/base_runtime.cpp
+
+module os
+header include/mir/core/os.hpp
+header include/mir/core/os_facts_linux_x86_64.hpp
+header include/mir/core/os_facts_linux_aarch64.hpp
+header include/mir/core/os_facts_macos_x86_64.hpp
+header include/mir/core/os_facts_macos_aarch64.hpp
+header include/mir/core/os_facts_windows_x86_64.hpp
+header include/mir/core/os_facts_windows_aarch64.hpp
+source src/os_foreign_posix.hpp
+source src/os_foreign_linux.hpp
+source src/os_foreign_macos.hpp
+source src/os_foreign_windows.hpp
+source src/os_posix.cpp
+source src/os_linux.cpp when os linux
+source src/os_macos.cpp when os macos
+source src/os_windows.cpp when os windows
+source src/os_windows_chkstk_x86_64.S when os windows when arch x86_64
+source src/os_windows_chkstk_aarch64.S when os windows when arch aarch64
+link os_link_macos.tbd when os macos
+link os_link_windows_kernel32.def when os windows
+link os_link_windows_ntdll.def when os windows
+link-word -nostdlib when os macos
+link-word -nostdlib when os windows
+link-word -Wl,/entry:mir_entry when os windows
+link-word -Wl,/subsystem:console when os windows
+parent base
+
+module memory
+header include/mir/core/memory.hpp
+source src/memory.cpp
+parent base
+parent os
+
+module containers
+header include/mir/core/containers.hpp
+source src/containers.cpp
+parent base
+parent memory
+
+module text
+header include/mir/core/text.hpp
+source src/text.cpp
+parent base
+
+module simd
+header include/mir/core/simd.hpp
+header include/mir/core/simd_tiers.hpp
+source src/simd.cpp
+source src/simd_avx2.cpp when arch x86_64
+source src/simd_x86_64.S when arch x86_64
+parent base
+parent os
+
+module hash
+header include/mir/core/hash.hpp
+source src/hash_blake3.hpp
+source src/hash.cpp
+source src/hash_avx2.cpp when arch x86_64
+parent base
+parent simd
+
+module finding
+header include/mir/core/finding.hpp
+parent base
+parent memory
+parent containers
+parent hash
+
+module thread
+header include/mir/core/thread.hpp
+source src/thread.cpp
+parent base
+parent os
+parent memory
+
+module cli
+header include/mir/core/cli.hpp
+source src/cli.cpp
+parent base
+parent os
+parent memory
+parent containers
+parent text
+
+module test
+header include/mir/core/test.hpp
+source src/test.cpp
+source src/test_generator.cpp
+source src/test_golden.cpp
+parent base
+parent os
+parent memory
+parent containers
+parent text
+
+test all
+source tests/all.cpp
+source tests/base_test.cpp
+source tests/os_test.cpp
+source tests/memory_test.cpp
+source tests/containers_test.cpp
+source tests/text_test.cpp
+source tests/simd_test.cpp
+source tests/hash_test.cpp
+source tests/hash_vectors.cpp
+source tests/thread_test.cpp
+source tests/cli_test.cpp
+source tests/test_test.cpp
+uses base
+uses os
+uses memory
+uses containers
+uses text
+uses simd
+uses hash
+uses finding
+uses thread
+uses cli
+uses test
+
+tool core
+source tools/commands.hpp
+source tools/main.cpp
+source tools/command_base.cpp
+source tools/command_os.cpp
+source tools/command_memory.cpp
+source tools/command_containers.cpp
+source tools/command_text.cpp
+source tools/command_simd.cpp
+source tools/command_hash.cpp
+source tools/command_test.cpp
+uses base
+uses os
+uses memory
+uses containers
+uses text
+uses simd
+uses hash
+uses finding
+uses thread
+uses cli
+uses test

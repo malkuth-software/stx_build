@@ -348,3 +348,4 @@ u64 table_hash_u64(u64 value) {
 }
 
 } // namespace mir::core
+

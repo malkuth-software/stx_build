@@ -1,0 +1,19 @@
+# The pinned inputs of the corpus (mir/boot/CORPUS.md, "pins"). Line records; a word escapes
+# space as \s. The integrator replaces every `-` with the commit or digest.
+#
+#   repo <name> <commit>                         cloned from /srv/gf-mirror/current/<name>.git
+#   lockstep <repo> <lock file> <section> <pinned repo>
+#                                                the commit [section] of <repo>/<lock file> names
+#                                                must equal <pinned repo>'s pin
+#   archive <kind> <name> <version> <licence> <url> <sha256>
+#                                                kind judge or conformance (CONFORMANCE.md)
+#   select <archive name> <path prefix>          a conformance archive's admitted members
+#   exclude <archive name> <path prefix>         members refused although a select admits them
+repo stxlib a2b1de52104ecc3b28eb44c1ae1b0b2041a2cc9e
+repo stx 535cbdc509adbccf2b0aa3996a9ccd02f9550d8c
+repo gui_forms 37ec230eb5938c93496ea21e47b58e42c690e3a0
+repo gui_forms_tests f66f42f424576d1c62c114d2b4337c2b883d7590
+repo gui_forms_devkit ee64fa0b3fd23f05a97a8602506c9f2640abd2fd
+lockstep gui_forms stx.lock stx stx
+lockstep stx stxlib.lock stxlib stxlib
+archive judge llvm-project 23.1.7 Apache-2.0\sWITH\sLLVM-exception https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/llvm-project-23.1.7.src.tar.xz -

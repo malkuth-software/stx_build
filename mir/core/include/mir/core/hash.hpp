@@ -79,15 +79,36 @@ struct Hasher {
 [[nodiscard]] Digest digest(Bytes bytes);
 [[nodiscard]] Digest digest_at(simd::Level level, Bytes bytes);
 
+// The kind byte that begins every identity's input, so that two kinds of stored object never
+// share an identity. The kind space is allotted by program (amendment interfaces-7): program p
+// (Program in base.hpp) owns the eight kinds 8p .. 8p + 7, made by identity_kind; kinds 0 to 7 are
+// Core's, and 0 is never used. A program that needs more than eight asks Core, which owns this
+// table. The values are part of every stored format and never change once used.
+enum class IdentityKind : u8 {};
+
+inline constexpr u32 identity_kinds_per_program = 8;
+
+// Kind `index` (0..7) of `program`; an index outside 0..7 traps at compile time when constant.
+[[nodiscard]] constexpr IdentityKind identity_kind(Program program, u32 index) {
+    if (index >= identity_kinds_per_program) {
+        __builtin_trap();
+    }
+    u32 value = static_cast<u32>(program) * identity_kinds_per_program + index;
+    return static_cast<IdentityKind>(value);
+}
+
+// Core's own kinds.
+inline constexpr IdentityKind identity_kind_test = static_cast<IdentityKind>(7);   // tests only; never stored
+
 // identity(kind, bytes) == the first 16 bytes of digest(kind byte followed by bytes).
-[[nodiscard]] Identity identity(u8 kind, Bytes bytes);
+[[nodiscard]] Identity identity(IdentityKind kind, Bytes bytes);
 
 // The same identity built from several pieces, for canonical forms written in parts:
 // begin(kind), update(...)*, finish() gives identity(kind, concatenation of the pieces).
 struct IdentityBuilder {
     Hasher hasher;
 
-    void begin(u8 kind);
+    void begin(IdentityKind kind);
     void update(Bytes bytes);
     [[nodiscard]] Identity finish() const;
 };

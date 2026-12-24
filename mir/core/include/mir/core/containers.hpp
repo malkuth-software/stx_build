@@ -8,8 +8,8 @@
 // life of its storage, so a handle it issued names the same element until the
 // container is destroyed; readers traverse by cursor.
 //
-// No container is synchronized except the two queues: each other object is
-// used by one thread at a time, the thread of its owner. The ordinary path of
+// No container is synchronized: each object is used by one thread at a time,
+// the thread of its owner (the queues are in `thread`, by amendment core-2). The ordinary path of
 // every hot operation (push, lookup, probe, cursor step) is inline and short;
 // growth, rebuilding and failure are out of line.
 
@@ -82,6 +82,7 @@ struct Vector {
 // is the same value as table_hash over its bytes.
 template <typename K>
 struct KeyBytes {
+    static_assert(__has_unique_object_representations(K), "KeyBytes needs a key type without padding and with one representation per value");
     [[nodiscard]] static u64 hash(const K& key);
     [[nodiscard]] static bool equal(const K& a, const K& b);
 };
@@ -231,44 +232,6 @@ struct WorkStack {
 };
 template <typename T> [[nodiscard]] WorkStack<T> work_stack_in(Arena& arena, u32 bound);
 // Traps as Arena::take.
-
-// ---- Queues --------------------------------------------------------------------
-
-// Bounded rings in arena storage. Capacity a power of two (trap otherwise). The producer and the
-// consumer indices live on separate 64-byte lines.
-// Capacity is at most 2^31. The ring's storage is the arena's; the queue
-// record is shared by its threads by address (a copy is a different queue's
-// indices over the same slots) and lives as long as they use it. The indices
-// count pushes and pops modulo 2^32.
-template <typename T>
-struct SpscQueue {
-    T* slots;
-    u32 mask;
-    alignas(64) Atomic<u32> head;   // written by the consumer
-    alignas(64) Atomic<u32> tail;   // written by the producer
-    [[nodiscard]] Status push(const T& value);   // producer only; `limit` when full
-    [[nodiscard]] Result<T> pop();               // consumer only; `missing` when empty
-};
-template <typename T> [[nodiscard]] SpscQueue<T> spsc_queue_in(Arena& arena, u32 capacity);
-
-// Bounded; each slot carries a sequence number (Vyukov's bounded queue restricted to one consumer).
-// A producer never waits for another thread: a full queue is `limit` at once.
-// Capacity is at most 2^31. Ownership and sharing as SpscQueue. Slot p mod
-// capacity holds sequence p when free for the push of number p, p + 1 once
-// that push is published, and p + capacity once popped. A push claimed but not
-// yet published makes the queue look full to the push a lap later and empty
-// to the consumer; neither waits.
-template <typename T>
-struct MpscQueue {
-    struct Slot { Atomic<u32> sequence; T value; };
-    Slot* slots;
-    u32 mask;
-    alignas(64) Atomic<u32> tail;   // claimed by producers
-    alignas(64) u32 head;           // the consumer's own
-    [[nodiscard]] Status push(const T& value);   // any thread; `limit` when full
-    [[nodiscard]] Result<T> pop();               // the consumer only; `missing` when empty or the next slot is not yet published
-};
-template <typename T> [[nodiscard]] MpscQueue<T> mpsc_queue_in(Arena& arena, u32 capacity);
 
 // ---- Out-of-line helpers (containers.cpp) --------------------------------------
 
@@ -884,98 +847,6 @@ WorkStack<T> work_stack_in(Arena& arena, u32 bound) {
     T* data = arena.take_array<T>(bound);
     WorkStack<T> stack = {data, 0, bound};
     return stack;
-}
-
-// ---- Definitions: SpscQueue ----------------------------------------------------
-
-// The producer owns `tail` and reads `head` with acquire, so a slot it reuses
-// has been read by the consumer; it publishes a slot by storing `tail` with
-// release. The consumer mirrors it.
-template <typename T>
-Status SpscQueue<T>::push(const T& value) {
-    u32 position = tail.load(MemoryOrder::relaxed);
-    u32 consumed = head.load(MemoryOrder::acquire);
-    if (position - consumed > mask) {
-        return Status::limit;
-    }
-    __builtin_memcpy(slots + (position & mask), &value, sizeof(T));
-    tail.store(position + 1, MemoryOrder::release);
-    return Status::ok;
-}
-
-template <typename T>
-Result<T> SpscQueue<T>::pop() {
-    u32 position = head.load(MemoryOrder::relaxed);
-    u32 produced = tail.load(MemoryOrder::acquire);
-    if (position == produced) {
-        return failure<T>(Status::missing);
-    }
-    T value = {};
-    __builtin_memcpy(&value, slots + (position & mask), sizeof(T));
-    head.store(position + 1, MemoryOrder::release);
-    return success(value);
-}
-
-template <typename T>
-SpscQueue<T> spsc_queue_in(Arena& arena, u32 capacity) {
-    require(is_power_of_two(capacity) && capacity <= 0x80000000u, MIR_SITE);
-    T* slots = arena.take_array<T>(capacity);
-    SpscQueue<T> queue = {slots, capacity - 1, {0}, {0}};
-    return queue;
-}
-
-// ---- Definitions: MpscQueue ----------------------------------------------------
-
-// The base's compare-exchange is the strong form; a weak one would only add
-// spurious failures to the same retry.
-template <typename T>
-Status MpscQueue<T>::push(const T& value) {
-    u32 position = tail.load(MemoryOrder::relaxed);
-    for (;;) {
-        Slot& slot = slots[position & mask];
-        u32 sequence = slot.sequence.load(MemoryOrder::acquire);
-        i32 difference = static_cast<i32>(sequence - position);
-        if (difference == 0) {
-            // On failure `position` receives the current tail.
-            if (tail.compare_exchange(position, position + 1, MemoryOrder::relaxed, MemoryOrder::relaxed)) {
-                __builtin_memcpy(&slot.value, &value, sizeof(T));
-                slot.sequence.store(position + 1, MemoryOrder::release);
-                return Status::ok;
-            }
-        } else if (difference < 0) {
-            return Status::limit;
-        } else {
-            position = tail.load(MemoryOrder::relaxed);
-        }
-    }
-}
-
-template <typename T>
-Result<T> MpscQueue<T>::pop() {
-    Slot& slot = slots[head & mask];
-    u32 sequence = slot.sequence.load(MemoryOrder::acquire);
-    if (sequence != head + 1) {
-        return failure<T>(Status::missing);
-    }
-    T value = {};
-    __builtin_memcpy(&value, &slot.value, sizeof(T));
-    slot.sequence.store(head + mask + 1, MemoryOrder::release);
-    head += 1;
-    return success(value);
-}
-
-template <typename T>
-MpscQueue<T> mpsc_queue_in(Arena& arena, u32 capacity) {
-    using Slot = typename MpscQueue<T>::Slot;
-    require(is_power_of_two(capacity) && capacity <= 0x80000000u, MIR_SITE);
-    Slot* slots = arena.take_array<Slot>(capacity);
-    for (u32 index = 0; index < capacity; index += 1) {
-        Slot initial = {};
-        initial.sequence.raw = index;
-        __builtin_memcpy(slots + index, &initial, sizeof(Slot));
-    }
-    MpscQueue<T> queue = {slots, capacity - 1, {0}, 0};
-    return queue;
 }
 
 } // namespace mir::core

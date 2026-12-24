@@ -7,9 +7,20 @@
 // hash. It includes nothing: every type comes from the compiler's predefined
 // macros and every operation from the admitted builtins (brief, section 2).
 //
-// Placement (integrator, 2026-12-23): `Atomic` and `table_hash` live here
-// rather than in `thread` (9) and `hash` (7), because `containers` (4) needs
-// both and a module includes only lower-numbered modules.
+// Placement (integrator, 2026-12-23, confirmed by the brief's amendment
+// core-2): `Atomic`, the fences and `table_hash` live here rather than in
+// `thread` and `hash`, because lower modules need them and a module includes
+// only lower-numbered modules. `Program` numbers the programs of MIR, for the
+// per-program ranges of identity kinds (`hash`) and finding identities
+// (`finding`).
+//
+// Dialect, as amended: no type in MIR has a user-provided constructor,
+// destructor or assignment; no `#if` on a predefined operating-system or
+// architecture macro (variants are chosen by the manifest's `when` lines);
+// constexpr functions are admitted, consteval is not; MIR declares no
+// virtual function (an interface with several implementations is a
+// constant-initialized record of function pointers taking a leading
+// `void* self`); MIR defines no variadic function.
 
 namespace mir::core {
 
@@ -34,6 +45,44 @@ static_assert(sizeof(usize) == 8 && sizeof(uptr) == 8, "MIR runs on 64-bit hosts
 // Never apply `/` or `%` to u128: the compiler calls a runtime helper
 // (__udivti3, __umodti3) that MIR does not link on every system. `number`
 // provides the division.
+
+// ---- Programs ------------------------------------------------------------
+
+// The programs of MIR, numbered as in the plan's table (planning/MIR.md,
+// section 4). The numbers are part of stored formats (identity-kind and
+// finding-identity ranges) and never change.
+enum class Program : u8 {
+    core = 1,
+    boot = 2,
+    order = 3,
+    base = 4,
+    cache = 5,
+    object = 6,
+    insn = 7,
+    link = 8,
+    front = 9,
+    tree = 10,
+    parse = 11,
+    abi = 12,
+    sema = 13,
+    express = 14,
+    eval = 15,
+    template_ = 16,
+    ir = 17,
+    lower = 18,
+    opt = 19,
+    mach = 20,
+    priroda = 21,
+    emit = 22,
+    runtime = 23,
+    driver = 24,
+    build = 25,
+    facts = 26,
+    lint = 27,
+    forensics = 28,
+    port = 29,
+    docs = 30,
+};
 
 // ---- Failure -------------------------------------------------------------
 
@@ -338,7 +387,8 @@ enum class MemoryOrder : int {
 // a constant at the builtin.
 template <typename T>
 struct Atomic {
-    static_assert(sizeof(T) <= 8, "atomics are at most 8 bytes wide");
+    static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8,
+                  "atomics are integers or pointers of 1, 2, 4 or 8 bytes");
     T raw;
 
     [[nodiscard]] __attribute__((always_inline)) T load(MemoryOrder order) const {
@@ -366,14 +416,27 @@ struct Atomic {
     __attribute__((always_inline)) T fetch_and(T value, MemoryOrder order) {
         return __atomic_fetch_and(&raw, value, static_cast<int>(order));
     }
+    __attribute__((always_inline)) T fetch_xor(T value, MemoryOrder order) {
+        return __atomic_fetch_xor(&raw, value, static_cast<int>(order));
+    }
 };
+
+// A fence between threads, and one between a thread and a signal handler on it.
+__attribute__((always_inline)) inline void thread_fence(MemoryOrder order) {
+    __atomic_thread_fence(static_cast<int>(order));
+}
+__attribute__((always_inline)) inline void signal_fence(MemoryOrder order) {
+    __atomic_signal_fence(static_cast<int>(order));
+}
 
 // ---- In-memory table hash ------------------------------------------------
 
 // A 64-bit hash of `bytes` for in-memory tables: fixed constants, built on
-// 64-by-64-to-128-bit multiplication, the same value on every host. Never
-// stored and never part of an identity; `hash::identity` is the only
-// identity function of MIR.
+// 64-by-64-to-128-bit multiplication, the same value on every host. It is
+// frozen: its algorithm and constants are part of every stored format that
+// holds a table hash (amendment interfaces-7), so a stored table hash stays
+// valid; changing them is a format version change. It is not an identity;
+// `hash::identity` is the only identity function of MIR.
 [[nodiscard]] u64 table_hash(Bytes bytes);
 
 // The same hash of one 64-bit value, for keys that are already integers.
