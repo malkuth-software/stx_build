@@ -13,8 +13,10 @@
 #   lock/<stem>.json   from lock/<stem>.template.json: each 64-byte
 #                      placeholder replaced by the digest it stands for:
 #                        DECLARED____...      b3sum of the canonical array of
-#                                             row 0's implicit declaration,
-#                                             branch mir/requests
+#                                             row 0's implicit declaration as
+#                                             one dependencies object,
+#                                             [{"stxlib":{...}}], branch
+#                                             mir/requests
 #                        DECLAREDMAIN____...  the same with branch main
 #                        SEAL____...          b3sum of the canonical bytes of
 #                                             the `lock` value, after the
@@ -72,7 +74,7 @@ open(os.path.join(here, "identities.txt"), "w", encoding="utf-8").write("".join(
 
 URL = "https://github.com/malkuth-software/stxlib"
 def declaration(branch):
-    return ('[{"branch":"%s","features":{},"git":"%s","package":"stxlib"}]' % (branch, URL)).encode("utf-8")
+    return ('[{"stxlib":{"branch":"%s","features":{},"git":"%s","package":"stxlib"}}]' % (branch, URL)).encode("utf-8")
 DECLARED = "DECLARED" + "_" * 56
 DECLARED_MAIN = "DECLAREDMAIN" + "_" * 52
 SEAL = "SEAL" + "_" * 60

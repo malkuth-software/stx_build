@@ -619,8 +619,9 @@ struct ProgramTableRow0 final {
 };
 
 // The `declared` identity of MIR's programs: BLAKE3-256 of the canonical
-// array holding row 0's one implicit declaration,
-// [{"branch":<branch>,"features":{},"git":<normalized url>,"package":"stxlib"}].
+// array holding the one `dependencies` object of row 0's implicit
+// declaration, as though one manifest declared it,
+// [{"stxlib":{"branch":<branch>,"features":{},"git":<normalized url>,"package":"stxlib"}}].
 struct implicit_declared_t final {
     [[nodiscard]] stxlib::OperationResult<Identity> operator()(const ProgramTableRow0& row) const noexcept;
 };

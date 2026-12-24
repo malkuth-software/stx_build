@@ -2626,7 +2626,7 @@ bool check_fragment_schema(FailureBuilder& failures) noexcept {
                 index = index + 1;
             }
         } else {
-            return c.failures.fail_name(ManifestClass::unknown_section, value);
+            return c.failures.fail_name(ManifestClass::unknown_key, value);
         }
         c.failures.pop();
     }
