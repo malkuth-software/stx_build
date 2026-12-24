@@ -1,15 +1,18 @@
 #!/bin/sh
-# mirror: copy the mir/ folder of an integrator's tree on the laptop to its
-# program's src/ in the build yard, by content. Contract: mir/boot/YARD.md.
+# mirror: copy MIR's sources from the laptop to the build yard by content.
+# Contract: mir/boot/YARD.md.
 #
-#   mirror <program> <tree>
+#   mirror <program> <tree>              <tree>/mir/ to ~/mir/<program>/src/mir/
+#   mirror --main <commit> [--tree <t>]  mir/ of <commit> on main to ~/mir/main/
 #
 # Runs on the laptop, under /bin/sh, bash or zsh alike, with macOS openrsync or
-# GNU rsync. Files are compared by checksum, never by time (the laptop's clock
-# is not comparable with the host's), and files the tree no longer has are
-# deleted. src/MIRROR is removed before the copy and written after it, so a
-# src/ without MIRROR is one whose last mirror did not finish.
-# Exit status: 0 when the copy and MIRROR are complete, 1 otherwise.
+# GNU rsync; every receiving side runs on the host through slot. Files are
+# compared by content, never by time (the laptop's clock is not comparable
+# with the host's). A program's src/MIRROR is removed before its copy and
+# written after it, so a src/ without MIRROR is one whose last mirror did not
+# finish. ~/mir/main/ is replaced by rename, under slot --measure so that no
+# build runs while it is replaced, so a build never sees a half-written tree.
+# Exit status: 0 when the copy is complete, 1 otherwise.
 set -euo pipefail
 
 program_name=mirror
@@ -22,7 +25,70 @@ fail() {
 	exit 1
 }
 
-[ "$#" -eq 2 ] || fail "usage: mirror <program> <tree>; nothing copied"
+case "$host_yard" in
+'' | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]*)
+	fail "MIR_HOST_YARD '$host_yard' holds characters mirror does not pass to the host's shell; nothing copied"
+	;;
+esac
+slot="$host_yard/bin/slot"
+
+# mirror --main: the published parents. The archive is made from the commit,
+# never from the working tree, and only a commit already on origin/main as the
+# tree has fetched it is accepted.
+mirror_main() {
+	commit="$1"
+	tree="$2"
+	if [ -z "$tree" ]; then
+		tree="$(git rev-parse --show-toplevel)" || fail "the current directory is not in a git tree; give --tree; nothing copied"
+	fi
+	[ -d "$tree" ] || fail "$tree is not a directory; nothing copied"
+	sha="$(git -C "$tree" rev-parse --verify --quiet "$commit^{commit}")" ||
+		fail "$commit is not a commit in $tree; nothing copied"
+	git -C "$tree" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null ||
+		fail "$tree has no origin/main; fetch it first; nothing copied"
+	git -C "$tree" merge-base --is-ancestor "$sha" refs/remotes/origin/main ||
+		fail "$sha is not an ancestor of origin/main in $tree; nothing copied"
+	git -C "$tree" cat-file -e "$sha:mir" 2>/dev/null || fail "$sha has no mir/ folder; nothing copied"
+	# Runs on the host inside the slot: $1 the yard, $2 the commit. It holds no
+	# single quote, so it travels inside one pair of them.
+	receive='set -eu
+yard=$1
+sha=$2
+rm -rf "$yard/main.new"
+mkdir -p "$yard/main.new"
+tar -x -f - -C "$yard/main.new"
+[ -d "$yard/main.new/mir" ] || { echo "mirror: the archive held no mir/" >&2; exit 1; }
+printf "%s\n" "$sha" > "$yard/main.new/MAIN"
+rm -rf "$yard/main.old"
+if [ -e "$yard/main" ]; then mv "$yard/main" "$yard/main.old"; fi
+mv "$yard/main.new" "$yard/main"
+rm -rf "$yard/main.old"'
+	git -C "$tree" archive --format=tar "$sha" mir |
+		ssh -o BatchMode=yes "$host" "$slot --measure -- /bin/sh -c '$receive' mirror-main '$host_yard' '$sha'" ||
+		fail "sending mir/ of $sha to $host:$host_yard/main failed; main/ is unchanged or, if the rename was reached, being replaced (see main.new, main.old)"
+	printf 'main %s to %s:%s/main\n' "$sha" "$host" "$host_yard"
+}
+
+if [ "${1:-}" = --main ]; then
+	[ "$#" -ge 2 ] || fail "usage: mirror --main <commit> [--tree <tree>]; nothing copied"
+	main_commit="$2"
+	shift 2
+	main_tree=""
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		--tree)
+			[ "$#" -ge 2 ] || fail "--tree needs a directory; nothing copied"
+			main_tree="$2"
+			shift 2
+			;;
+		*) fail "unknown argument '$1' (usage: mirror --main <commit> [--tree <tree>]); nothing copied" ;;
+		esac
+	done
+	mirror_main "$main_commit" "$main_tree"
+	exit 0
+fi
+
+[ "$#" -eq 2 ] || fail "usage: mirror <program> <tree> | mirror --main <commit> [--tree <tree>]; nothing copied"
 program="$1"
 tree="$2"
 
@@ -31,13 +97,8 @@ case "$program" in
 '' | *[!abcdefghijklmnopqrstuvwxyz]*)
 	fail "program name '$program' is not a lower-case word; nothing copied"
 	;;
-seed | corpus | bin | run | log)
+seed | corpus | bin | run | log | main)
 	fail "program name '$program' is a fixed folder of the yard; nothing copied"
-	;;
-esac
-case "$host_yard" in
-'' | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]*)
-	fail "MIR_HOST_YARD '$host_yard' holds characters mirror does not pass to the host's shell; nothing copied"
 	;;
 esac
 [ -d "$tree/mir" ] || fail "$tree has no mir/ folder; nothing copied"
@@ -59,7 +120,8 @@ src="$host_yard/$program/src"
 out="$host_yard/$program/out"
 ssh -o BatchMode=yes "$host" "mkdir -p '$src/mir' '$out' && rm -f '$src/MIRROR'" </dev/null ||
 	fail "could not prepare $host:$src (mkdir, rm MIRROR); nothing copied"
-rsync -rlpc --delete "$tree_root/mir/" "$host:$src/mir/" </dev/null ||
+# The receiving rsync runs on the host as a job of slot, in mir.slice.
+rsync -rlpc --delete --rsync-path="$slot -- rsync" "$tree_root/mir/" "$host:$src/mir/" </dev/null ||
 	fail "rsync to $host:$src/mir failed; it is partly updated and $src/MIRROR is absent"
 printf 'head %s\nuncommitted %s\nlaptop-utc %s (laptop clock; not comparable with any other host)\n' \
 	"$head" "$uncommitted" "$laptop_time" |

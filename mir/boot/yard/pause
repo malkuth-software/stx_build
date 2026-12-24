@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# pause: freeze mir.slice through the control-group freezer, so that every job
-# of MIR on the build host stops where it is and holds its memory and slot.
-# Contract: mir/boot/YARD.md.
+# pause: freeze the system slice mir.slice through the control-group freezer,
+# so that every job of MIR on the build host stops where it is and keeps its
+# memory and slot. Contract: mir/boot/YARD.md.
 #
 #   pause
 #
-# It lists, reads, signals and names no process: it acts on the slice alone and
-# reads only the slice's cgroup.events. A slot that starts while the slice is
-# frozen queues and holds its slot until resume.
+# It lists, reads, signals and names no process: it acts on the slice alone
+# (sudo systemctl start, then freeze, which freezes every unit in the slice)
+# and reads only the slice's cgroup.events. A slot admitted while the slice is
+# frozen holds its slot and starts at resume.
 # Exit status: 0 when the slice reports frozen, 1 otherwise.
 set -euo pipefail
 
@@ -18,21 +19,10 @@ readonly settle_seconds=300
 
 yard="${MIR_YARD:-$HOME/mir}"
 log_dir="$yard/log"
-uid="$(id -u)"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
 
 fail() {
 	printf '%s: %s\n' "$program_name" "$1" >&2
 	exit 1
-}
-
-slice_group_dir() {
-	local group
-	group="$(systemctl --user show -P ControlGroup mir.slice 2>/dev/null || true)"
-	if [ -z "$group" ]; then
-		group="/user.slice/user-$uid.slice/user@$uid.service/mir.slice"
-	fi
-	printf '/sys/fs/cgroup%s\n' "$group"
 }
 
 [ "$#" -eq 0 ] || fail "usage: pause (no arguments); nothing frozen"
@@ -40,28 +30,26 @@ slice_group_dir() {
 
 # An inactive slice has no control group to freeze; starting it creates the
 # group, empty, so that the freeze also holds every job that enters later.
-systemctl --user start mir.slice || fail "could not start mir.slice; nothing frozen"
-group_dir="$(slice_group_dir)"
-[ -r "$group_dir/cgroup.events" ] || fail "$group_dir/cgroup.events is not readable; nothing frozen"
+sudo -n systemctl start mir.slice || fail "sudo systemctl start mir.slice failed; nothing frozen"
+group="$(systemctl show -P ControlGroup mir.slice)" || fail "systemctl show mir.slice failed; nothing frozen"
+[ -n "$group" ] || group=/mir.slice
+events="/sys/fs/cgroup$group/cgroup.events"
+[ -r "$events" ] || fail "$events is not readable; nothing frozen"
 
-method=already
-if ! grep -qx 'frozen 1' -- "$group_dir/cgroup.events"; then
-	if systemctl --user freeze mir.slice 2>/dev/null; then
-		method=systemd
-	else
-		printf '1\n' >"$group_dir/cgroup.freeze" ||
-			fail "systemctl --user freeze mir.slice and writing $group_dir/cgroup.freeze both failed; nothing frozen"
-		method=cgroup.freeze
-	fi
+state=frozen
+if grep -qx 'frozen 1' -- "$events"; then
+	state="frozen already"
+else
+	sudo -n systemctl freeze mir.slice || fail "sudo systemctl freeze mir.slice failed; nothing frozen"
 	waited=0
-	until grep -qx 'frozen 1' -- "$group_dir/cgroup.events"; do
+	until grep -qx 'frozen 1' -- "$events"; do
 		[ "$waited" -lt $((settle_seconds * 5)) ] ||
-			fail "freeze requested by $method but $group_dir/cgroup.events does not report frozen after $settle_seconds s; the slice is left freezing"
+			fail "freeze requested but $events does not report frozen after $settle_seconds s; the slice is left freezing"
 		sleep 0.2
 		waited=$((waited + 1))
 	done
 fi
 
-printf '%s frozen method=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$method" >>"$log_dir/pause.log" ||
+printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$state" >>"$log_dir/pause.log" ||
 	fail "mir.slice is frozen but $log_dir/pause.log could not be appended"
 printf 'mir.slice frozen\n'

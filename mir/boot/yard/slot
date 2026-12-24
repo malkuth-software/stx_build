@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# slot: run one command of MIR inside mir.slice once a build slot admits it, in
-# exact arrival order. Contract: mir/boot/YARD.md.
+# slot: run one command of MIR as a transient system service in mir.slice once
+# a build slot admits it, in exact arrival order. Contract: mir/boot/YARD.md.
 #
 #   slot [--measure] [--] command...
 #
@@ -11,17 +11,27 @@
 #                its waiter from issue until it is served; a ticket file whose
 #                lock can be taken belongs to a waiter that died unserved;
 #   slot.0/1     the two build slots, each held under an exclusive flock by the
-#                job in it; --measure holds both.
+#                slot process of the job in it; --measure holds both;
+#   slot.<k>.unit  the unit of the job last admitted to slot k. A job's unit
+#                outlives its slot process if that process dies, so a new
+#                holder of slot k waits until that unit is no longer active.
 # A waiter is admitted when no ticket file with a smaller number remains. It
 # waits for that by blocking on the lock of its nearest smaller ticket, which is
 # released when that waiter is served (it unlinks its file, then closes it) or
 # dies (the kernel drops a dead holder's locks); a file still present once the
 # lock is taken belongs to a dead waiter and is removed. Arrival order therefore
 # never depends on flock's wake order, and no process is ever read: liveness is
-# a lock. Only the head of the queue ever contends for slot.0 and slot.1.
+# a lock or a unit's state. Only the head of the queue contends for the slots.
 #
-# Exit status: the command's (128+n if it ends by signal n), or 125 when slot
-# itself fails before or around the command.
+# The command runs as mir-slot-<ticket>.service under the system slice
+# mir.slice (sudo systemd-run --uid --gid --wait --pipe --same-dir), with the
+# caller's working directory and standard streams and an environment of
+# exactly MIR_SLOT, MIR_JOBS, MIR_YARD, HOME, PATH=/usr/bin:/bin and the
+# variables named in MIR_PASS. It survives the end of the session that started
+# it: SIGHUP is ignored; SIGINT, SIGQUIT and SIGTERM stop the unit.
+#
+# Exit status: the command's, as systemd-run --wait reports it, or 125 when
+# slot itself fails before or around the command.
 set -euo pipefail
 shopt -s nullglob
 
@@ -30,12 +40,13 @@ readonly own_failure=125
 # Ticket numbers are decimal with at most 18 digits, so bash's 64-bit
 # arithmetic never overflows; at the maximum, issue refuses rather than wraps.
 readonly ticket_maximum=999999999999999999
+readonly fixed_names=" MIR_SLOT MIR_JOBS MIR_YARD HOME PATH "
 
 yard="${MIR_YARD:-$HOME/mir}"
 run_dir="$yard/run"
 log_dir="$yard/log"
-uid="$(id -u)"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+user_name="$(id -un)"
+group_name="$(id -gn)"
 
 ticket=0
 ticket_path=""
@@ -46,7 +57,6 @@ job_slot=""
 job_jobs=""
 job_start=""
 command_word=""
-signals_seen=0
 
 fail() {
 	printf '%s: %s\n' "$program_name" "$1" >&2
@@ -84,27 +94,21 @@ on_exit() {
 	exit "$status"
 }
 
-# While the command runs, a signal stops its scope (every process in it was
-# started by this slot) and slot keeps waiting, so the slot is released only
-# when nothing of the job is left; a second signal kills. Before the command
-# runs, a signal ends slot at once.
+# While the command runs, a signal stops its unit (every process in it was
+# started by this slot) and slot keeps waiting for systemd-run to report the
+# end. Before the command runs, a signal ends slot at once.
 on_signal() {
 	local number="$1"
 	if [ -n "$child_pid" ]; then
-		signals_seen=$((signals_seen + 1))
-		local signal=TERM
-		if [ "$signals_seen" -gt 1 ]; then
-			signal=KILL
-		fi
-		systemctl --user kill --signal="SIG$signal" -- "$unit" 2>/dev/null ||
-			kill -s "$signal" "$child_pid" 2>/dev/null || true
+		sudo -n systemctl stop -- "$unit" 2>/dev/null || true
 		return 0
 	fi
 	exit $((128 + number))
 }
 
 trap on_exit EXIT
-trap 'on_signal 1' HUP
+# The end of an ssh session must not end the job.
+trap '' HUP
 trap 'on_signal 2' INT
 trap 'on_signal 3' QUIT
 trap 'on_signal 15' TERM
@@ -122,18 +126,13 @@ await_helper() {
 	return "$status"
 }
 
-slice_events_file() {
-	local group
-	group="$(systemctl --user show -P ControlGroup mir.slice 2>/dev/null || true)"
-	if [ -z "$group" ]; then
-		group="/user.slice/user-$uid.slice/user@$uid.service/mir.slice"
-	fi
-	printf '/sys/fs/cgroup%s/cgroup.events\n' "$group"
-}
-
 slice_is_frozen() {
-	local events
-	events="$(slice_events_file)"
+	local group events
+	group="$(systemctl show -P ControlGroup mir.slice 2>/dev/null || true)"
+	if [ -z "$group" ]; then
+		group=/mir.slice
+	fi
+	events="/sys/fs/cgroup$group/cgroup.events"
 	[ -r "$events" ] || return 1
 	grep -qx 'frozen 1' -- "$events"
 }
@@ -152,6 +151,22 @@ read_ticket_number() {
 		fi
 		;;
 	esac
+}
+
+# Holding slot $1's lock: wait until the unit last admitted to it has ended
+# (its slot process may have died before it), then record this job's unit.
+claim_slot() {
+	local record="$run_dir/slot.$1.unit" previous=""
+	if [ -f "$record" ]; then
+		previous="$(cat -- "$record")" || fail "could not read $record; ticket $ticket withdrawn"
+	fi
+	if [ -n "$previous" ]; then
+		while systemctl is-active --quiet -- "$previous" 2>/dev/null; do
+			await_helper sleep 1 || true
+		done
+	fi
+	printf '%s\n' "$unit" >"$record.new" || fail "could not write $record.new; ticket $ticket withdrawn"
+	mv -f -- "$record.new" "$record" || fail "could not rename $record.new over $record; ticket $ticket withdrawn"
 }
 
 # Arguments.
@@ -173,6 +188,19 @@ if [ "$options_ended" = no ]; then
 fi
 command_word="$1"
 
+# The service resolves nothing through the caller's PATH, so the command is
+# made an absolute path here.
+case "$1" in
+/*) command_path="$1" ;;
+*/*) command_path="$PWD/$1" ;;
+*)
+	command_path="$(type -P -- "$1" || true)"
+	[ -n "$command_path" ] || fail "command '$1' is not found on PATH; nothing run"
+	;;
+esac
+[ -x "$command_path" ] && [ ! -d "$command_path" ] || fail "$command_path is not an executable file; nothing run"
+shift
+
 # A command already in a slot that asked for another would hold one slot while
 # waiting for a second, and a nested --measure would wait for itself forever.
 if [ -n "${MIR_SLOT:-}" ]; then
@@ -180,9 +208,23 @@ if [ -n "${MIR_SLOT:-}" ]; then
 fi
 [ -d "$run_dir" ] && [ -d "$log_dir" ] ||
 	fail "no yard at $yard (run install.sh); nothing run"
-load_state="$(systemctl --user show -P LoadState mir.slice 2>/dev/null || true)"
+load_state="$(systemctl show -P LoadState mir.slice 2>/dev/null || true)"
 [ "$load_state" = loaded ] ||
-	fail "mir.slice is not loaded in the user manager of user $uid ('$load_state'; run install.sh); nothing run"
+	fail "the system unit mir.slice is not loaded ('$load_state'; run install.sh); nothing run"
+sudo -n true 2>/dev/null || fail "sudo needs a password for $user_name; slot needs non-interactive sudo; nothing run"
+
+# The environment of the job: the fixed variables, then each set variable that
+# MIR_PASS names.
+environment_words=()
+for name in ${MIR_PASS:-}; do
+	[[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || fail "MIR_PASS names '$name', not a variable name; nothing run"
+	case "$fixed_names" in
+	*" $name "*) fail "MIR_PASS names $name, which slot sets itself; nothing run" ;;
+	esac
+	if [ -n "${!name+set}" ]; then
+		environment_words+=("--setenv=$name=${!name}")
+	fi
+done
 
 # Issue a ticket. Under queue.lock, the next number exceeds both queue.count and
 # every ticket file present, so a lost or stale counter can never put a newcomer
@@ -219,6 +261,7 @@ mv -f -- "$run_dir/ticket.new" "$run_dir/ticket.$ticket" ||
 	fail "could not rename $run_dir/ticket.new to ticket.$ticket; no ticket issued"
 ticket_path="$run_dir/ticket.$ticket"
 exec {queue_fd}>&-
+unit="mir-slot-$ticket.service"
 
 # Wait until every smaller ticket has been served or its holder is dead.
 while :; do
@@ -253,6 +296,8 @@ exec {slot1_fd}>>"$run_dir/slot.1" || fail "could not open $run_dir/slot.1; tick
 if [ "$mode" = measure ]; then
 	await_helper flock -x "$slot0_fd" || fail "could not lock $run_dir/slot.0; ticket $ticket withdrawn"
 	await_helper flock -x "$slot1_fd" || fail "could not lock $run_dir/slot.1; ticket $ticket withdrawn, slot.0 released"
+	claim_slot 0
+	claim_slot 1
 	job_slot=measure
 	job_jobs=8
 else
@@ -261,18 +306,17 @@ else
 	while :; do
 		if flock -x -n "$slot0_fd"; then
 			job_slot=0
-			held_fd=$slot0_fd
 			exec {slot1_fd}>&-
 			break
 		fi
 		if flock -x -n "$slot1_fd"; then
 			job_slot=1
-			held_fd=$slot1_fd
 			exec {slot0_fd}>&-
 			break
 		fi
 		await_helper sleep 0.5 || true
 	done
+	claim_slot "$job_slot"
 	job_jobs=4
 fi
 
@@ -282,30 +326,23 @@ rm -f -- "$ticket_path" || fail "could not remove $ticket_path; slot $job_slot r
 ticket_path=""
 exec {ticket_fd}>&-
 
-export MIR_SLOT="$job_slot"
-export MIR_JOBS="$job_jobs"
-unit="mir-slot-$ticket.scope"
-
 # A job admitted while the slice is frozen holds its slot and starts at resume,
 # rather than relying on the manager to start a unit beneath a frozen slice.
 while slice_is_frozen; do
 	await_helper sleep 1 || true
 done
 
-# The command runs asynchronously so that signals reach slot while it runs; its
-# standard input is restored explicitly, because an asynchronous command would
-# otherwise read /dev/null, and slot's lock descriptors are closed in it, so
-# that nothing the command leaves behind can hold a slot. systemd-run --scope
-# executes the command in place, so its streams and exit status are its own.
+# systemd-run runs asynchronously so that signals reach slot while the job
+# runs; its standard input is restored explicitly, because an asynchronous
+# command would otherwise read /dev/null. With --pipe it hands its own
+# standard streams to the service, which therefore keeps the caller's.
 exec {stdin_fd}<&0 || fail "could not duplicate standard input; slot $job_slot released"
 job_start="$(utc_now)"
-if [ "$mode" = measure ]; then
-	systemd-run --user --scope --slice=mir.slice --unit="$unit" --quiet --collect -- "$@" \
-		<&"$stdin_fd" {stdin_fd}<&- {slot0_fd}>&- {slot1_fd}>&- &
-else
-	systemd-run --user --scope --slice=mir.slice --unit="$unit" --quiet --collect -- "$@" \
-		<&"$stdin_fd" {stdin_fd}<&- {held_fd}>&- &
-fi
+sudo -n systemd-run --uid="$user_name" --gid="$group_name" --slice=mir.slice --unit="$unit" \
+	--collect --wait --pipe --quiet --same-dir \
+	--setenv="MIR_SLOT=$job_slot" --setenv="MIR_JOBS=$job_jobs" --setenv="MIR_YARD=$yard" \
+	--setenv="HOME=$HOME" --setenv=PATH=/usr/bin:/bin "${environment_words[@]}" \
+	-- "$command_path" "$@" <&"$stdin_fd" {stdin_fd}<&- &
 child_pid=$!
 exec {stdin_fd}<&-
 

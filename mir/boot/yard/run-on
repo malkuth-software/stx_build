@@ -2,22 +2,26 @@
 # run-on: run one program of MIR on a host that can execute it, and return its
 # standard output, standard error and exit status. Contract: mir/boot/YARD.md.
 #
-#   run-on <host> <program> [inputs...] [-- arguments...]
+#   run-on <host> <program> [--data-root <dir>] [--data <path>]... [--env NAME=VALUE]...
+#          [inputs...] [-- arguments...]
 #
 #   emu-aarch64  AArch64 Linux, on this build host under qemu user-mode
-#                emulation with QEMU_LD_PREFIX at the seed's AArch64 sysroot,
-#                inside slot; functional evidence only, never a measurement.
+#                emulation with QEMU_LD_PREFIX at the seed's AArch64 sysroot;
+#                functional evidence only, never a measurement.
 #   m4mini       Mach-O, on the M4 (ssh m4mini).
 #   raven-win    Windows AArch64, on RAVEN (ssh raven-win, commands in cmd.exe).
 #   windows-x64  Windows x86-64: no host is connected; always refused.
 #
-# The program and its inputs are copied into a fresh directory named by the
-# SHA-256 of the program: ${TMPDIR:-/tmp}/mir-run/<digest> here,
-# /tmp/mir-run/<digest> on the M4, %TEMP%\mir-run\<digest> on RAVEN. The
-# program runs with that directory as its working directory and the arguments
-# verbatim; inputs are found there under their base names. The directory is
-# removed afterwards unless MIR_KEEP=1. A remote host is used only once
-# $MIR_YARD/run/released-<host> exists.
+# run-on runs as a job of slot: called outside one, it re-executes itself
+# under slot. The program, its inputs and its data are staged in a fresh
+# directory named by the SHA-256 of the program: ${TMPDIR:-/tmp}/mir-run/<digest>
+# here, /tmp/mir-run/<digest> on the M4, %TEMP%\mir-run\<digest> on RAVEN. The
+# directory holds the program and the inputs under their base names, data/
+# with every --data file at its path relative to --data-root, and tmp/, empty.
+# The program runs there, as its working directory, with the arguments
+# verbatim and MIR_TEST_DATA naming data/, MIR_TEST_TMP naming tmp/, and every
+# --env variable set. The directory is removed afterwards unless MIR_KEEP=1. A
+# remote host is used only once $MIR_YARD/run/released-<host> exists.
 #
 # Exit status: the program's (on a remote host as ssh returns it: the low eight
 # bits, 255 also for a failed connection), or 125 when run-on itself fails.
@@ -29,20 +33,27 @@ readonly own_failure=125
 yard="${MIR_YARD:-$HOME/mir}"
 run_dir="$yard/run"
 readonly ssh_options=(-o BatchMode=yes)
+readonly original_arguments=("$@")
 
 staged_host=""
 staged_dir=""
+local_stage=""
 
 fail() {
 	printf '%s: %s\n' "$program_name" "$1" >&2
 	exit "$own_failure"
 }
 
-# The staging directory is removed on every exit, the program's status kept;
-# a removal that fails is reported with the directory it leaves.
+# The local staging folder of a remote run is always removed; the run
+# directory unless MIR_KEEP=1. A removal that fails is reported with what it
+# leaves; the program's status is kept.
 on_exit() {
 	local status=$?
 	trap - EXIT HUP INT TERM
+	if [ -n "$local_stage" ]; then
+		rm -rf -- "$local_stage" ||
+			printf '%s: could not remove %s; it is left\n' "$program_name" "$local_stage" >&2
+	fi
 	if [ -n "$staged_dir" ] && [ "${MIR_KEEP:-}" != 1 ]; then
 		local removed=yes
 		case "$staged_host" in
@@ -75,20 +86,37 @@ absolute_path() {
 	esac
 }
 
-[ "$#" -ge 2 ] || fail "usage: run-on <host> <program> [inputs...] [-- arguments...]; nothing run"
+readonly usage="usage: run-on <host> <program> [--data-root <dir>] [--data <path>]... [--env NAME=VALUE]... [inputs...] [-- arguments...]"
+[ "$#" -ge 2 ] || fail "$usage; nothing run"
 host="$1"
 program_file="$(absolute_path "$2")"
 shift 2
 input_files=()
+data_paths=()
+data_root="$PWD"
+env_words=()
 arguments=()
 while [ "$#" -gt 0 ]; do
-	if [ "$1" = -- ]; then
+	case "$1" in
+	--)
 		shift
 		arguments=("$@")
 		break
-	fi
-	input_files+=("$(absolute_path "$1")")
-	shift
+		;;
+	--data | --data-root | --env)
+		[ "$#" -ge 2 ] || fail "$1 needs a value ($usage); nothing run"
+		case "$1" in
+		--data) data_paths+=("$2") ;;
+		--data-root) data_root="$(absolute_path "$2")" ;;
+		--env) env_words+=("$2") ;;
+		esac
+		shift 2
+		;;
+	*)
+		input_files+=("$(absolute_path "$1")")
+		shift
+		;;
+	esac
 done
 
 case "$host" in
@@ -113,7 +141,7 @@ if [ "$host" = raven-win ]; then
 	*) staged_name="$staged_name.exe" ;;
 	esac
 fi
-staged_names=("$staged_name")
+staged_names=("$staged_name" data tmp)
 for input_file in "${input_files[@]}"; do
 	[ -f "$input_file" ] || fail "input $input_file is not a regular file; nothing run"
 	input_name="${input_file##*/}"
@@ -126,61 +154,129 @@ for input_file in "${input_files[@]}"; do
 	staged_names+=("$input_name")
 done
 
+# A data path is relative to --data-root, or absolute and inside it; it is
+# staged at that relative path under data/. Each component is a plain name.
+[ -d "$data_root" ] || fail "data root $data_root is not a directory; nothing run"
+data_relative=()
+data_sources=()
+for data_path in "${data_paths[@]}"; do
+	case "$data_path" in
+	"$data_root"/*) relative="${data_path#"$data_root"/}" ;;
+	/*) fail "data file $data_path lies outside the data root $data_root; nothing run" ;;
+	*) relative="$data_path" ;;
+	esac
+	IFS=/ read -r -a components <<<"$relative"
+	[ "${#components[@]}" -gt 0 ] || fail "data path '$data_path' is empty; nothing run"
+	for component in "${components[@]}"; do
+		[[ $component =~ $name_pattern ]] && [ "$component" != . ] && [ "$component" != .. ] ||
+			fail "data path '$relative' holds a component run-on does not pass to other hosts; nothing run"
+	done
+	[ -f "$data_root/$relative" ] || fail "data file $data_root/$relative is not a regular file; nothing run"
+	for taken in "${data_relative[@]}"; do
+		[ "${taken,,}" != "${relative,,}" ] || fail "data path '$relative' is given twice; nothing run"
+	done
+	data_relative+=("$relative")
+	data_sources+=("$data_root/$relative")
+done
+
 # cmd.exe expands % and ! and CommandLineToArgvW treats quotes and backslashes
 # before a quote specially, so RAVEN takes only words that survive being
 # wrapped in double quotes unchanged.
+readonly windows_word_pattern='^[-A-Za-z0-9 _.,:/=+@\\]*$'
+windows_word_safe() {
+	[[ $1 =~ $windows_word_pattern ]] && [[ $1 != *'\' ]]
+}
 if [ "$host" = raven-win ]; then
-	readonly windows_word_pattern='^[-A-Za-z0-9 _.,:/=+@\\]*$'
 	for argument in "${arguments[@]}"; do
-		if [[ ! $argument =~ $windows_word_pattern ]] || [[ $argument == *'\' ]]; then
+		windows_word_safe "$argument" ||
 			fail "argument '$argument' cannot be passed through cmd.exe unchanged; nothing run"
-		fi
 	done
+fi
+for env_word in "${env_words[@]}"; do
+	env_name="${env_word%%=*}"
+	[ "$env_name" != "$env_word" ] || fail "--env '$env_word' is not NAME=VALUE; nothing run"
+	[[ $env_name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || fail "--env name '$env_name' is not a variable name; nothing run"
+	case "$env_name" in
+	MIR_TEST_DATA | MIR_TEST_TMP | QEMU_LD_PREFIX) fail "--env may not set $env_name, which run-on sets itself; nothing run" ;;
+	esac
+	if [ "$host" = raven-win ]; then
+		windows_word_safe "$env_word" || fail "--env '$env_word' cannot be passed through cmd.exe unchanged; nothing run"
+	fi
+done
+if [ "$host" = emu-aarch64 ]; then
+	loader_prefix="$yard/seed/sysroots/linux-arm64"
+	[ -d "$loader_prefix" ] || fail "no AArch64 sysroot at $loader_prefix (the seed is not installed); nothing run"
+fi
+
+# Every run is a job of slot. MIR_KEEP and TMPDIR reach the job; the
+# arguments are passed again unchanged.
+if [ -z "${MIR_SLOT:-}" ]; then
+	self="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/$(basename -- "${BASH_SOURCE[0]}")"
+	export MIR_PASS="${MIR_PASS:+$MIR_PASS }MIR_KEEP TMPDIR"
+	trap - EXIT
+	exec "$yard/bin/slot" -- "$self" "${original_arguments[@]}"
 fi
 
 digest="$(sha256sum <"$program_file")" || fail "could not hash $program_file; nothing run"
 digest="${digest%% *}"
 [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail "sha256sum gave '$digest' for $program_file; nothing run"
 
+# Fills directory $1 with the program, the inputs, data/ and an empty tmp/.
+stage_into() {
+	local into="$1" i
+	cp -- "$program_file" "$into/$staged_name" || fail "could not copy the program into $into"
+	chmod u+x -- "$into/$staged_name" || fail "could not mark $into/$staged_name executable"
+	for input_file in "${input_files[@]}"; do
+		cp -- "$input_file" "$into/" || fail "could not copy $input_file into $into"
+	done
+	mkdir -p -- "$into/data" "$into/tmp" || fail "could not make data/ and tmp/ in $into"
+	for ((i = 0; i < ${#data_relative[@]}; i += 1)); do
+		mkdir -p -- "$(dirname -- "$into/data/${data_relative[i]}")" &&
+			cp -- "${data_sources[i]}" "$into/data/${data_relative[i]}" ||
+			fail "could not copy ${data_sources[i]} into $into/data"
+	done
+}
+
+# A remote run is staged here first and copied over as a whole.
+stage_locally() {
+	local_stage="$(mktemp -d "${TMPDIR:-/tmp}/mir-run-stage.XXXXXX")" || fail "could not make a staging folder; nothing run"
+	stage_into "$local_stage"
+}
+
 case "$host" in
 emu-aarch64)
-	loader_prefix="$yard/seed/sysroots/linux-arm64"
-	[ -d "$loader_prefix" ] || fail "no AArch64 sysroot at $loader_prefix (the seed is not installed); nothing run"
 	stage_root="${TMPDIR:-/tmp}/mir-run"
 	mkdir -p -- "$stage_root" || fail "could not create $stage_root; nothing run"
 	mkdir -- "$stage_root/$digest" ||
 		fail "$stage_root/$digest exists (a run of this program is in progress or was kept); nothing run"
 	staged_host=emu-aarch64
 	staged_dir="$stage_root/$digest"
-	cp -- "$program_file" "$staged_dir/$staged_name" || fail "could not copy the program into $staged_dir"
-	chmod u+x -- "$staged_dir/$staged_name" || fail "could not mark $staged_dir/$staged_name executable"
-	for input_file in "${input_files[@]}"; do
-		cp -- "$input_file" "$staged_dir/" || fail "could not copy $input_file into $staged_dir"
-	done
-	export QEMU_LD_PREFIX="$loader_prefix"
+	stage_into "$staged_dir"
 	status=0
-	if [ -n "${MIR_SLOT:-}" ]; then
-		# Already inside a slot: the caller's slot covers this run.
-		(cd -- "$staged_dir" && exec /usr/bin/qemu-aarch64 "./$staged_name" "${arguments[@]}") || status=$?
-	else
-		(cd -- "$staged_dir" && exec "$yard/bin/slot" -- /usr/bin/qemu-aarch64 "./$staged_name" "${arguments[@]}") ||
-			status=$?
-	fi
+	(
+		cd -- "$staged_dir"
+		export QEMU_LD_PREFIX="$loader_prefix"
+		export MIR_TEST_DATA="$staged_dir/data"
+		export MIR_TEST_TMP="$staged_dir/tmp"
+		exec /usr/bin/env "${env_words[@]}" /usr/bin/qemu-aarch64 "./$staged_name" "${arguments[@]}"
+	) || status=$?
 	exit "$status"
 	;;
 m4mini)
 	remote_dir="/tmp/mir-run/$digest"
+	stage_locally
 	ssh "${ssh_options[@]}" m4mini "mkdir -p /tmp/mir-run && mkdir $(quote_posix "$remote_dir")" </dev/null ||
 		fail "could not create m4mini:$remote_dir (it exists if a run of this program is in progress or was kept); nothing run"
 	staged_host=m4mini
 	staged_dir="$remote_dir"
-	scp -q "${ssh_options[@]}" -- "$program_file" "m4mini:$remote_dir/$staged_name" </dev/null ||
-		fail "could not copy the program to m4mini:$remote_dir"
-	if [ "${#input_files[@]}" -gt 0 ]; then
-		scp -q "${ssh_options[@]}" -- "${input_files[@]}" "m4mini:$remote_dir/" </dev/null ||
-			fail "could not copy the inputs to m4mini:$remote_dir"
-	fi
-	remote_command="cd $(quote_posix "$remote_dir") && chmod u+x $(quote_posix "./$staged_name") && exec $(quote_posix "./$staged_name")"
+	scp -r -q "${ssh_options[@]}" -- "$local_stage"/* "m4mini:$remote_dir/" </dev/null ||
+		fail "could not copy the run directory to m4mini:$remote_dir"
+	remote_command="cd $(quote_posix "$remote_dir") && chmod u+x $(quote_posix "./$staged_name") && exec env"
+	remote_command+=" $(quote_posix "MIR_TEST_DATA=$remote_dir/data") $(quote_posix "MIR_TEST_TMP=$remote_dir/tmp")"
+	for env_word in "${env_words[@]}"; do
+		remote_command+=" $(quote_posix "$env_word")"
+	done
+	remote_command+=" $(quote_posix "./$staged_name")"
 	for argument in "${arguments[@]}"; do
 		remote_command+=" $(quote_posix "$argument")"
 	done
@@ -200,18 +296,19 @@ raven-win)
 	remote_dir="$temp_dir\\mir-run\\$digest"
 	# scp addresses the same directory through the SFTP server as /C:/....
 	scp_dir="/${remote_dir//\\//}"
+	stage_locally
 	# cmd.exe's mkdir creates missing parents and fails when the directory exists.
 	ssh "${ssh_options[@]}" raven-win "mkdir \"$remote_dir\"" </dev/null ||
 		fail "could not create raven-win:$remote_dir (it exists if a run of this program is in progress or was kept); nothing run"
 	staged_host=raven-win
 	staged_dir="$remote_dir"
-	scp -q "${ssh_options[@]}" -- "$program_file" "raven-win:$scp_dir/$staged_name" </dev/null ||
-		fail "could not copy the program to raven-win:$remote_dir"
-	if [ "${#input_files[@]}" -gt 0 ]; then
-		scp -q "${ssh_options[@]}" -- "${input_files[@]}" "raven-win:$scp_dir/" </dev/null ||
-			fail "could not copy the inputs to raven-win:$remote_dir"
-	fi
-	remote_command="cd /d \"$remote_dir\" && \"$remote_dir\\$staged_name\""
+	scp -r -q "${ssh_options[@]}" -- "$local_stage"/* "raven-win:$scp_dir/" </dev/null ||
+		fail "could not copy the run directory to raven-win:$remote_dir"
+	remote_command="cd /d \"$remote_dir\" && set \"MIR_TEST_DATA=$remote_dir\\data\" && set \"MIR_TEST_TMP=$remote_dir\\tmp\""
+	for env_word in "${env_words[@]}"; do
+		remote_command+=" && set \"$env_word\""
+	done
+	remote_command+=" && \"$remote_dir\\$staged_name\""
 	for argument in "${arguments[@]}"; do
 		remote_command+=" \"$argument\""
 	done
