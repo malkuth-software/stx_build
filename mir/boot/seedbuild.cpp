@@ -3711,29 +3711,176 @@ Bytes generate_store_directory(State& state, const Record& record) {
     return path;
 }
 
-// The language words of the MIR dialect and of C, in one place. They change
-// when MIR's sources use libc++. `-nostdinc++` applies to Linux and macOS
-// targets only; on Windows targets it is an unused argument.
-const char* const cpp_language_words[] = {"-std=c++20", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
-                                          "-nostdinc", "-nostdinc++", "-ffp-contract=off", "-fno-fast-math",
-                                          "-fvisibility=hidden"};
-const char* const c_language_words[] = {"-std=c11", "-nostdinc", "-ffp-contract=off", "-fno-fast-math",
-                                        "-fvisibility=hidden"};
-const char* const asm_language_words[] = {"-nostdinc"};
-const char* const sanitize_words[] = {"-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                                      "-DMIR_SANITIZE=1"};
-constexpr u32 cpp_language_count = sizeof(cpp_language_words) / sizeof(cpp_language_words[0]);
-constexpr u32 c_language_count = sizeof(c_language_words) / sizeof(c_language_words[0]);
-constexpr u32 asm_language_count = sizeof(asm_language_words) / sizeof(asm_language_words[0]);
-constexpr u32 sanitize_count = sizeof(sanitize_words) / sizeof(sanitize_words[0]);
+// The policy table: the one place compile words come from (MANIFEST.md 3.3;
+// the Coordinator's ruling 2 of 2026-12-24). Each row is keyed on the slots
+// it reads, every key a set of the values it admits: the manifest's kind
+// (mir-program, package), its `rules` (ordinary, house), its `exceptions`
+// (true, false), the request's `instrument` (none, address_undefined, thread,
+// profile), the source's language by its extension (C++, C, assembly through
+// the preprocessor), and the target's system and architecture. A command
+// takes, phase by phase and in the order of the rows, the words of every row
+// that admits its query; between the phases stand the lock's words, as
+// compile_words states. Unpreprocessed assembly takes no row.
+//
+// The mir-program rows are the dialect words seedbuild has always given, so
+// that MIR's own commands are unchanged byte for byte. The package rows under
+// `house` are STXlib's build at 0b2c5d50, transcribed from its CMakeLists.txt
+// (lines cited per row). Strict arithmetic is MIR's rule for every compile of
+// every kind under any `rules`; the frame pointer follows `instrument` and
+// the target. The table changes when MIR's sources use libc++. It becomes a
+// people-edited table in the manifest's TOML subset when the reader exists;
+// MIR.Driver inherits it.
 
-void push_words(Vec<Bytes>& words, const char* const* list, u32 count, bool skip_nostdinc_cxx) {
-    for (u32 i = 0; i < count; i += 1) {
-        Bytes word = from_c(list[i]);
-        if (skip_nostdinc_cxx && same(word, literal("-nostdinc++"))) {
-            continue;
+enum class PolicyPhase : u8 { language, target, optimization, instrument };
+
+constexpr u8 policy_mir_program = 1;
+constexpr u8 policy_package = 2;
+constexpr u8 policy_any_kind = 3;
+constexpr u8 policy_ordinary = 1;
+constexpr u8 policy_house = 2;
+constexpr u8 policy_any_rules = 3;
+constexpr u8 policy_exceptions_on = 1;
+constexpr u8 policy_exceptions_off = 2;
+constexpr u8 policy_any_exceptions = 3;
+constexpr u8 policy_instrument_none = 1;
+constexpr u8 policy_address_undefined = 2;
+constexpr u8 policy_thread = 4;
+constexpr u8 policy_profile = 8;
+constexpr u8 policy_instrumented = 2 | 4 | 8;
+constexpr u8 policy_sanitized = 2 | 4;
+constexpr u8 policy_any_instrument = 15;
+constexpr u8 policy_cpp = 1;
+constexpr u8 policy_c = 2;
+constexpr u8 policy_asm = 4;
+constexpr u8 policy_c_family = 1 | 2;
+constexpr u8 policy_linux = 1;
+constexpr u8 policy_macos = 2;
+constexpr u8 policy_windows = 4;
+constexpr u8 policy_any_system = 7;
+constexpr u8 policy_x86_64 = 1;
+constexpr u8 policy_aarch64 = 2;
+constexpr u8 policy_any_architecture = 3;
+
+struct PolicyRow {
+    PolicyPhase phase;
+    u8 kinds;
+    u8 rules;
+    u8 exceptions;
+    u8 instruments;
+    u8 languages;
+    u8 systems;
+    u8 architectures;
+    const char* words;  // space-separated, in command order
+};
+
+const PolicyRow policy_rows[] = {
+    // mir-program: the dialect's language words, before strict arithmetic
+    {PolicyPhase::language, policy_mir_program, policy_any_rules, policy_any_exceptions, policy_any_instrument,
+     policy_cpp, policy_any_system, policy_any_architecture,
+     "-std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc"},
+    // -nostdinc++ is an unused argument for the Windows targets
+    {PolicyPhase::language, policy_mir_program, policy_any_rules, policy_any_exceptions, policy_any_instrument,
+     policy_cpp, policy_linux | policy_macos, policy_any_architecture, "-nostdinc++"},
+    {PolicyPhase::language, policy_mir_program, policy_any_rules, policy_any_exceptions, policy_any_instrument,
+     policy_c, policy_any_system, policy_any_architecture, "-std=c11 -nostdinc"},
+    {PolicyPhase::language, policy_mir_program, policy_any_rules, policy_any_exceptions, policy_any_instrument,
+     policy_asm, policy_any_system, policy_any_architecture, "-nostdinc"},
+    // packages: C++20 (CMakeLists.txt:10-12, :743, :1132, :1534) and C11
+    {PolicyPhase::language, policy_package, policy_any_rules, policy_any_exceptions, policy_any_instrument,
+     policy_cpp, policy_any_system, policy_any_architecture, "-std=c++20"},
+    {PolicyPhase::language, policy_package, policy_any_rules, policy_any_exceptions, policy_any_instrument,
+     policy_c, policy_any_system, policy_any_architecture, "-std=c11"},
+    // strict arithmetic: every C and C++ compile of every kind under any rules
+    // (in STXlib's build, CMakeLists.txt:300-310)
+    {PolicyPhase::language, policy_any_kind, policy_any_rules, policy_any_exceptions, policy_any_instrument,
+     policy_c_family, policy_any_system, policy_any_architecture, "-ffp-contract=off -fno-fast-math"},
+    // mir-program: hidden visibility, the dialect's last language word
+    {PolicyPhase::language, policy_mir_program, policy_any_rules, policy_any_exceptions, policy_any_instrument,
+     policy_c_family, policy_any_system, policy_any_architecture, "-fvisibility=hidden"},
+    // house: -fno-math-errno (:309), -fstack-protector-strong (:321-323), the
+    // warning set as warnings (:274, :289) with thread-safety (:289) and
+    // dangling (:298) as errors, hidden visibility (:782-785, :1167-1170,
+    // :1536-1539)
+    {PolicyPhase::language, policy_package, policy_house, policy_any_exceptions, policy_any_instrument,
+     policy_c_family, policy_any_system, policy_any_architecture,
+     "-fno-math-errno -fstack-protector-strong -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wthread-safety "
+     "-Werror=thread-safety -Werror=dangling -fvisibility=hidden"},
+    // house: hidden inlines (VISIBILITY_INLINES_HIDDEN, :784, :1169, :1538), C++ only
+    {PolicyPhase::language, policy_package, policy_house, policy_any_exceptions, policy_any_instrument,
+     policy_cpp, policy_any_system, policy_any_architecture, "-fvisibility-inlines-hidden"},
+    // house: position-independent code (POSITION_INDEPENDENT_CODE, :785,
+    // :1170, :1539), which CMake spells for ELF and Mach-O targets only
+    {PolicyPhase::language, policy_package, policy_house, policy_any_exceptions, policy_any_instrument,
+     policy_c_family, policy_linux | policy_macos, policy_any_architecture, "-fPIC"},
+    // packages built without exceptions (:391-394, :755, :1138, :1535)
+    {PolicyPhase::language, policy_package, policy_any_rules, policy_exceptions_off, policy_any_instrument,
+     policy_cpp, policy_any_system, policy_any_architecture, "-fno-exceptions"},
+    // x18 reserved on every AArch64 target (plan rule 6)
+    {PolicyPhase::target, policy_any_kind, policy_any_rules, policy_any_exceptions, policy_any_instrument,
+     policy_c_family, policy_any_system, policy_aarch64, "-ffixed-x18"},
+    // packages: the frame pointer under instrumentation (:1139-1145, shadow
+    // builds) and on Windows arm64 (:397-419)
+    {PolicyPhase::target, policy_package, policy_any_rules, policy_any_exceptions, policy_instrumented,
+     policy_c_family, policy_any_system, policy_any_architecture, "-fno-omit-frame-pointer"},
+    {PolicyPhase::target, policy_package, policy_any_rules, policy_any_exceptions, policy_instrument_none,
+     policy_c_family, policy_windows, policy_aarch64, "-fno-omit-frame-pointer"},
+    // optimization: the release and sanitize profiles
+    {PolicyPhase::optimization, policy_any_kind, policy_any_rules, policy_any_exceptions,
+     policy_instrument_none | policy_profile, policy_c_family, policy_any_system, policy_any_architecture, "-O2"},
+    {PolicyPhase::optimization, policy_any_kind, policy_any_rules, policy_any_exceptions, policy_sanitized,
+     policy_c_family, policy_any_system, policy_any_architecture, "-O1 -g"},
+    // instrumentation
+    {PolicyPhase::instrument, policy_any_kind, policy_any_rules, policy_any_exceptions, policy_address_undefined,
+     policy_c_family, policy_any_system, policy_any_architecture,
+     "-fsanitize=address,undefined -fno-sanitize-recover=all"},
+    {PolicyPhase::instrument, policy_any_kind, policy_any_rules, policy_any_exceptions, policy_thread,
+     policy_c_family, policy_any_system, policy_any_architecture, "-fsanitize=thread"},
+    {PolicyPhase::instrument, policy_mir_program, policy_any_rules, policy_any_exceptions, policy_sanitized,
+     policy_c_family | policy_asm, policy_any_system, policy_any_architecture, "-DMIR_SANITIZE=1"},
+};
+constexpr u32 policy_row_count = sizeof(policy_rows) / sizeof(policy_rows[0]);
+
+// One compile's place in the table: a single value of each key.
+struct PolicyQuery {
+    u8 kind;
+    u8 rules;
+    u8 exceptions;
+    u8 instrument;
+    u8 language;
+    u32 target;
+};
+
+u8 policy_system_of(u32 target) {
+    Os os = target_rows[target].os;
+    if (os == Os::os_linux) {
+        return policy_linux;
+    }
+    if (os == Os::os_macos) {
+        return policy_macos;
+    }
+    return policy_windows;
+}
+
+u8 policy_architecture_of(u32 target) {
+    u8 architecture = target_rows[target].arch == Arch::arch_aarch64 ? policy_aarch64 : policy_x86_64;
+    return architecture;
+}
+
+bool policy_row_admits(const PolicyRow& row, const PolicyQuery& query) {
+    bool admits = (row.kinds & query.kind) != 0 && (row.rules & query.rules) != 0 &&
+                  (row.exceptions & query.exceptions) != 0 && (row.instruments & query.instrument) != 0 &&
+                  (row.languages & query.language) != 0 && (row.systems & policy_system_of(query.target)) != 0 &&
+                  (row.architectures & policy_architecture_of(query.target)) != 0;
+    return admits;
+}
+
+// Appends the words of one phase for one query, in the order of the rows.
+void policy_words(const PolicyQuery& query, PolicyPhase phase, Vec<Bytes>& words) {
+    for (u32 r = 0; r < policy_row_count; r += 1) {
+        const PolicyRow& row = policy_rows[r];
+        if (row.phase == phase && policy_row_admits(row, query)) {
+            split_words(from_c(row.words), words);
         }
-        vec_push(words, word);
     }
 }
 
@@ -3743,9 +3890,13 @@ void push_all(Vec<Bytes>& words, const Vec<Bytes>& more) {
     }
 }
 
-// The compile words for one source after the driver (section 3.3). `view`
-// replaces @VIEW@ in the placement words; an empty `view` leaves @VIEW@, the
-// spelling the object key covers.
+// The compile words for one source of a mir-program manifest after the driver
+// (section 3.3): the lock's compile words; the policy's language words; the
+// lock's warning words; the policy's target and optimization words; the
+// lock's placement words (C and C++ only), `view` replacing @VIEW@ in them,
+// an empty `view` leaving @VIEW@, the spelling the object key covers; the
+// policy's instrumentation words; then the view, the dependency file, the
+// source and the object.
 void compile_words(const Tree& tree, FileRole role, Bytes name, Bytes view, Vec<Bytes>& words) {
     const Lock& lock = *tree.lock;
     const TargetWords& target = lock.targets[tree.target];
@@ -3758,29 +3909,23 @@ void compile_words(const Tree& tree, FileRole role, Bytes name, Bytes view, Vec<
         vec_push(words, object);
         return;
     }
-    if (role == FileRole::compile_asm) {
-        push_words(words, asm_language_words, asm_language_count, false);
-        push_all(words, lock.warnings);
-        if (tree.sanitize) {
-            vec_push(words, literal("-DMIR_SANITIZE=1"));
-        }
-    } else {
-        bool windows = target_rows[tree.target].os == Os::os_windows;
-        if (role == FileRole::compile_cpp) {
-            push_words(words, cpp_language_words, cpp_language_count, windows);
-        } else {
-            push_words(words, c_language_words, c_language_count, false);
-        }
-        push_all(words, lock.warnings);
-        if (target_rows[tree.target].arch == Arch::arch_aarch64) {
-            vec_push(words, literal("-ffixed-x18"));
-        }
-        if (tree.sanitize) {
-            vec_push(words, literal("-O1"));
-            vec_push(words, literal("-g"));
-        } else {
-            vec_push(words, literal("-O2"));
-        }
+    PolicyQuery query = {};
+    query.kind = policy_mir_program;
+    query.rules = policy_ordinary;
+    query.exceptions = policy_exceptions_off;
+    query.instrument = tree.sanitize ? policy_address_undefined : policy_instrument_none;
+    query.language = policy_cpp;
+    if (role == FileRole::compile_c) {
+        query.language = policy_c;
+    } else if (role == FileRole::compile_asm) {
+        query.language = policy_asm;
+    }
+    query.target = tree.target;
+    policy_words(query, PolicyPhase::language, words);
+    push_all(words, lock.warnings);
+    policy_words(query, PolicyPhase::target, words);
+    policy_words(query, PolicyPhase::optimization, words);
+    if (role != FileRole::compile_asm) {
         for (u32 i = 0; i < lock.placement.count; i += 1) {
             Bytes word = lock.placement.data[i];
             if (view.count > 0) {
@@ -3788,10 +3933,8 @@ void compile_words(const Tree& tree, FileRole role, Bytes name, Bytes view, Vec<
             }
             vec_push(words, word);
         }
-        if (tree.sanitize) {
-            push_words(words, sanitize_words, sanitize_count, false);
-        }
     }
+    policy_words(query, PolicyPhase::instrument, words);
     vec_push(words, literal("-I"));
     vec_push(words, literal("include"));
     vec_push(words, literal("-MD"));
@@ -5322,6 +5465,83 @@ int command_epochs(State& state) {
     return 0;
 }
 
+// `seedbuild policy`: the policy table's words for one query, one line per
+// phase, for tests and inspection. Every key is required:
+//   seedbuild policy --kind mir-program|package --rules ordinary|house
+//     --exceptions true|false --instrument none|address_undefined|thread|profile
+//     --language cpp|c|asm --target <arch>-<os>
+bool policy_value(Bytes word, const char* const* names, const u8* values, u32 count, u8& value) {
+    for (u32 i = 0; i < count; i += 1) {
+        if (same(word, from_c(names[i]))) {
+            value = values[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+int command_policy(int count, char** arguments) {
+    const char* const kind_names[2] = {"mir-program", "package"};
+    const u8 kind_values[2] = {policy_mir_program, policy_package};
+    const char* const rules_names[2] = {"ordinary", "house"};
+    const u8 rules_values[2] = {policy_ordinary, policy_house};
+    const char* const exceptions_names[2] = {"true", "false"};
+    const u8 exceptions_values[2] = {policy_exceptions_on, policy_exceptions_off};
+    const char* const instrument_names[4] = {"none", "address_undefined", "thread", "profile"};
+    const u8 instrument_values[4] = {policy_instrument_none, policy_address_undefined, policy_thread, policy_profile};
+    const char* const language_names[3] = {"cpp", "c", "asm"};
+    const u8 language_values[3] = {policy_cpp, policy_c, policy_asm};
+    PolicyQuery query = {};
+    query.target = no_index;
+    u32 given = 0;
+    bool valid = true;
+    for (int i = 2; i + 1 < count && valid; i += 2) {
+        Bytes key = from_c(arguments[i]);
+        Bytes value = from_c(arguments[i + 1]);
+        if (same(key, literal("--kind"))) {
+            valid = policy_value(value, kind_names, kind_values, 2, query.kind);
+        } else if (same(key, literal("--rules"))) {
+            valid = policy_value(value, rules_names, rules_values, 2, query.rules);
+        } else if (same(key, literal("--exceptions"))) {
+            valid = policy_value(value, exceptions_names, exceptions_values, 2, query.exceptions);
+        } else if (same(key, literal("--instrument"))) {
+            valid = policy_value(value, instrument_names, instrument_values, 4, query.instrument);
+        } else if (same(key, literal("--language"))) {
+            valid = policy_value(value, language_names, language_values, 3, query.language);
+        } else if (same(key, literal("--target"))) {
+            query.target = target_number(value);
+            valid = query.target != no_index;
+        } else {
+            valid = false;
+        }
+        given += 1;
+    }
+    bool complete = query.kind != 0 && query.rules != 0 && query.exceptions != 0 && query.instrument != 0 &&
+                    query.language != 0 && query.target != no_index;
+    if (!valid || !complete || given != 6 || count != 14) {
+        emit_error(literal("usage: seedbuild policy --kind mir-program|package --rules ordinary|house "
+                           "--exceptions true|false --instrument none|address_undefined|thread|profile "
+                           "--language cpp|c|asm --target <arch>-<os>\n"));
+        return 2;
+    }
+    const PolicyPhase phases[4] = {PolicyPhase::language, PolicyPhase::target, PolicyPhase::optimization,
+                                   PolicyPhase::instrument};
+    const char* const phase_names[4] = {"language", "target", "optimization", "instrument"};
+    for (u32 p = 0; p < 4; p += 1) {
+        Vec<Bytes> words = {};
+        policy_words(query, phases[p], words);
+        Text line = {};
+        add(line, from_c(phase_names[p]));
+        for (u32 w = 0; w < words.count; w += 1) {
+            add(line, " ");
+            add(line, words.data[w]);
+        }
+        add(line, "\n");
+        emit_text(line);
+    }
+    return 0;
+}
+
 // ============================================================================
 // The command line.
 
@@ -5334,7 +5554,8 @@ void print_usage() {
         "       seedbuild epochs <program>... [options]\n"
         "options: --target <x86_64-linux|aarch64-linux|x86_64-macos|aarch64-macos|x86_64-windows|aarch64-windows>\n"
         "         --jobs <n> --sanitize --clean --out <OUT> --root <R> --parents <P> --parents-from-root\n"
-        "         --compiler <lock> --table <file> (tests of seedbuild only)\n"));
+        "         --compiler <lock> --table <file> (tests of seedbuild only)\n"
+        "       seedbuild policy --kind K --rules R --exceptions E --instrument I --language L --target T\n"));
 }
 
 bool parse_decimal(Bytes text, u32& value) {
@@ -5483,6 +5704,9 @@ bool read_locks(State& state, Bytes here) {
 int run(State& state, int count, char** arguments) {
     state.words = take_array<Bytes>(usize(line_limit) + 1);
     state.read_buffer = take_array<u8>(read_buffer_bytes);
+    if (count >= 2 && same(from_c(arguments[1]), literal("policy"))) {
+        return command_policy(count, arguments);
+    }
     if (!parse_options(state, count, arguments)) {
         print_usage();
         return 2;
