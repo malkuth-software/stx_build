@@ -1,29 +1,34 @@
-"""The shared vocabulary of the corpus harness: places, line records, digests and the store.
+"""The shared vocabulary of the corpus harness: places, line records, digests, the store, the
+seed's command words, stored commands and depfiles.
 
-Runs on the build host only, under `python3 -I`, with the standard library alone. assemble.py,
-oracle.py and lock.py import this file from their own directory (the one entry -I leaves out of
-sys.path, which each of them puts back explicitly and alone).
+Runs on the build host only, under `python3 -I`, with the standard library alone (and the host's
+/usr/bin/zstd). assemble.py, record.py, oracle.py and lock.py import this file from their own
+directory, the one entry -I leaves out of sys.path, which each of them puts back explicitly and
+alone; install.sh copies the four files together into $MIR_YARD/bin/corpus/.
 
 Places (all under the yard, $MIR_YARD, default ~/mir):
-  seed/                        the pinned seed (mir/boot/SEED.md); read only
+  seed/                        the pinned seed (mir/boot/SEED.md) with its seed.lock; read only
+  bin/corpus/                  the installed copy of this harness (install.sh)
   corpus/work/<repo>/          a clone of the repository at its pin, checked out detached
-  corpus/configure/<repo>/<config>/   the configured build tree of one configuration
-  corpus/provide/<repo>/<config>/     what a consumer configuration needs from a built provider
-  corpus/store/<aa>/<sha256>   every stored file, by content (aa: the digest's first two hex digits)
+  corpus/work/bin/             the wrappers assemble.py writes (record-ar, clang-scan-deps)
+  corpus/build/<repo>/<config>/      the full build of one configuration, with its record file
+  corpus/provide/<repo>/<config>/    what a consumer configuration needs from a provider
+  corpus/store/<aa>/<sha256>.zst     every stored file, zstd-compressed, named by the SHA-256 of
+                               its uncompressed bytes (aa: the digest's first two hex digits)
   corpus/index/                the records assemble.py has established, which lock.py joins
-  corpus/answers/<kind>/<key>  the oracle's answers (mir/boot/CORPUS.md)
+  corpus/answers/<kind>/<key>  the oracle's answer records (mir/boot/CORPUS.md)
 
 Line records: UTF-8 text, one record per line, words separated by single spaces. A word is
 escaped so that it holds no space, tab, newline or carriage return: backslash is written `\\\\`,
-space `\\s`, tab `\\t`, newline `\\n`, carriage return `\\r`, and the empty word `\\e`. Words are
-bytes on the way in; a word that is not UTF-8 is refused (a named failure), since every record
-file is UTF-8.
+space `\\s`, tab `\\t`, newline `\\n`, carriage return `\\r`, and the empty word `\\e`. A word that
+is not UTF-8 is refused (a named failure), since every record file is UTF-8.
 """
 from __future__ import annotations
 
 import hashlib
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import typing
@@ -58,13 +63,17 @@ class Places:
         self.yard: Path = yard
         self.seed: Path = yard / 'seed'
         self.slot: Path = yard / 'bin' / 'slot'
+        self.run_on: Path = yard / 'bin' / 'run-on'
+        self.installed: Path = yard / 'bin' / 'corpus'
         self.corpus: Path = yard / 'corpus'
         self.work: Path = self.corpus / 'work'
-        self.configure: Path = self.corpus / 'configure'
+        self.wrappers: Path = self.work / 'bin'
+        self.builds: Path = self.corpus / 'build'
         self.provide: Path = self.corpus / 'provide'
         self.store: Path = self.corpus / 'store'
         self.index: Path = self.corpus / 'index'
         self.answers: Path = self.corpus / 'answers'
+        self.scratch: Path = self.corpus / 'tmp'
         self.harness: Path = Path(__file__).resolve().parent
         self.pins: Path = self.harness / 'pins'
         self.configs: Path = self.harness / 'configs'
@@ -75,7 +84,10 @@ class Places:
         return self.work / repo
 
     def build_tree(self, repo: str, config: str) -> Path:
-        return self.configure / repo / config
+        return self.builds / repo / config
+
+    def record_file(self, repo: str, config: str) -> Path:
+        return self.build_tree(repo, config) / 'record'
 
     def units_index(self, repo: str, config: str) -> Path:
         return self.index / 'units' / repo / (config + '.units')
@@ -85,13 +97,15 @@ class Places:
 
 
 def default_places(seed_lock_argument: str) -> Places:
-    """The yard from $MIR_YARD (default ~/mir); seed.lock beside this harness unless named."""
+    """The yard from $MIR_YARD (default ~/mir); seed.lock is the installed seed's own
+    ($MIR_YARD/seed/seed.lock, which mir/boot/seed.lock commits) unless named."""
     yard_text: str = os.environ.get('MIR_YARD', '')
     yard: Path = Path(yard_text) if yard_text else Path.home() / 'mir'
-    seed_lock: Path = Path(__file__).resolve().parent.parent / 'seed.lock'
+    yard = yard.resolve()
+    seed_lock: Path = yard / 'seed' / 'seed.lock'
     if seed_lock_argument:
         seed_lock = Path(seed_lock_argument)
-    places: Places = Places(yard.resolve(), seed_lock)
+    places: Places = Places(yard, seed_lock)
     return places
 
 
@@ -203,12 +217,28 @@ def write_records(path: Path, lines: list[bytes]) -> None:
     write_atomically(path, data)
 
 
+def append_records(path: Path, lines: list[bytes]) -> None:
+    """Appends lines to a record file shared by concurrent writers: opened with O_APPEND and
+    written with one write call, so that a group of lines is never interleaved with another's."""
+    data: bytes = b'\n'.join(lines) + b'\n'
+    handle: int = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        written: int = os.write(handle, data)
+        if written != len(data):
+            fail('a short write to ' + str(path) + ': ' + str(written) + ' of ' + str(len(data)) + ' bytes')
+    finally:
+        os.close(handle)
+
+
 def word_text(word: bytes) -> str:
     return word.decode('utf-8')
 
 
 # ---------------------------------------------------------------------------------------------
 # Digests and the store
+
+ZSTD: str = '/usr/bin/zstd'
+
 
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -220,19 +250,46 @@ def joined_digest(fields: list[bytes]) -> str:
 
 
 class StoredFile:
-    """One file placed in the store: its digest and size in bytes."""
+    """One file placed in the store: the digest and size of its uncompressed bytes."""
 
     def __init__(self, digest: str, size: int) -> None:
         self.digest: str = digest
         self.size: int = size
 
 
+def stored_path(places: Places, digest: str) -> Path:
+    return places.store / digest[0:2] / (digest + '.zst')
+
+
+def compress(data: bytes) -> bytes:
+    completed: subprocess.CompletedProcess[bytes] = subprocess.run(
+        [ZSTD, '-19', '--long', '-q', '-c'], input=data, capture_output=True, check=False)
+    if completed.returncode != 0:
+        fail('zstd failed to compress: ' + completed.stderr.decode('utf-8', 'replace').strip())
+    return completed.stdout
+
+
+def load_stored(places: Places, digest: str) -> bytes:
+    """The uncompressed bytes of a stored file, checked against its digest."""
+    path: Path = stored_path(places, digest)
+    if not path.is_file():
+        fail('the stored file ' + digest + ' is absent from the store')
+    completed: subprocess.CompletedProcess[bytes] = subprocess.run(
+        [ZSTD, '-d', '--long', '-q', '-c', str(path)], capture_output=True, check=False)
+    if completed.returncode != 0:
+        fail('zstd failed to decompress ' + str(path) + ': ' + completed.stderr.decode('utf-8', 'replace').strip())
+    if sha256_hex(completed.stdout) != digest:
+        fail('the stored file ' + str(path) + ' does not hold the bytes its name digests')
+    return completed.stdout
+
+
 def store_bytes(places: Places, data: bytes) -> StoredFile:
-    """Places data in the store under its SHA-256 unless already there; returns digest and size."""
+    """Places data in the store, compressed, under the SHA-256 of its uncompressed bytes unless
+    already there; returns digest and uncompressed size."""
     digest: str = sha256_hex(data)
-    target: Path = places.store / digest[0:2] / digest
+    target: Path = stored_path(places, digest)
     if not target.is_file():
-        write_atomically(target, data)
+        write_atomically(target, compress(data))
         os.chmod(target, 0o444)
     stored: StoredFile = StoredFile(digest, len(data))
     return stored
@@ -244,45 +301,71 @@ def store_file(places: Places, path: Path) -> StoredFile:
     return stored
 
 
-def stored_path(places: Places, digest: str) -> Path:
-    return places.store / digest[0:2] / digest
+def file_record(stored: StoredFile, origin: str, path: str) -> bytes:
+    return record_line(['file', stored.digest, str(stored.size), origin, path])
 
 
-def argument_file(argv: list[str]) -> bytes:
-    """A unit's argument vector as it is stored: one escaped argument per line, each ending in a
-    newline (an empty vector is an empty file)."""
-    lines: list[bytes] = []
+# ---------------------------------------------------------------------------------------------
+# Stored commands
+
+class StoredCommand:
+    """A command as the corpus stores it: its working directory and argument vector, both with
+    corpus paths tokenized."""
+
+    def __init__(self, cwd: str, argv: list[str]) -> None:
+        self.cwd: str = cwd
+        self.argv: list[str] = argv
+
+
+def command_file(command: StoredCommand) -> bytes:
+    """The stored form of a command: the working directory on the first line, then one argument
+    per line, each escaped as a record word and ending in a newline."""
+    lines: list[bytes] = [escape_word(to_bytes(command.cwd)) + b'\n']
     argument: str
-    for argument in argv:
+    for argument in command.argv:
         lines.append(escape_word(to_bytes(argument)) + b'\n')
     data: bytes = b''.join(lines)
     return data
 
 
-def read_argument_file(places: Places, digest: str) -> list[str]:
-    path: Path = stored_path(places, digest)
-    if not path.is_file():
-        fail('the stored argument vector ' + digest + ' is absent from the store')
+def read_command(places: Places, digest: str) -> StoredCommand:
+    data: bytes = load_stored(places, digest)
+    lines: list[bytes] = data.split(b'\n')
+    if not lines or not lines[0]:
+        fail('the stored command ' + digest + ' has no working directory')
     argv: list[str] = []
     line: bytes
-    for line in path.read_bytes().split(b'\n'):
+    for line in lines[1:]:
         if line:
             argv.append(os.fsdecode(unescape_word(line)))
-    return argv
+    command: StoredCommand = StoredCommand(os.fsdecode(unescape_word(lines[0])), argv)
+    return command
 
 
-def file_record(stored: StoredFile, origin: str, path: str) -> bytes:
-    return record_line(['file', stored.digest, str(stored.size), origin, path])
+def command_identity(fields: list[str], command: StoredCommand) -> str:
+    """SHA-256 of the fields, the working directory and every argument, joined by NUL."""
+    parts: list[bytes] = []
+    field: str
+    for field in fields:
+        parts.append(to_bytes(field))
+    parts.append(to_bytes(command.cwd))
+    argument: str
+    for argument in command.argv:
+        parts.append(to_bytes(argument))
+    identity: str = joined_digest(parts)
+    return identity
 
 
 # ---------------------------------------------------------------------------------------------
 # seed.lock
 
 SEED_WORD_KINDS: tuple[str, ...] = ('compile', 'link', 'compile-cxx', 'link-cxx', 'link-sanitize')
+TARGETS: tuple[str, ...] = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x86_64-windows',
+                            'aarch64-windows')
 
 
 class SeedLock:
-    """What the harness takes from mir/boot/seed.lock: its identity and the command words,
+    """What the harness takes from seed.lock: its identity and the command words,
     words[kind][target] for the kinds of SEED_WORD_KINDS (mir/boot/SEED.md, "The command words")."""
 
     def __init__(self, identity: str, words: dict[str, dict[str, list[str]]]) -> None:
@@ -296,13 +379,29 @@ class SeedLock:
             fail('seed.lock has no ' + kind + ' ' + target + ' record')
         return found
 
+    def optional_words(self, kind: str, target: str) -> list[str]:
+        """The words of one record, or none where seed.lock has no such record for the target
+        (the C++ runtime words exist for the Linux targets only)."""
+        found: list[str] | None = self.words[kind].get(target)
+        if found is None:
+            return []
+        return found
+
+    def triple(self, target: str) -> str:
+        """The target triple the `compile` record names with --target=."""
+        word: str
+        for word in self.command_words('compile', target):
+            if word.startswith('--target='):
+                return word[len('--target='):]
+        fail('seed.lock compile ' + target + ' names no --target')
+
 
 def read_seed_lock(path: Path) -> SeedLock:
     """Reads the command-word records and the final `identity`. seed.lock's words carry no
     escapes and every path is absolute under the seed (mir/boot/SEED.md), so a record is split on
     single spaces and its words are taken as they are."""
     if not path.is_file():
-        fail('no seed.lock at ' + str(path) + ' (mir/boot/seed.lock, written by the seed module)')
+        fail('no seed.lock at ' + str(path) + ' (the installed seed keeps its own; mir/boot/SEED.md)')
     identity: str = ''
     words_by_kind: dict[str, dict[str, list[str]]] = {}
     kind: str
@@ -359,12 +458,13 @@ def lowest_priority() -> None:
 # Paths in commands
 
 class PathTokens:
-    """The absolute roots replaced by fixed tokens in a unit's command, longest root first, so
-    that a unit's identity does not depend on where the yard lies.
+    """The absolute roots replaced by fixed tokens in a recorded command or path, so that an
+    identity does not depend on where the yard lies.
 
-    @BUILD@ is the unit's configure tree, @REPO@ its repository's work tree, @WORK@ the folder of
-    every work tree (another repository's tree is @WORK@/<repo>), @CORPUS@ the corpus folder.
-    The seed's paths stay absolute, as seed.lock spells them."""
+    @BUILD@ is the configuration's build tree, @REPO@ its repository's work tree, @WORK@ the folder
+    of every work tree (another repository's tree is @WORK@/<repo>), @CORPUS@ the corpus folder and
+    @SEED@ the seed. The roots do not nest except @BUILD@ inside @CORPUS@ and @REPO@ inside @WORK@,
+    which are replaced first."""
 
     def __init__(self, places: Places, repo: str, config: str) -> None:
         self.pairs: list[tuple[str, str]] = [
@@ -372,6 +472,7 @@ class PathTokens:
             (str(places.work_tree(repo)), '@REPO@'),
             (str(places.work), '@WORK@'),
             (str(places.corpus), '@CORPUS@'),
+            (str(places.seed), '@SEED@'),
         ]
 
     def tokenize(self, text: str) -> str:
@@ -412,15 +513,8 @@ def replace_root(text: str, root: str, token: str) -> str:
     return result
 
 
-def unit_identity(repo: str, config: str, path: str, argv: list[str]) -> str:
-    """SHA-256 of the repository, configuration, path and every argument, joined by NUL."""
-    fields: list[bytes] = [to_bytes(repo), to_bytes(config), to_bytes(path)]
-    argument: str
-    for argument in argv:
-        fields.append(to_bytes(argument))
-    identity: str = joined_digest(fields)
-    return identity
-
+# ---------------------------------------------------------------------------------------------
+# Units
 
 class Unit:
     """One translation unit as the index holds it."""
@@ -431,12 +525,12 @@ class Unit:
         self.config: str = config
         self.path: str = path
         self.source_digest: str = source_digest
-        self.argv: list[str] = []
+        self.command_digest: str = ''
 
 
 def read_units(places: Places) -> list[Unit]:
     """Every unit of every index units file, in index order (repository, configuration, file
-    order), one per identity."""
+    order), one per identity; the command is loaded on demand (read_command)."""
     units: list[Unit] = []
     by_identity: dict[str, Unit] = {}
     root: Path = places.index / 'units'
@@ -459,6 +553,55 @@ def read_units(places: Places) -> list[Unit]:
                 owner: Unit | None = by_identity.get(word_text(record[1]))
                 if owner is None:
                     fail('a command record precedes its unit in ' + str(path))
-                if not owner.argv:
-                    owner.argv = read_argument_file(places, word_text(record[2]))
+                owner.command_digest = word_text(record[2])
     return units
+
+
+# ---------------------------------------------------------------------------------------------
+# Depfiles
+
+def depfile_paths(data: bytes) -> list[bytes]:
+    """The prerequisites of the rules in a Make-format depfile as clang writes it: lines continued
+    by backslash-newline, a space in a name written `\\ `, `#` as `\\#`, `$` as `$$`."""
+    words: list[bytes] = []
+    current: bytearray = bytearray()
+    index: int = 0
+    while index < len(data):
+        byte: int = data[index]
+        following: int = data[index + 1] if index + 1 < len(data) else -1
+        if byte == 0x5C and following in (0x0A, 0x0D):
+            index += 2
+            if following == 0x0D and index < len(data) and data[index] == 0x0A:
+                index += 1
+            if current:
+                words.append(bytes(current))
+                current = bytearray()
+            continue
+        if byte == 0x5C and following in (0x20, 0x23, 0x5C):
+            current.append(following)
+            index += 2
+            continue
+        if byte == 0x24 and following == 0x24:
+            current.append(0x24)
+            index += 2
+            continue
+        if byte in (0x20, 0x09, 0x0A, 0x0D):
+            if current:
+                words.append(bytes(current))
+                current = bytearray()
+            index += 1
+            continue
+        current.append(byte)
+        index += 1
+    if current:
+        words.append(bytes(current))
+    prerequisites: list[bytes] = []
+    after_target: bool = False
+    word: bytes
+    for word in words:
+        if word.endswith(b':'):
+            after_target = True
+            continue
+        if after_target:
+            prerequisites.append(word)
+    return prerequisites
