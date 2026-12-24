@@ -1,7 +1,7 @@
 #pragma once
 
-// Private to os_windows.cpp: the facts of Windows on this architecture and
-// the kernel32 entry points MIR binds, declared here with the types of the
+// Private to os_windows_x86_64.cpp and os_windows_aarch64.cpp, which include
+// the target's facts header first: the kernel32 entry points MIR binds, declared here with the types of the
 // Windows SDK declarations named beside them (no vendor header is
 // included). Windows is LLP64: DWORD and ULONG are `unsigned long` (32-bit),
 // BOOL is `int`, SIZE_T and ULONG_PTR are `unsigned long long`, HANDLE and
@@ -15,14 +15,6 @@
 // ntdll through os_link_windows_ntdll.def.
 
 #include "mir/core/os.hpp"
-
-#if defined(_WIN32) && defined(__x86_64__)
-#include "mir/core/os_facts_windows_x86_64.hpp"
-#elif defined(_WIN32) && defined(__aarch64__)
-#include "mir/core/os_facts_windows_aarch64.hpp"
-#else
-#error "os_windows.cpp is compiled for Windows on x86-64 and AArch64 only"
-#endif
 
 #define MIR_WINAPI __stdcall
 
@@ -80,6 +72,11 @@ struct LargeInteger {
     alignas(os_facts::align_large_integer) u8 bytes[os_facts::size_large_integer];
 };
 
+// FILE_END_OF_FILE_INFO: one LARGE_INTEGER, EndOfFile.
+struct FileEndOfFileInfo {
+    alignas(os_facts::align_file_end_of_file_info) u8 bytes[os_facts::size_file_end_of_file_info];
+};
+
 // LPTHREAD_START_ROUTINE: DWORD (WINAPI*)(LPVOID).
 using ThreadStartRoutine = unsigned long(MIR_WINAPI*)(void* parameter);
 
@@ -91,6 +88,7 @@ int MIR_WINAPI VirtualFree(void* address, unsigned long long size, unsigned long
 void* MIR_WINAPI CreateFileMappingW(void* file, SecurityAttributes* attributes, unsigned long protect, unsigned long maximum_size_high, unsigned long maximum_size_low, const u16* name);
 void* MIR_WINAPI MapViewOfFile(void* mapping, unsigned long desired_access, unsigned long offset_high, unsigned long offset_low, unsigned long long bytes_to_map);
 int MIR_WINAPI UnmapViewOfFile(const void* base_address);
+int MIR_WINAPI FlushViewOfFile(const void* base_address, unsigned long long bytes_to_flush);
 
 // <sysinfoapi.h>
 void MIR_WINAPI GetSystemInfo(SystemInfo* info);
@@ -119,6 +117,9 @@ int MIR_WINAPI MoveFileExW(const u16* existing, const u16* replacement, unsigned
 // FILE_INFO_BY_HANDLE_CLASS is an enumeration: int.
 int MIR_WINAPI GetFileInformationByHandleEx(void* file, int information_class, void* information, unsigned long buffer_size);
 int MIR_WINAPI GetProcessAffinityMask(void* process, unsigned long long* process_mask, unsigned long long* system_mask);
+int MIR_WINAPI SetFileInformationByHandle(void* file, int information_class, void* information, unsigned long buffer_size);
+// <libloaderapi.h>: HMODULE is a HANDLE; null names the executable.
+unsigned long MIR_WINAPI GetModuleFileNameW(void* module, u16* file_name, unsigned long size);
 
 // <handleapi.h>
 int MIR_WINAPI CloseHandle(void* handle);
@@ -128,6 +129,7 @@ int MIR_WINAPI DuplicateHandle(void* source_process, void* source, void* target_
 // <processthreadsapi.h>
 void* MIR_WINAPI CreateThread(SecurityAttributes* attributes, unsigned long long stack_size, ThreadStartRoutine start, void* parameter, unsigned long creation_flags, unsigned long* thread_id);
 void* MIR_WINAPI GetCurrentProcess();
+unsigned long MIR_WINAPI GetCurrentProcessId();
 int MIR_WINAPI CreateProcessW(const u16* application_name, u16* command_line, SecurityAttributes* process_attributes, SecurityAttributes* thread_attributes, int inherit_handles, unsigned long creation_flags, void* environment, const u16* current_directory, StartupInfoW* startup_info, ProcessInformation* process_information);
 int MIR_WINAPI GetExitCodeProcess(void* process, unsigned long* exit_code);
 int MIR_WINAPI TerminateProcess(void* process, unsigned int exit_code);

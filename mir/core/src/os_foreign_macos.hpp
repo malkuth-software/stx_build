@@ -1,15 +1,13 @@
 #pragma once
 
-// Included only by os_foreign_posix.hpp, after the opaque records: the C
-// types libSystem declares where they differ from glibc, and the libSystem
-// entry points only macOS uses (macOS 10.15 or later).
-//
-// The stat and directory functions are bound by the names that fill the
-// 64-bit-inode layouts the facts describe: on x86-64 those are the
-// `$INODE64` symbols (the plain x86-64 names keep the 32-bit-inode layouts of
-// Mac OS X 10.4, whose st_ino cannot hold an APFS file number), on AArch64
-// the plain names, which have only the 64-bit-inode form. The `$` in an
-// identifier is the compiler extension that Clang and GCC enable by default.
+// Private to os_macos_x86_64.cpp and os_macos_aarch64.cpp, which include the
+// target's facts header first and os_foreign_macos_<arch>.hpp after this:
+// the C types libSystem declares where they differ from glibc, then the
+// shared POSIX declarations, then the libSystem entry points only macOS uses
+// (macOS 10.15 or later). The stat and directory functions whose link names
+// differ by architecture are declared in os_foreign_macos_<arch>.hpp.
+
+#include "mir/core/os.hpp"
 
 namespace mir::core::os::foreign {
 
@@ -26,9 +24,16 @@ using ThreadId = PthreadOpaque*;
 // compatible integer type is unsigned int.
 using ClockId = unsigned int;
 
+} // namespace mir::core::os::foreign
+
+#include "os_foreign_posix.hpp"
+
+namespace mir::core::os::foreign {
+
 // DIR, never looked inside.
 struct DirectoryStream;
 
+// The 64-bit-inode struct stat and struct dirent of the facts.
 struct StatRecord {
     alignas(os_facts::align_stat) u8 bytes[os_facts::size_stat];
 };
@@ -42,23 +47,10 @@ extern "C" {
 // <sys/errno.h>: the address of the calling thread's errno.
 int* __error();
 
-// <fcntl.h>. Variadic as declared; F_FULLFSYNC takes no third argument and
-// F_SETFD an int.
-int fcntl(int descriptor, int command, ...);
-
 // <unistd.h>
 int pipe(int descriptors[2]);
 
-// <sys/stat.h> and <dirent.h>, by architecture (see above).
-#if defined(__x86_64__)
-int lstat$INODE64(const char* path, StatRecord* record);
-DirectoryStream* opendir$INODE64(const char* path);
-DirectoryRecord* readdir$INODE64(DirectoryStream* stream);
-#else
-int lstat(const char* path, StatRecord* record);
-DirectoryStream* opendir(const char* path);
-DirectoryRecord* readdir(DirectoryStream* stream);
-#endif
+// <dirent.h>
 int closedir(DirectoryStream* stream);
 
 // <sys/sysctl.h>
@@ -70,31 +62,12 @@ unsigned long long clock_gettime_nsec_np(ClockId clock);
 // <spawn.h>
 int posix_spawn_file_actions_addinherit_np(SpawnFileActions* actions, int descriptor);
 
+// <mach-o/dyld.h>: the executable's path into `buffer`; -1 with the size
+// needed in *size when it does not fit. uint32_t is unsigned int.
+int _NSGetExecutablePath(char* buffer, unsigned int* size);
+
 } // extern "C"
 
-// The 64-bit-inode entry points under one name on both architectures.
-[[nodiscard]] inline int stat_link(const char* path, StatRecord* record) {
-#if defined(__x86_64__)
-    return lstat$INODE64(path, record);
-#else
-    return lstat(path, record);
-#endif
-}
-
-[[nodiscard]] inline DirectoryStream* directory_open(const char* path) {
-#if defined(__x86_64__)
-    return opendir$INODE64(path);
-#else
-    return opendir(path);
-#endif
-}
-
-[[nodiscard]] inline DirectoryRecord* directory_read(DirectoryStream* stream) {
-#if defined(__x86_64__)
-    return readdir$INODE64(stream);
-#else
-    return readdir(stream);
-#endif
-}
+static_assert(posix::same_text(os_facts::errno_expression, "(*__error())"), "errno is libSystem's __error");
 
 } // namespace mir::core::os::foreign

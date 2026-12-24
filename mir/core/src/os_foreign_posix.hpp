@@ -1,32 +1,21 @@
 #pragma once
 
-// Private to os_posix.cpp, os_linux.cpp and os_macos.cpp: the facts of the
-// system being compiled for, the C library entry points Linux and macOS
-// share, and the internal helpers those three sources call in one another.
+// Private to the Linux and macOS os sources: the C library entry points
+// Linux and macOS share, the opaque C records they take, and the internal
+// helpers the shared body (os_posix_body.hpp) and each system's body call in
+// one another. Included only by os_foreign_linux.hpp and os_foreign_macos.hpp,
+// after the target's facts header and the system's C type aliases
+// (FileOffset, FileMode, SignedSize, ProcessId, ThreadId, ClockId); nothing
+// here selects a system.
+//
 // Every foreign declaration copies the parameter and return types of the
 // vendor's declaration in the header named beside it, written with Core's
-// types; the C types that differ between glibc and libSystem (off_t, mode_t,
-// pthread_t, clockid_t) are aliased in os_foreign_linux.hpp and
-// os_foreign_macos.hpp. No vendor header is included. The opaque C records
-// (pthread_mutex_t and the like) are byte records of the observed size and
-// alignment; MIR never reads inside them.
-//
-// The predefined system and architecture macros are tested here and in the
-// os sources only: this is the boundary at which MIR admits them.
-
-#include "mir/core/os.hpp"
-
-#if defined(__linux__) && defined(__x86_64__)
-#include "mir/core/os_facts_linux_x86_64.hpp"
-#elif defined(__linux__) && defined(__aarch64__)
-#include "mir/core/os_facts_linux_aarch64.hpp"
-#elif defined(__APPLE__) && defined(__x86_64__)
-#include "mir/core/os_facts_macos_x86_64.hpp"
-#elif defined(__APPLE__) && defined(__aarch64__)
-#include "mir/core/os_facts_macos_aarch64.hpp"
-#else
-#error "os_posix.cpp is compiled for Linux and macOS on x86-64 and AArch64 only"
-#endif
+// types. Functions the vendor declares variadic are declared variadic. No
+// vendor header is included. The opaque records are byte records of the
+// observed size and alignment; MIR never reads inside them. Link names are
+// the C names (glibc and libSystem give these functions no label of their
+// own), except the macOS stat family, whose labels os_foreign_macos_<arch>.hpp
+// states; the facts record every link name (link_<name>).
 
 namespace mir::core::os::foreign {
 
@@ -65,16 +54,6 @@ struct Timespec {
     alignas(os_facts::align_timespec) u8 bytes[os_facts::size_timespec];
 };
 
-} // namespace mir::core::os::foreign
-
-#if defined(__linux__)
-#include "os_foreign_linux.hpp"
-#else
-#include "os_foreign_macos.hpp"
-#endif
-
-namespace mir::core::os::foreign {
-
 // void (*)(int), the type of a signal disposition.
 using SignalHandler = void (*)(int);
 
@@ -87,6 +66,9 @@ extern "C" {
 // int) is read only with O_CREAT. On Apple AArch64 variadic arguments travel
 // on the stack, so the declaration must stay variadic.
 int open(const char* path, int flags, ...);
+// <fcntl.h>. Variadic as declared; F_DUPFD_CLOEXEC and F_SETFD take an int,
+// F_FULLFSYNC nothing.
+int fcntl(int descriptor, int command, ...);
 
 // <unistd.h>
 int close(int descriptor);
@@ -96,8 +78,11 @@ SignedSize pread(int descriptor, void* buffer, usize count, FileOffset offset);
 SignedSize pwrite(int descriptor, const void* buffer, usize count, FileOffset offset);
 FileOffset lseek(int descriptor, FileOffset offset, int whence);
 int fsync(int descriptor);
+int ftruncate(int descriptor, FileOffset length);
 long sysconf(int name);
 char* getcwd(char* buffer, usize size);
+int access(const char* path, int mode);
+ProcessId getpid();
 
 // <stdio.h>
 int rename(const char* from, const char* to);
@@ -111,6 +96,7 @@ void* mmap(void* address, usize length, int protection, int flags, int descripto
 int mprotect(void* address, usize length, int protection);
 int munmap(void* address, usize length);
 int madvise(void* address, usize length, int advice);
+int msync(void* address, usize length, int flags);
 
 // <sys/file.h>
 int flock(int descriptor, int operation);
@@ -160,7 +146,7 @@ char* getenv(const char* name);
 
 namespace mir::core::os::posix {
 
-// ---- Defined by os_linux.cpp and os_macos.cpp ----------------------------
+// ---- Defined by os_linux_body.hpp and os_macos_body.hpp ------------------
 
 // The calling thread's errno (__errno_location or __error).
 [[nodiscard]] int last_error();
@@ -173,7 +159,23 @@ namespace mir::core::os::posix {
 // writes. On failure no descriptor stays open.
 [[nodiscard]] Status make_pipe(int (&ends)[2]);
 
-// ---- Defined by os_posix.cpp ---------------------------------------------
+// The posix_spawnattr flags every spawn sets: POSIX_SPAWN_SETSIGDEF, and on
+// macOS POSIX_SPAWN_CLOEXEC_DEFAULT.
+[[nodiscard]] int spawn_flags();
+
+// The file action that keeps descriptor `target` (0, 1 or 2) inherited by
+// the child: none on Linux (returns 0), posix_spawn_file_actions_addinherit_np
+// on macOS, where POSIX_SPAWN_CLOEXEC_DEFAULT closes every descriptor not
+// named. Returns posix_spawn's error convention.
+[[nodiscard]] int spawn_inherit(foreign::SpawnFileActions* actions, int target);
+
+// Returns the backing of [address, address + bytes), page multiples inside a
+// task stack's usable part, leaving it readable and writable and reading zero
+// when next touched: madvise(MADV_DONTNEED) on Linux, an mmap(MAP_FIXED) of
+// fresh anonymous pages on macOS.
+[[nodiscard]] Status discard_pages(u8* address, usize bytes);
+
+// ---- Defined by os_posix_body.hpp ----------------------------------------
 
 // The one translation of an errno value to a Status on Linux and macOS (the
 // values differ by system; the table text is shared). EINTR never reaches it.
@@ -207,6 +209,10 @@ void listing_add(ListingFill& fill, Bytes name);
 // the names in ascending byte order and returns the counts.
 [[nodiscard]] Result<ListingCounts> listing_finish(ListingFill& fill);
 
+// Copies `text` (a C string of `length` bytes) into `storage`: the length,
+// or `limit` with the length when the storage is shorter.
+[[nodiscard]] Result<usize> copy_out(const char* text, usize length, MutableBytes storage);
+
 // A field of a C record at a byte offset, copied: the record's own type is
 // never named, so no aliasing rule is involved.
 template <typename T>
@@ -214,6 +220,16 @@ template <typename T>
     T value = {};
     __builtin_memcpy(&value, record + offset, sizeof(T));
     return value;
+}
+
+// True when the two zero-terminated strings are equal; for the static checks
+// that a declaration's link label is the one the facts recorded.
+[[nodiscard]] constexpr bool same_text(const char* a, const char* b) {
+    usize i = 0;
+    while (a[i] != 0 && a[i] == b[i]) {
+        i = i + 1;
+    }
+    return a[i] == b[i];
 }
 
 } // namespace mir::core::os::posix
