@@ -16,6 +16,10 @@
 # 5. The x86-64 program runs natively and the AArch64 program under
 #    qemu-aarch64 with QEMU_LD_PREFIX at the seed's AArch64 sysroot; each must
 #    return 49 for two arguments.
+# 6. When the seed holds the AArch64 sanitizer runtime, steps 4 and 5 are
+#    repeated for both targets with -fsanitize=address,undefined
+#    -fno-sanitize-recover=all and the lock's link-cxx words; the emulated
+#    run has the leak checker off.
 # Every step is printed; the first failure ends the run with status 1. The
 # namespace's mounts vanish with it; the work directory is removed on exit.
 #
@@ -32,6 +36,10 @@ hidden_sonames=(libstdc++.so.6 libgcc_s.so.1)
 # The host's compilers and their support trees; the piece names the first two.
 compiler_dirs=(/usr/lib/llvm-21 /usr/lib/gcc /usr/lib/gcc-cross /usr/libexec/gcc /usr/libexec/gcc-cross /usr/aarch64-linux-gnu)
 targets=(x86_64-linux aarch64-linux)
+# The sanitized build, made for both targets when the seed holds the AArch64
+# sanitizer runtime (aarch64-runtime.sh).
+sanitize_words=(-fsanitize=address,undefined -fno-sanitize-recover=all)
+sanitized=no
 
 fail() { printf 'prove.sh: FAILED: %s\n' "$*" >&2; exit 1; }
 step() { printf '== %s\n' "$*"; }
@@ -64,12 +72,44 @@ expect_status() {
     printf '   %s returned %s\n' "$what" "$status"
 }
 
-# Runs the AArch64 program under qemu with the loader prefix at the seed's
-# AArch64 sysroot, without env.
+# Runs the AArch64 program, and its sanitized build when there is one, under
+# qemu with the loader prefix at the seed's AArch64 sysroot, without env. The
+# leak checker stops the world through ptrace, which user-mode emulation does
+# not provide, so it is off for the emulated sanitized run; address and
+# undefined-behaviour checking stay on.
 run_aarch64() {
     export QEMU_LD_PREFIX="$seed_root/sysroots/linux-arm64"
     expect_status "the AArch64 program" as_user "$qemu" "$work/p-aarch64-linux" a b
+    if [ "$sanitized" = yes ]; then
+        export ASAN_OPTIONS=detect_leaks=0
+        expect_status "the sanitized AArch64 program" as_user "$qemu" "$work/p-aarch64-linux-san" a b
+        unset ASAN_OPTIONS
+    fi
     unset QEMU_LD_PREFIX
+}
+
+# Builds the program with -fsanitize=address,undefined for one target with the
+# lock's compile and link words and its C++ runtime words, since the
+# sanitizers' C++ parts need the C++ ABI library, and checks that it needs no
+# shared C++ library or unwinder. $1: target.
+build_sanitized() {
+    local target=$1
+    local -a words_c words_l words_lx
+    lock_words compile "$target" words_c
+    lock_words link "$target" words_l
+    lock_words link-cxx "$target" words_lx
+    step "compiling for $target with -fsanitize=address,undefined"
+    as_user "$seed_root/bin/clang++" "${words_c[@]}" -Werror -O1 "${sanitize_words[@]}" \
+        -c -o "$work/p-$target-san.o" "$work/p.cpp" || fail "compiling the sanitized program for $target"
+    step "linking for $target with -fsanitize=address,undefined"
+    as_user "$seed_root/bin/clang++" "${words_l[@]}" "${words_lx[@]}" -Werror "${sanitize_words[@]}" \
+        -o "$work/p-$target-san" "$work/p-$target-san.o" || fail "linking the sanitized program for $target"
+    "$seed_root/bin/llvm-readelf" -h -d "$work/p-$target-san" > "$work/p-$target-san.elf" \
+        || fail "reading the sanitized $target program"
+    grep -E 'Machine:|NEEDED' "$work/p-$target-san.elf" | sed 's/^ */   /'
+    if grep -q -E 'NEEDED.*(libstdc\+\+|libgcc_s|libc\+\+|libunwind)' "$work/p-$target-san.elf"; then
+        fail "the sanitized $target program needs a shared C++ library or unwinder"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -135,9 +175,20 @@ inside() {
     done
     grep -q 'Machine: *Advanced Micro Devices X86-64' "$work/p-x86_64-linux.elf" || fail "the x86-64 program is not x86-64"
     grep -q 'Machine: *AArch64' "$work/p-aarch64-linux.elf" || fail "the AArch64 program is not AArch64"
+    if [ "$sanitized" = yes ]; then
+        for target in "${targets[@]}"; do
+            build_sanitized "$target"
+        done
+        grep -q 'Machine: *Advanced Micro Devices X86-64' "$work/p-x86_64-linux-san.elf" || fail "the sanitized x86-64 program is not x86-64"
+        grep -q 'Machine: *AArch64' "$work/p-aarch64-linux-san.elf" || fail "the sanitized AArch64 program is not AArch64"
+    fi
 
     step "running the x86-64 program natively"
     expect_status "the x86-64 program" as_user "$work/p-x86_64-linux" a b
+    if [ "$sanitized" = yes ]; then
+        step "running the sanitized x86-64 program natively"
+        expect_status "the sanitized x86-64 program" as_user "$work/p-x86_64-linux-san" a b
+    fi
     if [ "$qemu_inside" = yes ]; then
         step "running the AArch64 program under $qemu"
         run_aarch64
@@ -145,8 +196,8 @@ inside() {
 }
 
 if [ "${1:-}" = --inside ]; then
-    [ $# -eq 7 ] || fail "--inside takes six values"
-    seed_root=$2 work=$3 run_uid=$4 run_gid=$5 qemu=$6 qemu_inside=$7
+    [ $# -eq 8 ] || fail "--inside takes seven values"
+    seed_root=$2 work=$3 run_uid=$4 run_gid=$5 qemu=$6 qemu_inside=$7 sanitized=$8
     inside
     exit 0
 fi
@@ -181,6 +232,10 @@ for candidate in /usr/bin/qemu-aarch64-static /usr/bin/qemu-aarch64; do
     fi
 done
 [ -n "$qemu" ] || fail "no qemu-aarch64 on this host"
+sanitized=no
+if [ -f "$seed_root/llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.asan.a" ]; then
+    sanitized=yes
+fi
 qemu_inside=yes
 qemu_libs=$(ldd "$qemu" 2>&1 || true)
 case $qemu_libs in
@@ -223,7 +278,7 @@ printf '   %s\n' "$first_line"
 
 step "entering a private mount namespace"
 unshare --mount --propagation private -- \
-    bash "$(realpath -e -- "$0")" --inside "$seed_root" "$work" "$run_uid" "$run_gid" "$qemu" "$qemu_inside" \
+    bash "$(realpath -e -- "$0")" --inside "$seed_root" "$work" "$run_uid" "$run_gid" "$qemu" "$qemu_inside" "$sanitized" \
     || fail "inside the namespace"
 
 if [ "$qemu_inside" = no ]; then
