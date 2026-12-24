@@ -15,7 +15,7 @@
 # verifier after every pass; the program runs and every function must
 # return what the same arithmetic gives in Python. The allocator must also
 # report at least as many merges refused for different values as there are
-# wrong ones.
+# wrong ones; the third version, which merges nothing, must report none.
 import os,random,subprocess,sys
 from pathlib import Path
 
@@ -126,7 +126,11 @@ def main():
             counts=dict(zip(t[1::2],(int(x) for x in t[2::2])))
             print(name,f"copies that must not merge {wrong}; refused for different values {counts['refused_value']};"
                   f" merged {counts['merged']}; functions {counts['functions']} handled {counts['handled']}")
-            if counts['refused_value']<wrong: failed=True
+            # The third version merges nothing (a function it leaves to greedy
+            # must reach greedy unchanged): no merge can then be wrong.
+            if name=='budget':
+                if counts['merged']: failed=True
+            elif counts['refused_value']<wrong: failed=True
         subprocess.run([clang,'-O1',str(out/'main.c'),str(out/(name+'.o')),'-o',str(out/name)],env=base,check=True)
         r=subprocess.run([str(out/name)],capture_output=True,text=True)
         print(name,(r.stdout.strip().splitlines() or ['no output'])[-1])

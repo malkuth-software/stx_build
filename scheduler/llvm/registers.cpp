@@ -216,8 +216,8 @@ struct Totals {
     // The third version.
     std::uint64_t budget_plan_failed{};
     std::uint64_t budget_binding_failed{};
-    std::uint64_t budget_lower{};
-    std::uint64_t budget_plan{};
+    std::int64_t budget_lower{};
+    std::int64_t budget_plan{};
     std::uint64_t budget_greedy_cheaper{};
 };
 thread_local Totals totals{};
@@ -2650,6 +2650,10 @@ void Assignment::budget_value(const Register reg) {
                 instr=visit.instr;
                 element.place.use=visit.use;
                 element.place.def=visit.def;
+                // A recomputable value's definition may be left out (deleted,
+                // the value recomputed where raised); kept, it costs its visits.
+                if (planned.remat && visit.def && !visit.use)
+                    element.place.drop=static_cast<stx_budget::Cost>(visits_of((*visit.instr).getParent()));
                 const bool continues=interval.liveAt(slots_[at].getDeadSlot());
                 const bool reads=visit.use || !visit.def;
                 lo=reads?use_side(at):def_side(at);
@@ -3113,7 +3117,7 @@ bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper,con
             std::vector<stx_budget::Cost> lambda{};
             std::vector<stx_budget::Cost> mu{};
             stx_budget::Warm warm{};
-            stx_budget::Cost previous=0;
+            stx_budget::Cost previous=-stx_budget::infinite;
             // Solved at h = 0..4, then at doubling steps; between two solved
             // points the curve keeps the lower one's bound, still a lower
             // bound since the least cost never falls as h grows.
@@ -3762,6 +3766,7 @@ bool Assignment::budget_realize(const std::vector<Region>& regions,const std::ve
     std::vector<MCRegister> fresh_phys{};
     std::vector<MachineInstr*> inserted{};
     std::vector<Emission> emissions{};
+    std::vector<MachineInstr*> dropped{};
     for (unsigned k=0U;k<planned_.size();++k) {
         Planned& planned=planned_[k];
         if (!planned.present || !planned.lowered) continue;
@@ -3804,7 +3809,18 @@ bool Assignment::budget_realize(const std::vector<Region>& regions,const std::ve
             for (std::uint32_t e=0U;e<planned.elements.size();++e) {
                 if (planned.elements[e].spot==Spot::node && planned.elements[e].instr==&user) element=e;
             }
-            if (element==0xffffffffU || planned.region[element]==0xffffffffU) return false;
+            if (element==0xffffffffU) return false;
+            // A definition the plan left out: it writes a register nothing
+            // reads, and goes once the recomputations are made from it.
+            const stx_budget::Place& place=planned.elements[element].place;
+            if (planned.region[element]==0xffffffffU && !planned.reg[element] && planned.remat && place.def && !place.use &&
+                place.drop>0 && (*operand).isDef()) {
+                const Register left=(*MRI).cloneVirtualRegister(reg);
+                (*operand).setReg(left);
+                dropped.push_back(&user);
+                continue;
+            }
+            if (planned.region[element]==0xffffffffU) return false;
             (*operand).setReg(piece[planned.region[element]]);
         }
         // The changes that carry code, emitted below by anchor.
@@ -3868,6 +3884,12 @@ bool Assignment::budget_realize(const std::vector<Region>& regions,const std::ve
         }
     }
     for (MachineInstr* instruction : inserted) (*LIS).InsertMachineInstrInMaps(*instruction);
+    // The definitions left out, after the recomputations copied them.
+    for (MachineInstr* definition : dropped) {
+        (*LIS).RemoveMachineInstrFromMaps(*definition);
+        (*definition).eraseFromParent();
+        ++budget_counts_.dead;
+    }
     (*VRM).grow();
     for (std::uint32_t r=0U;r<regions.size();++r) {
         if (!piece[r]) continue;
@@ -4204,8 +4226,8 @@ bool Assignment::run_budget(llvm::MachineFunction& function,llvm::SlotIndexes& i
     postOptimization();
     restore_shrunk();
     ++totals.handled;
-    totals.budget_lower+=static_cast<std::uint64_t>(lower);
-    totals.budget_plan+=static_cast<std::uint64_t>(upper);
+    totals.budget_lower+=static_cast<std::int64_t>(lower);
+    totals.budget_plan+=static_cast<std::int64_t>(upper);
     budget_line_counts(function,"ok",lower,upper);
     if (verifying()) function.verify(LIS,&indexes,"After Priroda's budget",&llvm::errs());
     releaseMemory();
@@ -4594,8 +4616,9 @@ bool Report::runOnMachineFunction(llvm::MachineFunction& function) {
         if (matrix.isPhysRegUsed(MCRegister(*walk)) && MCRegister(*walk)!=returns) ++allocated;
         ++walk;
     }
-    std::int64_t price=static_cast<std::int64_t>(tally.weighted_spills+tally.weighted_reloads)+remat+allocated*512;
-    if (price<0) price=0;
+    // Below zero where an allocator left out more recomputable definitions
+    // than it added.
+    const std::int64_t price=static_cast<std::int64_t>(tally.weighted_spills+tally.weighted_reloads)+remat+allocated*512;
     line<<" remat "<<remat<<" allocated_csr "<<allocated<<" price "<<price<<" csr";
     write_price(function,price);
     const llvm::MCPhysReg* saved=registers.getCalleeSavedRegs();

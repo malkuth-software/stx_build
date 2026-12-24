@@ -18,6 +18,12 @@ constexpr std::uint32_t bucket_points=64U;
     return sum>infinite?infinite:sum;
 }
 
+// A definition the plan may leave out: of a recomputable value, read by
+// nothing at that instruction.
+[[nodiscard]] bool droppable_place(const Value& value,const Place& place) noexcept {
+    return value.remat && place.def && !place.use && place.drop>0 && place.fixed_register!=1;
+}
+
 [[nodiscard]] std::uint32_t register_node(const std::uint32_t place) noexcept {
     return 2U+2U*place;
 }
@@ -64,7 +70,7 @@ public:
     // True if any capacity changed, so that the cut must be found again.
     [[nodiscard]] bool price(const std::vector<Cost>& sums,const std::vector<Cost>& mu,const Value& value);
     void flow();
-    [[nodiscard]] Cost energy() const noexcept { return infeasible_?infinite:energy_; }
+    [[nodiscard]] Cost energy() const noexcept { return infeasible_?infinite:energy_-credit_; }
     [[nodiscard]] bool feasible() const noexcept { return !infeasible_; }
     void labels(std::vector<std::uint8_t>& in_register,std::vector<std::uint8_t>& invalid);
     // The labels of the last cut found, for a later solve that finds the
@@ -111,6 +117,9 @@ private:
     std::uint32_t time_{};
     std::uint32_t nodes_{};
     Cost energy_{};
+    // The definitions that may be dropped, at their visits: kept, they cost
+    // that much, so the energy is counted from minus their sum.
+    Cost credit_{};
     bool infeasible_{};
     bool fresh_{true};
     std::vector<std::uint8_t> in_register_{};
@@ -124,7 +133,7 @@ private:
 [[nodiscard]] bool same_place(const Place& a,const Place& b) noexcept {
     return a.first==b.first && a.count==b.count && a.grand_first==b.grand_first && a.grand_count==b.grand_count &&
            a.use==b.use && a.def==b.def && a.fixed_register==b.fixed_register && a.fixed_invalid==b.fixed_invalid &&
-           a.lowered==b.lowered;
+           a.lowered==b.lowered && a.drop==b.drop;
 }
 
 [[nodiscard]] bool same_change(const Change& a,const Change& b) noexcept {
@@ -170,12 +179,18 @@ void Cut::build(const Value& value) {
     pending_.clear();
     from_source_.assign(nodes_,0);
     to_sink_.assign(nodes_,0);
+    credit_=0;
     for (std::uint32_t e=0U;e<places;++e) {
         const Place& place=value.places[e];
         const std::uint32_t reg=register_node(e);
         const std::uint32_t inv=invalid_node(e);
-        const bool must=place.use || place.def || place.fixed_register==1;
+        const bool droppable=droppable_place(value,place);
+        const bool must=place.use || (place.def && !droppable) || place.fixed_register==1;
         if (must) add(reg,sink,infinite);
+        if (droppable) {
+            add(source,reg,place.drop);
+            credit_=add_capped(credit_,place.drop);
+        }
         if (place.fixed_register==0 || place.lowered) add(source,reg,infinite);
         if (place.def || place.fixed_invalid==1) add(inv,sink,infinite);
         if (place.fixed_invalid==0) add(source,inv,infinite);
@@ -722,7 +737,8 @@ void consider(std::vector<Value>& values,const Labels& labels,const std::vector<
               const std::uint32_t v,const std::uint32_t e,Lowering& best) {
     const Value& value=values[v];
     const Place& place=value.places[e];
-    if (!labels.in_register[v][e] || place.use || place.def || place.fixed_register==1 || place.lowered) return;
+    if (!labels.in_register[v][e] || place.use || place.fixed_register==1 || place.lowered) return;
+    if (place.def && !droppable_place(value,place)) return;
     // A place whose lowering left its value no cut (joined to a use by a
     // frozen edge, say) is not tried again in this repair.
     if (!refused[v].empty() && refused[v][e]) return;
@@ -840,6 +856,9 @@ void consider(std::vector<Value>& values,const Labels& labels,const std::vector<
 
 Cost real_cost(const Value& value,const std::vector<std::uint8_t>& in_register,const std::vector<std::uint8_t>& invalid) {
     Cost total=0;
+    for (std::size_t e=0U;e<value.places.size();++e) {
+        if (droppable_place(value,value.places[e]) && !in_register[e]) total-=value.places[e].drop;
+    }
     for (const Change& change : value.changes) {
         if (!in_register[change.from] && in_register[change.to]) total=add_capped(total,change.raise);
         if (invalid[change.from] && !invalid[change.to]) total=add_capped(total,change.store);
@@ -853,6 +872,7 @@ void forced_load(const Problem& problem,std::vector<Cost>& load) {
         for (const Place& place : value.places) {
             if (!place.count) continue;
             if (!place.use && !place.def && place.fixed_register!=1) continue;
+            if (droppable_place(value,place)) continue;
             for (std::uint32_t p=place.first;p<place.first+place.count;++p) load[p]+=static_cast<Cost>(value.width);
         }
     }
@@ -915,7 +935,13 @@ constexpr Cost forbidden=Cost{1}<<40U;
         changed=false;
         for (std::size_t v=0U;v<problem.values.size();++v) {
             const Value& value=problem.values[v];
-            if (cost[v]==0) continue;
+            // Nothing to gain below the value's least: every definition it may
+            // drop dropped, and nothing raised.
+            Cost least=0;
+            for (const Place& place : value.places) {
+                if (droppable_place(value,place)) least-=place.drop;
+            }
+            if (cost[v]<=least) continue;
             add_load(value,labels.in_register[v],load,through,-1);
             Value held=value;
             for (std::size_t e=0U;e<held.places.size();++e) {
@@ -1137,8 +1163,15 @@ Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& la
             mu[g]=std::max<Cost>(0,std::min<Cost>(Cost{1}<<24U,mu[g]+delta));
         }
     }
-    // Every cost is at least zero, so zero bounds the least cost too.
-    if (best_lower<0) best_lower=0;
+    // Every cost is at least minus the definitions that may be dropped, so
+    // that bounds the least cost too.
+    Cost least=0;
+    for (const Value& value : problem.values) {
+        for (const Place& place : value.places) {
+            if (droppable_place(value,place)) least-=place.drop;
+        }
+    }
+    if (best_lower<least) best_lower=least;
     plan.lower=best_lower;
     if (best_upper>=infinite) {
         plan.feasible=false;

@@ -31,6 +31,11 @@ struct Place {
     std::int8_t fixed_invalid{-1};
     // Fixed out of a register by the repair.
     bool lowered{};
+    // A recomputable value's definition that may be left out: then it is
+    // deleted and the value recomputed where it is raised. Keeping it costs
+    // its visits; the value's cost is counted from minus this (the report
+    // counts recomputable instructions after allocation less before).
+    Cost drop{};
 };
 
 // Between consecutive places: raising costs raise, a store costs store,

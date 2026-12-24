@@ -36,7 +36,11 @@ struct Random {
     Cost total=0;
     for (std::size_t e=0U;e<value.places.size();++e) {
         const Place& place=value.places[e];
-        const bool must=place.use || place.def || place.fixed_register==1;
+        // A recomputable value's definition may be left out; kept, it costs
+        // its visits, and the value is counted from minus that.
+        const bool droppable=value.remat && place.def && !place.use && place.drop>0 && place.fixed_register!=1;
+        if (droppable && !reg[e]) total-=place.drop;
+        const bool must=place.use || (place.def && !droppable) || place.fixed_register==1;
         if (must && !reg[e]) return infinite;
         if ((place.fixed_register==0 || place.lowered) && reg[e]) return infinite;
         if ((place.def || place.fixed_invalid==1) && !inv[e]) return infinite;
@@ -83,10 +87,11 @@ struct Random {
         Place place{};
         const std::uint32_t kind=random.below(10U);
         place.use=kind==0U;
-        place.def=kind==1U && e==0U;
+        place.def=(kind==1U && e==0U) || (kind==5U && random.below(3U)==0U);
         if (kind==2U) place.fixed_register=static_cast<std::int8_t>(random.below(2U));
         if (kind==3U) place.fixed_invalid=static_cast<std::int8_t>(random.below(2U));
         place.lowered=kind==4U;
+        if (place.def && random.below(2U)==0U) place.drop=static_cast<Cost>(1U+random.below(400U));
         value.places.push_back(place);
     }
     // A line of changes, and a few more between any two places.

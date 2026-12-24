@@ -127,7 +127,10 @@ def drop_lock():
 
 def measure(rounds):
     built={'stock':(S/'bin/clang-23',{}),'twin':(A/'clang-twin',{})}
-    for name in VERSIONS: built['clang-'+name]=(A/('clang-'+name),{})
+    # JUDGE_SKIP names built Clangs not timed (one byte-identical to another).
+    skip=set(os.environ.get('JUDGE_SKIP','').split(','))
+    for name in VERSIONS:
+        if name not in skip: built['clang-'+name]=(A/('clang-'+name),{})
     # Compile time: the frozen private compiler doing each version's work.
     for name in ('own','c','d','d-own','d-price','d-budget'):
         if name not in VERSIONS: continue
