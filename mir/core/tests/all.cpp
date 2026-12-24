@@ -11,6 +11,7 @@ namespace mir::core {
 extern const Span<const TestCase> base_tests;
 extern const Span<const TestCase> os_tests;
 extern const Span<const TestCase> memory_tests;
+extern const Span<const TestCase> containers_tests;
 extern const Span<const TestCase> text_tests;
 extern const Span<const TestCase> simd_tests;
 extern const Span<const TestCase> hash_tests;
@@ -26,6 +27,7 @@ const Span<const TestCase>* const all_tables[] = {
     &base_tests,
     &os_tests,
     &memory_tests,
+    &containers_tests,
     &text_tests,
     &simd_tests,
     &hash_tests,
