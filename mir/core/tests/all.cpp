@@ -12,6 +12,7 @@ extern const Span<const TestCase> base_tests;
 extern const Span<const TestCase> memory_tests;
 extern const Span<const TestCase> text_tests;
 extern const Span<const TestCase> simd_tests;
+extern const Span<const TestCase> hash_tests;
 extern const Span<const TestCase> test_tests;
 
 namespace {
@@ -21,6 +22,7 @@ const Span<const TestCase>* const all_tables[] = {
     &memory_tests,
     &text_tests,
     &simd_tests,
+    &hash_tests,
     &test_tests,
 };
 
