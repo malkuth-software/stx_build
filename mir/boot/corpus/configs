@@ -1,15 +1,25 @@
-# The build configurations of the corpus on Linux x86-64 (mir/boot/CORPUS.md, "configs"), one per
-# configuration the invocation census records for the repository (notes:studies/mir-invocation-census.md,
-# sections 2.2 and 2.6; names as the census gives them, a space written as -). Line records; a word
-# escapes space as \s. Tokens: @SEED@ the seed, @REPO@ the repository's work tree, @BUILD@ the
-# configuration's configure tree, @WORK@ the folder of all work trees, @CORPUS@ the corpus folder.
+# The build configurations of the corpus (mir/boot/CORPUS.md, "configs"): the configurations the
+# invocation census records for each repository (notes:studies/mir-invocation-census.md, sections
+# 2.2 and 2.6; names as the census gives them, a space written as -), restricted to the six
+# declared targets and to C and C++ sources. Linux x86-64 comes first; the AArch64 Linux, macOS
+# and Windows configurations follow, marked `wait` until the integrator enables them. Line
+# records; a word escapes space as \s. Tokens: @SEED@ the seed, @REPO@ the repository's work
+# tree, @BUILD@ the configuration's build tree, @WORK@ the folder of all work trees, @CORPUS@ the
+# corpus folder.
 #
-#   config <repo> <name> <cmake argument>...    assemble.py adds -G Ninja, the seed as every
-#                                               compiler, the seed's words first in every flag
-#                                               variable, CMAKE_EXPORT_COMPILE_COMMANDS=ON and
+#   config <repo> <name> <cmake argument>...    built in full in $MIR_YARD/corpus/build/<repo>/<name>/;
+#                                               assemble.py adds -G Ninja, the seed as every
+#                                               compiler, record.py as every compiler and linker
+#                                               launcher, record-ar as the archiver, the seed's
+#                                               words first in every flag variable and
 #                                               FETCHCONTENT_FULLY_DISCONNECTED=ON
+#   target <repo> <name> <target>               x86_64-linux unless named: aarch64-linux,
+#                                               x86_64-macos, aarch64-macos, x86_64-windows,
+#                                               aarch64-windows
+#   source <repo> <name> <folder>               the CMake source folder inside the repository
+#   wait <repo> <name> <reason>...              listed, not built: the reason
 #   needs <repo> <name> <path>...               the configuration waits until each path exists
-#   provide <repo> <name> <step>...             what `assemble.py provide` builds from it
+#   provide <repo> <name> <step>...             what the finished build provides (install, test-cache)
 #   sanitize <repo> <name>                      its links also take seed.lock's link-sanitize words
 #                                               (address and undefined-behaviour sanitizers only)
 #
@@ -26,17 +36,24 @@ config stxlib Release -DCMAKE_BUILD_TYPE=Release -DSTXLIB_TESTS=ON -DSTXLIB_EXCE
 config stxlib STXlib-ASan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTXLIB_TESTS=ON -DCMAKE_C_FLAGS=-fsanitize=address,undefined\s-fno-sanitize-recover=all\s-fno-omit-frame-pointer\s-g -DCMAKE_CXX_FLAGS=-fsanitize=address,undefined\s-fno-sanitize-recover=all\s-fno-omit-frame-pointer\s-g -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined\s-fno-sanitize-recover=all\s-fno-omit-frame-pointer\s-g -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined\s-fno-sanitize-recover=all\s-fno-omit-frame-pointer\s-g
 sanitize stxlib STXlib-ASan
 config stxlib TSan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTXLIB_TESTS=ON -DCMAKE_C_FLAGS=-fsanitize=thread\s-fno-omit-frame-pointer\s-g -DCMAKE_CXX_FLAGS=-fsanitize=thread\s-fno-omit-frame-pointer\s-g -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread\s-fno-omit-frame-pointer\s-g -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread\s-fno-omit-frame-pointer\s-g
-config stxlib MSan -C @REPO@/cmake/msan-linux.cmake -DSTXLIB_TESTS=ON -DSTXLIB_MSAN_RUNTIME=@SEED@/runtimes/linux-x64
+# MSan (cmake/msan-linux.cmake) is not built: it needs STXLIB_MSAN_RUNTIME, a libc++, libc++abi
+# and libunwind compiled with -fsanitize=memory, which the seed does not hold (configure failure on
+# the host, 2026-12-24).
 
-# stx (STXlib at stx's stxlib.lock, from the STXlib work tree)
+# stx (STXlib at stx's stxlib.lock, from the STXlib work tree). The STX_SKIA_ISA profiles other
+# than baseline are standalone stx_skia builds of the stx tree (stx_skia/cmake/isa.cmake refuses
+# them inside the stx root build), named stx_skia-<profile>.
 config stx Release -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=ON -DSTX_WITH_STXLIB=ON -DSTX_WITH_SKIA=ON -DSTX_WITH_VORBIS=ON -DSTX_SKIA_ISA=baseline -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
 config stx Debug -DCMAKE_BUILD_TYPE=Debug -DSTX_BUILD_TESTS=ON -DSTX_WITH_STXLIB=ON -DSTX_WITH_SKIA=ON -DSTX_WITH_VORBIS=ON -DSTX_SKIA_ISA=baseline -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
-config stx STX_SKIA_ISA-scalar -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=ON -DSTX_WITH_STXLIB=ON -DSTX_WITH_SKIA=ON -DSTX_WITH_VORBIS=ON -DSTX_SKIA_ISA=scalar -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
-config stx STX_SKIA_ISA-x86-64-v2 -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=ON -DSTX_WITH_STXLIB=ON -DSTX_WITH_SKIA=ON -DSTX_WITH_VORBIS=ON -DSTX_SKIA_ISA=x86-64-v2 -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
-config stx STX_SKIA_ISA-x86-64-v3 -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=ON -DSTX_WITH_STXLIB=ON -DSTX_WITH_SKIA=ON -DSTX_WITH_VORBIS=ON -DSTX_SKIA_ISA=x86-64-v3 -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
+config stx stx_skia-scalar -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DSTX_SKIA_TESTS=ON -DSTX_SKIA_ISA=scalar
+source stx stx_skia-scalar stx_skia
+config stx stx_skia-x86-64-v2 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DSTX_SKIA_TESTS=ON -DSTX_SKIA_ISA=x86-64-v2
+source stx stx_skia-x86-64-v2 stx_skia
+config stx stx_skia-x86-64-v3 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DSTX_SKIA_TESTS=ON -DSTX_SKIA_ISA=x86-64-v3
+source stx stx_skia-x86-64-v3 stx_skia
 
 # GUI.Forms (stx and STXlib from their work trees; the stx package is built inside each
-# configure tree, as cmake/Stx.cmake does at configure time).
+# build tree, as cmake/Stx.cmake does at configure time).
 # GUI_FORMS_EFFECT_VERIFY_REQUIRED=OFF where CI's Linux job sets ON: the effect verifier is a Clang
 # plugin built against LLVM's and Clang's development headers and CMake package, which the seed
 # does not hold (it carries the compiler, its shared libraries and the resource headers only), so
@@ -60,10 +77,64 @@ provide gui_forms SDK install
 config gui_forms high-integrity -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_TOOLCHAIN_FILE=@REPO@/cmake/llvm.cmake -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_PREFIX=@BUILD@/prefix -DGUI_FORMS_HIGH_INTEGRITY=ON -DGUI_FORMS_TEST_CACHE=ON -DGUI_FORMS_HIGH_INTEGRITY_ALLOW_CLIPBOARD_TEXT=OFF -DGUI_FORMS_ENABLE_WINDOWS_HOST=OFF -DGUI_FORMS_ENABLE_MACOS_HOST=OFF -DGUI_FORMS_ENABLE_LINUX_HOST=ON -DGUI_FORMS_ENABLE_FRAMEBUFFER_HOST=OFF -DGUI_FORMS_ENABLE_SKIA=ON -DGUI_FORMS_STX_PACKAGE_DIR=@BUILD@/stx-package -DFETCHCONTENT_SOURCE_DIR_GUI_FORMS_STX=@WORK@/stx -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
 config gui_forms LTO -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_TOOLCHAIN_FILE=@REPO@/cmake/llvm.cmake -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_PREFIX=@BUILD@/prefix -DGUI_FORMS_LTO=ON -DGUI_FORMS_BUILD_GALLERY_MODEL=ON -DGUI_FORMS_INSTALL_GALLERY_MODEL=ON -DGUI_FORMS_INSTALL_LAB=ON -DGUI_FORMS_TEST_CACHE=ON -DGUI_FORMS_REFERENCE_ARITHMETIC=ON -DGUI_FORMS_BUILD_AUDIO=ON -DGUI_FORMS_ENABLE_WINDOWS_HOST=OFF -DGUI_FORMS_ENABLE_MACOS_HOST=OFF -DGUI_FORMS_ENABLE_LINUX_HOST=ON -DGUI_FORMS_ENABLE_FRAMEBUFFER_HOST=OFF -DGUI_FORMS_ENABLE_SKIA=ON -DGUI_FORMS_EFFECT_VERIFY_REQUIRED=OFF -DGUI_FORMS_BUILD_TEXT_MASKS=ON -DGUI_FORMS_BUILD_MODULE=ON -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS=@WORK@/bin/clang-scan-deps -DGUI_FORMS_WARNINGS_AS_ERRORS=ON -DGUI_FORMS_STX_PACKAGE_DIR=@BUILD@/stx-package -DFETCHCONTENT_SOURCE_DIR_GUI_FORMS_STX=@WORK@/stx -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
 
-# gui_forms_tests: against the test cache packed from GUI.Forms Release (assemble.py provide gui_forms Release)
+# gui_forms_tests: against the test cache packed from GUI.Forms Release (its provide steps run when its build finishes)
 config gui_forms_tests Release -C @CORPUS@/provide/gui_forms/Release/gui_forms_test_cache/settings.cmake -DGUI_FORMS_TEST_CACHE=@CORPUS@/provide/gui_forms/Release/gui_forms_test_cache -DGUI_FORMS_TESTS_WARNINGS_AS_ERRORS=ON -DGUI_FORMS_BUILD_GENERATED_FORM_TESTS=ON -DGUI_FORMS_HOSTILE_MACRO_TESTS=OFF
 needs gui_forms_tests Release @CORPUS@/provide/gui_forms/Release/gui_forms_test_cache/GUIFormsTestCache.cmake
 
-# gui_forms_devkit: against the SDK installed from GUI.Forms SDK (assemble.py provide gui_forms SDK)
-config gui_forms_devkit Release -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=@REPO@/harness/harness/cmake/llvm.cmake -DGUI_FORMS_DEVKIT_SDK=@CORPUS@/configure/gui_forms/SDK/prefix -DGUI_FORMS_DEVKIT_ALLOW_FULL_BUILD=ON -DGUI_FORMS_DEVKIT_USE_CCACHE=OFF -DGUI_FORMS_DEVKIT_BUILD_PROGRAMS=ON -DGUI_FORMS_DEVKIT_BUILD_POCKET_REFERENCE=ON -DGUI_FORMS_DEVKIT_BUILD_TESTS=ON
-needs gui_forms_devkit Release @CORPUS@/configure/gui_forms/SDK/prefix/lib/cmake/GUIForms/GUIFormsConfig.cmake
+# gui_forms_devkit: against the SDK installed from GUI.Forms SDK (its install step runs when its build finishes)
+config gui_forms_devkit Release -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=@REPO@/harness/harness/cmake/llvm.cmake -DGUI_FORMS_DEVKIT_SDK=@CORPUS@/build/gui_forms/SDK/prefix -DGUI_FORMS_DEVKIT_ALLOW_FULL_BUILD=ON -DGUI_FORMS_DEVKIT_USE_CCACHE=OFF -DGUI_FORMS_DEVKIT_BUILD_PROGRAMS=ON -DGUI_FORMS_DEVKIT_BUILD_POCKET_REFERENCE=ON -DGUI_FORMS_DEVKIT_BUILD_TESTS=ON
+needs gui_forms_devkit Release @CORPUS@/build/gui_forms/SDK/prefix/lib/cmake/GUIForms/GUIFormsConfig.cmake
+
+# The other declared targets. Each waits on STXlib's own tools for its sysroot and runtime (or, for
+# AArch64 Linux, on the Linux x86-64 set, whose GUI.Forms Release tree supplies the host tools a
+# cross build runs), and its arguments are provisional until the integrator enables it: the
+# toolchain files are the trees' own (census section 1.3), the seed's compile and link words for
+# the target come first, and GUI.Forms cross builds take their host tools from the native Release
+# build (GUI_FORMS_HOST_TOOLS_DIR).
+config stxlib Release-linux-arm64 -DCMAKE_BUILD_TYPE=Release -DSTXLIB_TESTS=ON -DSTXLIB_EXCEPTIONS=OFF -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64
+target stxlib Release-linux-arm64 aarch64-linux
+wait stxlib Release-linux-arm64 enabled once the Linux x86-64 set is complete
+config stxlib Release-macos-arm64 -DCMAKE_BUILD_TYPE=Release -DSTXLIB_TESTS=ON -DCMAKE_TOOLCHAIN_FILE=@REPO@/cmake/macos-from-linux.cmake -DSTXMAC_ARCH=arm64
+target stxlib Release-macos-arm64 aarch64-macos
+wait stxlib Release-macos-arm64 needs the macOS API sysroot and runtime built and pinned by STXlib's tools (cmake/macos-from-linux.cmake, tools/macos_api)
+config stxlib Release-macos-x86_64 -DCMAKE_BUILD_TYPE=Release -DSTXLIB_TESTS=ON -DCMAKE_TOOLCHAIN_FILE=@REPO@/cmake/macos-from-linux.cmake -DSTXMAC_ARCH=x86_64
+target stxlib Release-macos-x86_64 x86_64-macos
+wait stxlib Release-macos-x86_64 needs the macOS API sysroot and runtime built and pinned by STXlib's tools (cmake/macos-from-linux.cmake, tools/macos_api)
+config stxlib Release-windows-x64 -DCMAKE_BUILD_TYPE=Release -DSTXLIB_TESTS=ON -DCMAKE_TOOLCHAIN_FILE=@REPO@/cmake/windows-msvc-own.cmake
+target stxlib Release-windows-x64 x86_64-windows
+wait stxlib Release-windows-x64 needs libc++ and the own runtime built and pinned by STXlib's tools (tools/windows_own_runtime.py)
+config stxlib Release-windows-arm64 -DCMAKE_BUILD_TYPE=Release -DSTXLIB_TESTS=ON -DCMAKE_TOOLCHAIN_FILE=@REPO@/cmake/windows-msvc-own.cmake
+target stxlib Release-windows-arm64 aarch64-windows
+wait stxlib Release-windows-arm64 needs libc++ and the own runtime built and pinned by STXlib's tools (tools/windows_own_runtime.py)
+config stx Release-linux-arm64 -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=ON -DSTX_WITH_STXLIB=ON -DSTX_WITH_SKIA=ON -DSTX_WITH_VORBIS=ON -DSTX_SKIA_ISA=baseline -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64
+target stx Release-linux-arm64 aarch64-linux
+wait stx Release-linux-arm64 enabled once the Linux x86-64 set is complete
+config stx Release-macos-arm64 -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=ON -DSTX_WITH_STXLIB=ON -DSTX_WITH_SKIA=ON -DSTX_WITH_VORBIS=ON -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib -DCMAKE_TOOLCHAIN_FILE=@WORK@/stxlib/cmake/macos-from-linux.cmake -DSTXMAC_ARCH=arm64
+target stx Release-macos-arm64 aarch64-macos
+wait stx Release-macos-arm64 needs the macOS API sysroot and runtime built and pinned by STXlib's tools
+config stx Release-macos-x86_64 -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=ON -DSTX_WITH_STXLIB=ON -DSTX_WITH_SKIA=ON -DSTX_WITH_VORBIS=ON -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib -DCMAKE_TOOLCHAIN_FILE=@WORK@/stxlib/cmake/macos-from-linux.cmake -DSTXMAC_ARCH=x86_64
+target stx Release-macos-x86_64 x86_64-macos
+wait stx Release-macos-x86_64 needs the macOS API sysroot and runtime built and pinned by STXlib's tools
+config stx Release-windows-x64 -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=ON -DSTX_WITH_STXLIB=ON -DSTX_WITH_SKIA=ON -DSTX_WITH_VORBIS=ON -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib -DCMAKE_TOOLCHAIN_FILE=@WORK@/stxlib/cmake/windows-msvc-own.cmake
+target stx Release-windows-x64 x86_64-windows
+wait stx Release-windows-x64 needs libc++ and the own runtime built and pinned by STXlib's tools
+config stx Release-windows-arm64 -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=ON -DSTX_WITH_STXLIB=ON -DSTX_WITH_SKIA=ON -DSTX_WITH_VORBIS=ON -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib -DCMAKE_TOOLCHAIN_FILE=@WORK@/stxlib/cmake/windows-msvc-own.cmake
+target stx Release-windows-arm64 aarch64-windows
+wait stx Release-windows-arm64 needs libc++ and the own runtime built and pinned by STXlib's tools
+config gui_forms Release-linux-arm64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_TOOLCHAIN_FILE=@REPO@/cmake/llvm.cmake -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_PREFIX=@BUILD@/prefix -DGUI_FORMS_LTO=OFF -DGUI_FORMS_BUILD_GALLERY_MODEL=ON -DGUI_FORMS_INSTALL_GALLERY_MODEL=ON -DGUI_FORMS_INSTALL_LAB=ON -DGUI_FORMS_TEST_CACHE=ON -DGUI_FORMS_REFERENCE_ARITHMETIC=ON -DGUI_FORMS_BUILD_AUDIO=ON -DGUI_FORMS_ENABLE_WINDOWS_HOST=OFF -DGUI_FORMS_ENABLE_MACOS_HOST=OFF -DGUI_FORMS_ENABLE_LINUX_HOST=ON -DGUI_FORMS_ENABLE_FRAMEBUFFER_HOST=OFF -DGUI_FORMS_ENABLE_SKIA=ON -DGUI_FORMS_EFFECT_VERIFY_REQUIRED=OFF -DGUI_FORMS_BUILD_TEXT_MASKS=ON -DGUI_FORMS_WARNINGS_AS_ERRORS=ON -DGUI_FORMS_HOST_TOOLS_DIR=@CORPUS@/build/gui_forms/Release -DGUI_FORMS_STX_PACKAGE_DIR=@BUILD@/stx-package -DFETCHCONTENT_SOURCE_DIR_GUI_FORMS_STX=@WORK@/stx -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
+target gui_forms Release-linux-arm64 aarch64-linux
+wait gui_forms Release-linux-arm64 enabled once the Linux x86-64 set is complete (its host tools come from gui_forms Release)
+config gui_forms Release-macos-arm64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_TOOLCHAIN_FILE=@WORK@/stxlib/cmake/macos-from-linux.cmake -DSTXMAC_ARCH=arm64 -DCMAKE_INSTALL_PREFIX=@BUILD@/prefix -DGUI_FORMS_ENABLE_MACOS_HOST=ON -DGUI_FORMS_ENABLE_WINDOWS_HOST=OFF -DGUI_FORMS_ENABLE_LINUX_HOST=OFF -DGUI_FORMS_ENABLE_SKIA=ON -DGUI_FORMS_BUILD_AUDIO=ON -DGUI_FORMS_HOST_TOOLS_DIR=@CORPUS@/build/gui_forms/Release -DGUI_FORMS_STX_PACKAGE_DIR=@BUILD@/stx-package -DFETCHCONTENT_SOURCE_DIR_GUI_FORMS_STX=@WORK@/stx -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
+target gui_forms Release-macos-arm64 aarch64-macos
+wait gui_forms Release-macos-arm64 needs the macOS API sysroot and runtime built and pinned by STXlib's tools (GUI.Forms preset macos-arm64-from-linux)
+config gui_forms Release-macos-x86_64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_TOOLCHAIN_FILE=@WORK@/stxlib/cmake/macos-from-linux.cmake -DSTXMAC_ARCH=x86_64 -DCMAKE_INSTALL_PREFIX=@BUILD@/prefix -DGUI_FORMS_ENABLE_MACOS_HOST=ON -DGUI_FORMS_ENABLE_WINDOWS_HOST=OFF -DGUI_FORMS_ENABLE_LINUX_HOST=OFF -DGUI_FORMS_ENABLE_SKIA=ON -DGUI_FORMS_BUILD_AUDIO=ON -DGUI_FORMS_HOST_TOOLS_DIR=@CORPUS@/build/gui_forms/Release -DGUI_FORMS_STX_PACKAGE_DIR=@BUILD@/stx-package -DFETCHCONTENT_SOURCE_DIR_GUI_FORMS_STX=@WORK@/stx -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
+target gui_forms Release-macos-x86_64 x86_64-macos
+wait gui_forms Release-macos-x86_64 needs the macOS API sysroot and runtime built and pinned by STXlib's tools (GUI.Forms preset macos-x86_64-from-linux)
+config gui_forms Release-windows-x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_TOOLCHAIN_FILE=@REPO@/cmake/llvm-windows-msvc.cmake -DGUI_FORMS_MSVC_RUNTIME=OWN -DGUI_FORMS_WINDOWS_ARCH=x64 -DCMAKE_INSTALL_PREFIX=@BUILD@/prefix -DGUI_FORMS_ENABLE_WINDOWS_HOST=ON -DGUI_FORMS_ENABLE_MACOS_HOST=OFF -DGUI_FORMS_ENABLE_LINUX_HOST=OFF -DGUI_FORMS_ENABLE_SKIA=ON -DGUI_FORMS_BUILD_AUDIO=ON -DGUI_FORMS_HOST_TOOLS_DIR=@CORPUS@/build/gui_forms/Release -DGUI_FORMS_STX_PACKAGE_DIR=@BUILD@/stx-package -DFETCHCONTENT_SOURCE_DIR_GUI_FORMS_STX=@WORK@/stx -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
+target gui_forms Release-windows-x64 x86_64-windows
+wait gui_forms Release-windows-x64 needs GUI_FORMS_OWN_RUNTIME_SOURCE, GUI_FORMS_OWN_RUNTIME_PREFIX and GUI_FORMS_LIBCXX_PREFIX built and pinned by tools/own_runtime.py
+config gui_forms Release-windows-arm64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_TOOLCHAIN_FILE=@REPO@/cmake/llvm-windows-msvc.cmake -DGUI_FORMS_MSVC_RUNTIME=OWN -DGUI_FORMS_WINDOWS_ARCH=arm64 -DCMAKE_INSTALL_PREFIX=@BUILD@/prefix -DGUI_FORMS_ENABLE_WINDOWS_HOST=ON -DGUI_FORMS_ENABLE_MACOS_HOST=OFF -DGUI_FORMS_ENABLE_LINUX_HOST=OFF -DGUI_FORMS_ENABLE_SKIA=ON -DGUI_FORMS_BUILD_AUDIO=ON -DGUI_FORMS_HOST_TOOLS_DIR=@CORPUS@/build/gui_forms/Release -DGUI_FORMS_STX_PACKAGE_DIR=@BUILD@/stx-package -DFETCHCONTENT_SOURCE_DIR_GUI_FORMS_STX=@WORK@/stx -DFETCHCONTENT_SOURCE_DIR_STXLIB=@WORK@/stxlib
+target gui_forms Release-windows-arm64 aarch64-windows
+wait gui_forms Release-windows-arm64 needs GUI_FORMS_OWN_RUNTIME_SOURCE, GUI_FORMS_OWN_RUNTIME_PREFIX and GUI_FORMS_LIBCXX_PREFIX built and pinned by tools/own_runtime.py
+# gui_forms_tests and the devkit on the other targets follow once GUI.Forms' configuration for the
+# target provides their test cache and SDK; they are listed when those configurations are enabled.
