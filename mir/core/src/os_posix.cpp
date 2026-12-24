@@ -1280,6 +1280,10 @@ Result<usize> current_directory(MutableBytes storage) {
     return success(length);
 }
 
+Result<usize> read_in(MutableBytes into) {
+    return pipe_read(file_of(0), into);
+}
+
 Status write_out(Bytes bytes) {
     return write_all(1, bytes);
 }

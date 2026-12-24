@@ -71,9 +71,11 @@ static void print_long(const char* name, long long value) {
     printf("inline constexpr long %s = %lld;\n", name, value);
 }
 
+#if defined(_WIN32)
 static void print_isize(const char* name, long long value) {
     printf("inline constexpr isize %s = %lld;\n", name, value);
 }
+#endif
 
 static void print_u32(const char* name, unsigned long long value) {
     printf("inline constexpr u32 %s = 0x%llx;\n", name, value);
