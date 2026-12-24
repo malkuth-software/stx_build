@@ -473,7 +473,7 @@ SSE_BINARY(d_div, "divsd", "movq", uint64_t)
 
 /* xmm0 = xmm1 * xmm0 + xmm2 with xmm0 = a, xmm1 = b, xmm2 = c (Intel:
  * VFMADD213 xmm0, xmm1, xmm2). The assembler needs no -m flag for it. */
-static uint32_t s_fma(uint32_t a, uint32_t b, uint32_t c) {
+__attribute__((target("fma"))) static uint32_t s_fma(uint32_t a, uint32_t b, uint32_t c) {
     uint32_t r;
     __asm__ volatile("movd %1, %%xmm0\n\tmovd %2, %%xmm1\n\tmovd %3, %%xmm2\n\t"
                      "vfmadd213ss %%xmm2, %%xmm1, %%xmm0\n\tmovd %%xmm0, %0"
@@ -481,7 +481,7 @@ static uint32_t s_fma(uint32_t a, uint32_t b, uint32_t c) {
     return r;
 }
 
-static uint64_t d_fma(uint64_t a, uint64_t b, uint64_t c) {
+__attribute__((target("fma"))) static uint64_t d_fma(uint64_t a, uint64_t b, uint64_t c) {
     uint64_t r;
     __asm__ volatile("movq %1, %%xmm0\n\tmovq %2, %%xmm1\n\tmovq %3, %%xmm2\n\t"
                      "vfmadd213sd %%xmm2, %%xmm1, %%xmm0\n\tmovq %%xmm0, %0"
@@ -516,7 +516,7 @@ static uint32_t d_to_s(uint64_t a) {
 /* ROUNDSS/ROUNDSD (SSE4.1): immediate bits 0-1 the mode as in MXCSR, bit 3
  * suppresses the precision exception. */
 #define SSE_ROUND(name, insn, mov, type, imm)                                                 \
-    static type name(type a) {                                                               \
+    __attribute__((target("sse4.1"))) static type name(type a) {                             \
         type r;                                                                              \
         __asm__ volatile(mov " %1, %%xmm0\n\t" insn " $" #imm ", %%xmm0, %%xmm0\n\t" mov " %%xmm0, %0" \
                          : "=r"(r) : "r"(a) : "xmm0");                                      \
@@ -640,7 +640,7 @@ SSE_COMPARE(d_compare_signaling, "comisd", "movq", uint64_t)
 /* F16C: VCVTPS2PH immediate bits 0-1 the mode as in MXCSR (bit 2 clear:
  * the immediate is used); VCVTPH2PS is exact. */
 #define F16C_NARROW(name, imm)                                                              \
-    static uint32_t name(uint32_t a) {                                                     \
+    __attribute__((target("f16c"))) static uint32_t name(uint32_t a) {                     \
         uint32_t r;                                                                        \
         __asm__ volatile("movd %1, %%xmm0\n\tvcvtps2ph $" #imm ", %%xmm0, %%xmm0\n\tmovd %%xmm0, %0" \
                          : "=r"(r) : "r"(a) : "xmm0");                                    \
@@ -661,7 +661,7 @@ static uint32_t s_to_h(uint32_t a, int mode) {
     }
 }
 
-static uint32_t h_to_s(uint32_t a) {
+__attribute__((target("f16c"))) static uint32_t h_to_s(uint32_t a) {
     uint32_t r;
     __asm__ volatile("movd %1, %%xmm0\n\tvcvtph2ps %%xmm0, %%xmm0\n\tmovd %%xmm0, %0" : "=r"(r) : "r"(a) : "xmm0");
     return r;
