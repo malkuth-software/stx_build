@@ -4,7 +4,7 @@ program core
 # Modules in inheritance order; a module includes only the headers of its declared parents.
 # tools/observe_os.c, tools/float_oracle.c and tools/text_oracle.c are compiled with a vendor's
 # headers on that vendor's system by the integrator and are not built from here.
-# Modules still being written (number, context, cli) and the tool mir-core join when they merge.
+# Modules still being written (number, context) and the tool mir-core join when they merge.
 
 module base
 header include/mir/core/base.hpp
@@ -85,6 +85,15 @@ parent base
 parent os
 parent memory
 
+module cli
+header include/mir/core/cli.hpp
+source src/cli.cpp
+parent base
+parent os
+parent memory
+parent containers
+parent text
+
 module test
 header include/mir/core/test.hpp
 source src/test.cpp
@@ -107,6 +116,7 @@ source tests/simd_test.cpp
 source tests/hash_test.cpp
 source tests/hash_vectors.cpp
 source tests/thread_test.cpp
+source tests/cli_test.cpp
 source tests/test_test.cpp
 uses base
 uses os
@@ -117,4 +127,5 @@ uses simd
 uses hash
 uses finding
 uses thread
+uses cli
 uses test

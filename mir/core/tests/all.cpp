@@ -16,6 +16,7 @@ extern const Span<const TestCase> text_tests;
 extern const Span<const TestCase> simd_tests;
 extern const Span<const TestCase> hash_tests;
 extern const Span<const TestCase> thread_tests;
+extern const Span<const TestCase> cli_tests;
 extern const Span<const TestCase> test_tests;
 
 // The os tests start this program as a child; os_test_entry runs the child's
@@ -33,6 +34,7 @@ const Span<const TestCase>* const all_tables[] = {
     &simd_tests,
     &hash_tests,
     &thread_tests,
+    &cli_tests,
     &test_tests,
 };
 
