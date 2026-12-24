@@ -1,7 +1,10 @@
 """Create a private compiler with IR and live pre-allocation hooks.
 
-Only input to the driver is the trusted existing CMake/Ninja build. We do
-not mutate the LLVM checkout, the stock compiler, or the source to be built.
+Only input to the driver is the trusted existing CMake/Ninja build: stock,
+or the patched base that base.py builds from the source fixes in
+bootstrap/patches. The hooked files are read from the source that build
+names, so on the base they carry the fixes too. We do not mutate the LLVM
+checkout, the input build, or the source to be built.
 """
 import argparse
 from pathlib import Path
@@ -56,6 +59,16 @@ def own_registers(text):
     addPass(stx_llvm::create_register_report());
 ''')
     return text
+
+
+def checked_order(order):
+    """An ld64 order file whose digest matches FILE.sha256 beside it."""
+    import hashlib
+    order=order.resolve(strict=True)
+    want=Path(str(order)+'.sha256').read_text().split()[0]
+    with order.open('rb') as f:
+        if hashlib.file_digest(f,'sha256').hexdigest()!=want: raise ValueError('order file does not match its digest')
+    return order
 
 
 def sanitizer(a):
@@ -142,6 +155,9 @@ def build(a):
     # Include the existing live dispatcher and the same two stock budgets.
     at=min(link.index(str(value)) for value in libs.values())
     link[at:at]=[*linked,a.libraries/'libstx_priroda_stalls.a',a.libraries/'libstx_priroda_dispatch.a',a.libraries/'libstx_priroda.a']
+    # An input build configured with an order file (base.py --order-file) already passes it here.
+    if a.order_file is not None and not any(w.startswith('-Wl,-order_file,') for w in link):
+        link.insert(link.index('-o'),'-Wl,-order_file,'+str(checked_order(a.order_file)))
     invoke([*link,*sanitizer(a),*runtime(a)],stock,work/'link.log')
     subprocess.run([work/'clang-23','--version'],check=True)
     if a.llc: build_llc(a,db,libs,common,source)
@@ -200,9 +216,11 @@ def build_llc(a,db,libs,common,source):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
-    for k in ('stock','adapter','engine','libraries','output'): p.add_argument(k,type=Path)
+    p.add_argument('stock',type=Path,help='the input build: stock, or a patched base from base.py')
+    for k in ('adapter','engine','libraries','output'): p.add_argument(k,type=Path)
     p.add_argument('--reuse',action='store_true')
     p.add_argument('--llc',action='store_true',help='also link an llc with the same hooks')
     p.add_argument('--sanitize',action='store_true',help='address and undefined-behaviour sanitizers in the private components')
     p.add_argument('--sanitizer-resources',type=Path,help='a Clang 23 resource directory with the sanitizer runtimes')
+    p.add_argument('--order-file',type=Path,help='an ld64 order file for the private clang-23 when the input build has none')
     build(p.parse_args())

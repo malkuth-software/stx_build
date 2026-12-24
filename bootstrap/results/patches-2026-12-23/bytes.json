@@ -1,0 +1,46 @@
+{
+ "stock": "$STOCK",
+ "measure": "$REPEATS/tools/measure",
+ "mine": "/priroda/patches/",
+ "compilers": {
+  "stock": {
+   "path": "$STOCK/bin/clang-23"
+  },
+  "base": {
+   "path": "$WORK/base/tree/bin/clang-23"
+  },
+  "dstock-off": {
+   "path": "$WORK/d-stock/clang-23"
+  },
+  "dbase-off": {
+   "path": "$WORK/d-base/clang-23"
+  },
+  "dstock-d": {
+   "path": "$WORK/d-stock/clang-23",
+   "env": {
+    "STX_SHAPING": "demands",
+    "STX_READY": "live",
+    "STX_NESTED": "$BOOT/work/feedback/index.bin",
+    "STX_SHAPE_STATS": "$WORK/judge/stats-dstock"
+   }
+  },
+  "dbase-d": {
+   "path": "$WORK/d-base/clang-23",
+   "env": {
+    "STX_SHAPING": "demands",
+    "STX_READY": "live",
+    "STX_NESTED": "$BOOT/work/feedback/index.bin",
+    "STX_SHAPE_STATS": "$WORK/judge/stats-dbase"
+   }
+  },
+  "shaper4-d": {
+   "path": "$BOOT/shaper4/clang-23",
+   "env": {
+    "STX_SHAPING": "demands",
+    "STX_READY": "live",
+    "STX_NESTED": "$BOOT/work/feedback/index.bin",
+    "STX_SHAPE_STATS": "$WORK/judge/stats-shaper4"
+   }
+  }
+ }
+}

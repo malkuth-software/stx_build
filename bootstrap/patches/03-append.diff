@@ -1,0 +1,37 @@
+[ADT] SmallVector: read the size once in append
+
+append(range) and append(N, Elt) re-read the size after the copy or fill.
+Read it once (before reserve, which keeps it) and write at
+begin() + Count.
+
+Against LLVM 23.1.7 (stx-analysis-01a2968f/secondsrc). See RESULTS.md for the measurement.
+
+--- a/llvm/include/llvm/ADT/SmallVector.h
++++ b/llvm/include/llvm/ADT/SmallVector.h
+@@ -703,9 +703,11 @@
+     if constexpr (HasIteratorTag<ItTy, std::forward_iterator_tag>::value) {
+       this->assertSafeToAddRange(in_start, in_end);
+       size_type NumInputs = std::distance(in_start, in_end);
+-      this->reserve(this->size() + NumInputs);
+-      this->uninitialized_copy(in_start, in_end, this->end());
+-      this->set_size(this->size() + NumInputs);
++      // Read the size once: reserving and copying do not change it.
++      const size_t Count = this->size();
++      this->reserve(Count + NumInputs);
++      this->uninitialized_copy(in_start, in_end, this->begin() + Count);
++      this->set_size(Count + NumInputs);
+     } else {
+       // Input iterator, we can't know ahead how many elements we'll add.
+       for (; in_start != in_end; ++in_start)
+@@ -716,8 +718,9 @@
+   /// Append \p NumInputs copies of \p Elt to the end.
+   void append(size_type NumInputs, ValueParamT Elt) {
+     const T *EltPtr = this->reserveForParamAndGetAddress(Elt, NumInputs);
+-    std::uninitialized_fill_n(this->end(), NumInputs, *EltPtr);
+-    this->set_size(this->size() + NumInputs);
++    const size_t Count = this->size();
++    std::uninitialized_fill_n(this->begin() + Count, NumInputs, *EltPtr);
++    this->set_size(Count + NumInputs);
+   }
+ 
+   void append(std::initializer_list<T> IL) {

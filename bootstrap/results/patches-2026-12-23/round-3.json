@@ -1,0 +1,59 @@
+{
+  "children_system_s": 90.052846,
+  "children_user_s": 2305.3967559999996,
+  "commands": 4788,
+  "commands_sha256": "7cb34efa68fb1f988361d217042760e987916597824960f4544e03e5414b8048",
+  "configure_ns": 15651476750,
+  "driver_sha256": "cb1c613c6cf53e00e7dd0d5030c384635719ef93be2dfa243dc14b2f304e4d26",
+  "end": "2026-12-23T19:36:46+00:00",
+  "jobs": 4,
+  "load_after": [
+    6.00048828125,
+    6.591796875,
+    6.642578125
+  ],
+  "load_before": [
+    8.49267578125,
+    8.8642578125,
+    7.31884765625
+  ],
+  "ninja_ns": 683666582333,
+  "ninja_rows": 4116,
+  "object_count": 2881,
+  "object_work_ms": 2467147,
+  "options": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DLLVM_ENABLE_PROJECTS=clang;lld",
+    "-DLLVM_TARGETS_TO_BUILD=AArch64;X86",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG",
+    "-DLLVM_ENABLE_ASSERTIONS=OFF",
+    "-DLLVM_INCLUDE_BENCHMARKS=OFF",
+    "-DLLVM_INCLUDE_EXAMPLES=OFF",
+    "-DLLVM_ENABLE_LIBXML2=OFF",
+    "-DLLVM_ENABLE_ZSTD=OFF",
+    "-DLLVM_ENABLE_ZLIB=OFF",
+    "-DLLVM_PARALLEL_LINK_JOBS=1",
+    "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+    "-DLLVM_ENABLE_WERROR=OFF",
+    "-DCLANG_ENABLE_STATIC_ANALYZER=ON",
+    "-DLLVM_ENABLE_BINDINGS=OFF",
+    "-DLLVM_CCACHE_BUILD=OFF"
+  ],
+  "products": {
+    "clang-23": "c98839be5715b8c730be89301c003aced7832305c86dd2a1230335d7d4d5bede",
+    "llc": "cd445775a3770380c77f8905dd4fbdbbf4cb779bfccef83d186412ab415ceb8c",
+    "lld": "f04edf0057d03e9392438fc1c20e540705ac891f13e2e9fac1b480db9de761ac"
+  },
+  "source_date_epoch": 1767225600,
+  "stage": 3,
+  "start": "2026-12-23T19:25:22+00:00",
+  "status": 0,
+  "targets": [
+    "clang",
+    "llc",
+    "lld",
+    "clang-resource-headers"
+  ],
+  "version": "clang version 23.1.7"
+}

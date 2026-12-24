@@ -1,0 +1,7 @@
+records 144 clean 144
+outputs identical across compilers: True {}
+6 files, 8 rounds complete for base
+compiler                   ins%     se     cyc%     se  fileMed n
+base-order               -0.378  0.011   -1.699  0.154   -0.408 8
+d-order                  -0.438  0.008   -1.587  0.116   -0.524 8
+stock                    +0.000  0.000   +0.000  0.000   +0.000 8

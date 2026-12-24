@@ -1,0 +1,12 @@
+records 1152 clean 1152
+outputs identical across compilers: True {}
+12 files, 12 rounds complete for base
+compiler                   ins%     se     cyc%     se  fileMed n
+base                     -0.516  0.009   -0.838  0.075   -0.528 12
+base-order               -0.524  0.009   -2.572  0.076   -0.546 12
+d                        -0.672  0.009   -0.831  0.090   -0.706 12
+d-order                  -0.706  0.008   -2.416  0.079   -0.740 12
+d-order-p2112            -0.682  0.016   -2.451  0.126   -0.730 12
+noise                    +0.020  0.014   -0.024  0.087   +0.008 12
+order                    -0.069  0.011   -1.728  0.087   -0.090 12
+stock                    +0.000  0.000   +0.000  0.000   +0.000 12

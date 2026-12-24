@@ -1,0 +1,48 @@
+[Basic] Define tok::isAnnotation inline
+
+It was an out-of-line call, so callers reloaded the token after it.
+The body is unchanged.
+
+Against LLVM 23.1.7 (stx-analysis-01a2968f/secondsrc). See RESULTS.md for the measurement.
+
+--- a/clang/include/clang/Basic/TokenKinds.h
++++ b/clang/include/clang/Basic/TokenKinds.h
+@@ -155,8 +155,17 @@
+   return isInLiteralRange;
+ }
+ 
+-/// Return true if this is any of tok::annot_* kinds.
+-bool isAnnotation(TokenKind K);
++/// Return true if this is any of tok::annot_* kinds. Defined here so that
++/// callers see that it reads nothing but \p K.
++inline bool isAnnotation(TokenKind K) {
++  switch (K) {
++#define ANNOTATION(X) case annot_ ## X: return true;
++#include "clang/Basic/TokenKinds.def"
++  default:
++    break;
++  }
++  return false;
++}
+ 
+ /// Return true if this is an annotation token representing a pragma.
+ bool isPragmaAnnotation(TokenKind K);
+--- a/clang/lib/Basic/TokenKinds.cpp
++++ b/clang/lib/Basic/TokenKinds.cpp
+@@ -67,16 +67,6 @@
+   return nullptr;
+ }
+ 
+-bool tok::isAnnotation(TokenKind Kind) {
+-  switch (Kind) {
+-#define ANNOTATION(X) case annot_ ## X: return true;
+-#include "clang/Basic/TokenKinds.def"
+-  default:
+-    break;
+-  }
+-  return false;
+-}
+-
+ bool tok::isPragmaAnnotation(TokenKind Kind) {
+   switch (Kind) {
+ #define PRAGMA_ANNOTATION(X) case annot_ ## X: return true;

@@ -100,8 +100,13 @@ def main(a):
         stats=saved/'configure-counters'
         stats.mkdir()
         env.update(STX_READY='live',STX_NESTED=str(root/'feedback/index.bin'),
-                   STX_SHAPING='on',STX_SHAPE_STATS=str(stats))
-    config=['cmake','-G','Ninja','-S',src/'llvm','-B',build,*OPTIONS]
+                   STX_SHAPING=a.shaping,STX_SHAPE_STATS=str(stats))
+    order=None
+    if a.order_file is not None:
+        # Clang's own option: ld64 gets -order_file at clang-23's link (base.py --order-file).
+        order=a.order_file.resolve(strict=True)
+        require(digest(order)==Path(str(order)+'.sha256').read_text().split()[0],'order file does not match its digest')
+    config=['cmake','-G','Ninja','-S',src/'llvm','-B',build,*OPTIONS,*(['-DCLANG_ORDER_FILE='+str(order)] if order else [])]
     begin=time.monotonic_ns()
     with (saved/'configure.log').open('wb') as log:
         subprocess.run(config,cwd=root,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
@@ -121,7 +126,8 @@ def main(a):
     cmd=['ninja','-C',build,'-j',str(JOBS),*TARGETS]
     meta=dict(stage=stage,driver_sha256=sha,version=version.splitlines()[0],jobs=JOBS,targets=TARGETS,
               options=OPTIONS,configure_ns=cfg_ns,commands=len(rows),commands_sha256=sig,
-              start=stamp(),load_before=os.getloadavg(),source_date_epoch=int(env['SOURCE_DATE_EPOCH']))
+              start=stamp(),load_before=os.getloadavg(),source_date_epoch=int(env['SOURCE_DATE_EPOCH']),
+              order_sha256=digest(order) if order else None)
     write(saved/'start.json',meta)
     print(meta['start'],'ninja -C tree -j',JOBS,*TARGETS,'database',sig,flush=True)
     with (saved/'build.log').open('wb') as log:
@@ -155,4 +161,7 @@ if __name__=='__main__':
     p.add_argument('stage',type=int,choices=(1,2,3))
     for k in ('source','seed','work'): p.add_argument(k,type=Path)
     p.add_argument('--candidate',type=Path)
+    p.add_argument('--order-file',type=Path,help='an ld64 order file for clang-23 (FILE.sha256 beside it), in every round')
+    p.add_argument('--shaping',default='on',choices=('on','reorder','sinking','windows','branches','demands'),
+                   help='STX_SHAPING for the second round (METHOD.md); d is demands')
     main(p.parse_args())
