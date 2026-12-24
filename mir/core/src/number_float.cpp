@@ -19,7 +19,7 @@ namespace mir::core {
 // x87 format; they are set to the target's own rule and to the 387 reading.
 extern const FloatRules float_rules_x86_64 = {
     Tininess::after_rounding, NanPropagation::first_nan_operand, NanPropagation::larger_significand, NanSign::negative,
-    FmaInfZeroNan::raise_invalid, FmaNanOrder::abc, IntegerOverflow::indefinite, X87Noncanonical::pseudo_denormal_value,
+    FmaInfZeroNan::raise_invalid, FmaNanOrder::bac, IntegerOverflow::indefinite, X87Noncanonical::pseudo_denormal_value,
 };
 
 extern const FloatRules float_rules_aarch64 = {
@@ -856,10 +856,20 @@ FloatResult float_fma(Float a, Float b, Float c, Rounding rounding, const FloatR
             }
         }
         Unpacked ordered[3] = {x, y, z};
-        if (rules.fma_nan_order == FmaNanOrder::cab) {
+        switch (rules.fma_nan_order) {
+        case FmaNanOrder::abc:
+            break;
+        case FmaNanOrder::bac:
+            ordered[0] = y;
+            ordered[1] = x;
+            break;
+        case FmaNanOrder::cab:
             ordered[0] = z;
             ordered[1] = x;
             ordered[2] = y;
+            break;
+        default:
+            trap(Fault::invariant, MIR_SITE);
         }
         Span<const Unpacked> span = {ordered, 3};
         return nan_result(span, format, rules, flags);
@@ -1481,7 +1491,7 @@ FloatResult next_step(Float a, const FloatRules& rules, bool up) {
         return make_result(make_float(format, sign_bit(f, !up) | 1), 0);
     }
     if (x.kind == Kind::infinity) {
-        if (x.negative == !up) {
+        if (x.negative == up) { // toward zero: nextUp(-inf), nextDown(+inf)
             return make_result(largest_of(format, x.negative), 0);
         }
         return make_result(infinity_of(format, x.negative), 0);

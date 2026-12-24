@@ -153,7 +153,9 @@ enum class FmaInfZeroNan : u8 {
 };
 // The order in which fma's NaN operands are considered.
 enum class FmaNanOrder : u8 {
-    abc,  // a, b, c: x86 VFMADD213 with a in the destination, as the oracle issues it
+    abc,  // a, b, c: SoftFloat's mulAdd (TestFloat's reference)
+    bac,  // b, a, c: x86 VFMADD213 with a in the destination, as the oracle issues it (shown by its records:
+          // of NaNs in a and b the result is b's, whatever their kinds)
     cab,  // c, a, b: AArch64 FMADD, whose addend is the first operand of FPProcessNaNs3
 };
 // The integer a float-to-integer conversion gives when the value is NaN or out of range.
@@ -182,7 +184,7 @@ struct FloatRules {
 // The default environments of the two targets. Every field here is a claim about hardware
 // that the oracle test of this piece must confirm; say in the report which you have not.
 // x86_64: after_rounding, first_nan_operand, larger_significand, negative,
-// raise_invalid, abc, indefinite, pseudo_denormal_value.
+// raise_invalid, bac, indefinite, pseudo_denormal_value.
 // aarch64: before_rounding, signaling_first, (x87 unused: signaling_first),
 // positive, raise_invalid_default_nan, cab, saturate, (x87 unused:
 // pseudo_denormal_value).

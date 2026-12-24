@@ -31,6 +31,7 @@
 #include "mir/core/number.hpp"
 #include "mir/core/os.hpp"
 #include "mir/core/test.hpp"
+#include "mir/core/text.hpp"
 
 #include "number_vectors.hpp"
 
@@ -802,6 +803,108 @@ Float make_float(u128 bits, FloatFormat format) {
     return value;
 }
 
+// ---- Notes on mismatches ----------------------------------------------------------------
+
+// Each test notes at most this many mismatches, the first ones met.
+constexpr u32 note_limit = 4;
+
+void write_text(Writer& out, const char* text) {
+    out.bytes(text_of(text));
+}
+
+void write_hex_128(Writer& out, u128 value) {
+    u64 high = static_cast<u64>(value >> 64);
+    if (high != 0) {
+        out.hexadecimal(high, 0, '0');
+        out.hexadecimal(static_cast<u64>(value), 16, '0');
+        return;
+    }
+    out.hexadecimal(static_cast<u64>(value), 0, '0');
+}
+
+const char* format_name(FloatFormat format) {
+    switch (format) {
+    case FloatFormat::binary16: return "binary16";
+    case FloatFormat::binary32: return "binary32";
+    case FloatFormat::binary64: return "binary64";
+    case FloatFormat::binary128: return "binary128";
+    case FloatFormat::x87_extended: return "x87";
+    }
+    return "format?";
+}
+
+const char* rounding_name(Rounding rounding) {
+    switch (rounding) {
+    case Rounding::nearest_even: return "ne";
+    case Rounding::toward_zero: return "tz";
+    case Rounding::upward: return "up";
+    case Rounding::downward: return "dn";
+    case Rounding::nearest_away: return "na";
+    }
+    return "rounding?";
+}
+
+const char* rules_name(const FloatRules& rules) {
+    if (&rules == &float_rules_x86_64) return "x86_64";
+    if (&rules == &float_rules_aarch64) return "aarch64";
+    return "testfloat";
+}
+
+const char* order_name(FloatOrder order) {
+    switch (order) {
+    case FloatOrder::less: return "lt";
+    case FloatOrder::equal: return "eq";
+    case FloatOrder::greater: return "gt";
+    case FloatOrder::unordered: return "un";
+    }
+    return "order?";
+}
+
+// One mismatch: what was checked, the operands, and the two sides.
+struct MismatchNote {
+    const char* what;
+    FloatFormat format;
+    Rounding rounding;
+    const FloatRules* rules;
+    u128 operands[3];
+    u32 operand_count;
+    u128 got_bits;
+    u8 got_flags;
+    u128 expected_bits;
+    u8 expected_flags;
+};
+
+void note_mismatch(Test& test, u32& noted, const MismatchNote& mismatch) {
+    if (noted >= note_limit) {
+        return;
+    }
+    noted += 1;
+    u8 storage[512] = {};
+    MutableBytes span = {storage, sizeof(storage)};
+    Writer out = writer_over(span);
+    write_text(out, mismatch.what);
+    out.byte(' ');
+    write_text(out, format_name(mismatch.format));
+    out.byte(' ');
+    write_text(out, rounding_name(mismatch.rounding));
+    out.byte(' ');
+    write_text(out, mismatch.rules == nullptr ? "-" : rules_name(*mismatch.rules));
+    write_text(out, " operands");
+    for (u32 i = 0; i < mismatch.operand_count; i += 1) {
+        out.byte(' ');
+        write_hex_128(out, mismatch.operands[i]);
+    }
+    write_text(out, " got ");
+    write_hex_128(out, mismatch.got_bits);
+    write_text(out, " flags ");
+    out.hexadecimal(mismatch.got_flags, 2, '0');
+    write_text(out, " expected ");
+    write_hex_128(out, mismatch.expected_bits);
+    write_text(out, " flags ");
+    out.hexadecimal(mismatch.expected_flags, 2, '0');
+    note(test, out.written());
+}
+
 Outcome from_result(FloatResult result) {
     Outcome outcome = {result.value.bits, FloatOrder::unordered, result.flags.bits};
     return outcome;
@@ -882,6 +985,31 @@ void check_by_operation(Test& test, const u32 (&mismatches)[operation_count]) {
     MIR_CHECK(test, mismatches[static_cast<u32>(Operation::maxx86)] == 0);
 }
 
+
+// "oracle <rules> <the record> | got <result> <flags>" for a record whose
+// outcome differs.
+void note_record(Test& test, u32& noted, const FloatRules& rules, Bytes line, const Record& record, const Outcome& outcome) {
+    if (noted >= note_limit) {
+        return;
+    }
+    noted += 1;
+    u8 storage[512] = {};
+    MutableBytes span = {storage, sizeof(storage)};
+    Writer out = writer_over(span);
+    write_text(out, "oracle ");
+    write_text(out, rules_name(rules));
+    out.byte(' ');
+    out.bytes(line);
+    write_text(out, " | got ");
+    if (record.operation == Operation::cmpq || record.operation == Operation::cmps) {
+        write_text(out, order_name(outcome.order));
+    } else {
+        write_hex_128(out, outcome.bits);
+    }
+    out.byte(' ');
+    out.hexadecimal(outcome.flags, 2, '0');
+    note(test, out.written());
+}
 // ---- Reference (1): the hardware --------------------------------------------------------
 
 void check_oracle_file(Test& test, const char* name, const FloatRules& rules) {
@@ -896,6 +1024,7 @@ void check_oracle_file(Test& test, const char* name, const FloatRules& rules) {
     Bytes line = {nullptr, 0};
     u32 records = 0;
     u32 malformed = 0;
+    u32 noted = 0;
     u32 mismatches[operation_count] = {};
     while (next_line(all, position, line)) {
         usize start = 0;
@@ -924,6 +1053,7 @@ void check_oracle_file(Test& test, const char* name, const FloatRules& rules) {
         Outcome outcome = evaluate(record, rules);
         if (!matches(record, outcome)) {
             mismatches[static_cast<u32>(record.operation)] += 1;
+            note_record(test, noted, rules, line, record, outcome);
         }
     }
     release_data(data);
@@ -1347,6 +1477,58 @@ constexpr Rounding all_roundings[5] = {Rounding::nearest_even, Rounding::toward_
 
 // ---- Reference (3): exact identities ------------------------------------------------------
 
+// An x87 pseudo-denormal: float_class says invalid_encoding, arithmetic and
+// comparison read the value it denotes.
+bool is_pseudo_denormal(const TestFormat& f, u128 bits) {
+    return f.explicit_integer && biased_of(f, bits) == 0 && ((bits >> 63) & 1) != 0;
+}
+
+void note_identity(Test& test, u32& noted, const char* what, const FloatRules& rules, Rounding rounding, Float a, Float b,
+                   FloatResult got, FloatResult expected) {
+    MismatchNote mismatch = {what, a.format, rounding, &rules, {a.bits, b.bits, 0}, 2,
+                             got.value.bits, got.flags.bits, expected.value.bits, expected.flags.bits};
+    note_mismatch(test, noted, mismatch);
+}
+
+void write_comparison(Writer& out, const char* label, FloatComparison comparison) {
+    out.byte(' ');
+    write_text(out, label);
+    out.byte(' ');
+    write_text(out, order_name(comparison.order));
+    out.byte(' ');
+    out.hexadecimal(comparison.flags.bits, 2, '0');
+}
+
+void note_comparison(Test& test, u32& noted, const FloatRules& rules, Rounding rounding, Float a, Float b, FloatComparison quiet_ab,
+                     FloatComparison quiet_ba, FloatComparison signaling_ab, FloatComparison signaling_ba) {
+    if (noted >= note_limit) {
+        return;
+    }
+    noted += 1;
+    u8 storage[512] = {};
+    MutableBytes span = {storage, sizeof(storage)};
+    Writer out = writer_over(span);
+    write_text(out, "compare ");
+    write_text(out, format_name(a.format));
+    out.byte(' ');
+    write_text(out, rounding_name(rounding));
+    out.byte(' ');
+    write_text(out, rules_name(rules));
+    write_text(out, " operands ");
+    write_hex_128(out, a.bits);
+    out.byte(' ');
+    write_hex_128(out, b.bits);
+    write_text(out, " classes ");
+    out.unsigned_decimal(static_cast<u8>(float_class(a)));
+    out.byte(' ');
+    out.unsigned_decimal(static_cast<u8>(float_class(b)));
+    write_comparison(out, "quiet(a,b)", quiet_ab);
+    write_comparison(out, "quiet(b,a)", quiet_ba);
+    write_comparison(out, "signaling(a,b)", signaling_ab);
+    write_comparison(out, "signaling(b,a)", signaling_ba);
+    note(test, out.written());
+}
+
 struct IdentityCounts {
     u32 commutative;
     u32 multiply_by_one;
@@ -1357,7 +1539,8 @@ struct IdentityCounts {
     u32 exact_square;
 };
 
-void check_identities(const TestFormat& f, const FloatRules& rules, Rounding rounding, Generator& generator, IdentityCounts& failures) {
+void check_identities(Test& test, u32& noted, const TestFormat& f, const FloatRules& rules, Rounding rounding, Generator& generator,
+                      IdentityCounts& failures) {
     FloatFormat format = f.format;
     Float one = make_float(compose(f, false, static_cast<u32>(f.bias), 0), format);
     Float positive_zero = make_float(0, format);
@@ -1369,23 +1552,42 @@ void check_identities(const TestFormat& f, const FloatRules& rules, Rounding rou
 
         FloatResult ab = float_add(a, b, rounding, rules);
         FloatResult ba = float_add(b, a, rounding, rules);
-        if (!is_nan_class(float_class(ab.value)) && !same_result(ab, ba)) failures.commutative += 1;
+        if (!is_nan_class(float_class(ab.value)) && !same_result(ab, ba)) {
+            failures.commutative += 1;
+            note_identity(test, noted, "add(a,b)=add(b,a)", rules, rounding, a, b, ab, ba);
+        }
         FloatResult mab = float_mul(a, b, rounding, rules);
         FloatResult mba = float_mul(b, a, rounding, rules);
-        if (!is_nan_class(float_class(mab.value)) && !same_result(mab, mba)) failures.commutative += 1;
+        if (!is_nan_class(float_class(mab.value)) && !same_result(mab, mba)) {
+            failures.commutative += 1;
+            note_identity(test, noted, "mul(a,b)=mul(b,a)", rules, rounding, a, b, mab, mba);
+        }
 
         if (is_number_class(class_a)) {
             FloatResult product = float_mul(a, one, rounding, rules);
-            if (product.value.bits != a.bits || product.flags.bits != 0) failures.multiply_by_one += 1;
+            if (product.value.bits != a.bits || product.flags.bits != 0) {
+                failures.multiply_by_one += 1;
+                FloatResult expected = {a, {0}};
+                note_identity(test, noted, "mul(a,1)=a", rules, rounding, a, one, product, expected);
+            }
         }
 
         if (!is_nan_class(class_b)) {
             Float negated = make_float(b.bits ^ (u128{1} << (f.width - 1)), format);
-            if (!same_result(float_sub(a, b, rounding, rules), float_add(a, negated, rounding, rules))) failures.subtract_as_add += 1;
+            FloatResult difference = float_sub(a, b, rounding, rules);
+            FloatResult sum = float_add(a, negated, rounding, rules);
+            if (!same_result(difference, sum)) {
+                failures.subtract_as_add += 1;
+                note_identity(test, noted, "sub(a,b)=add(a,-b)", rules, rounding, a, b, difference, sum);
+            }
         }
 
         if (is_finite_nonzero_class(class_a) && is_finite_nonzero_class(class_b)) {
-            if (!same_result(float_fma(a, b, positive_zero, rounding, rules), mab)) failures.fma_with_zero += 1;
+            FloatResult fused = float_fma(a, b, positive_zero, rounding, rules);
+            if (!same_result(fused, mab)) {
+                failures.fma_with_zero += 1;
+                note_identity(test, noted, "fma(a,b,+0)=mul(a,b)", rules, rounding, a, b, fused, mab);
+            }
         }
 
         FloatComparison quiet_ab = float_compare_quiet(a, b);
@@ -1394,13 +1596,16 @@ void check_identities(const TestFormat& f, const FloatRules& rules, Rounding rou
         FloatComparison signaling_ba = float_compare_signaling(b, a);
         bool comparisons = quiet_ab.order == mirror(quiet_ba.order) && quiet_ab.flags.bits == quiet_ba.flags.bits;
         comparisons = comparisons && signaling_ab.order == quiet_ab.order && signaling_ab.flags.bits == signaling_ba.flags.bits;
-        if (is_number_class(class_a)) {
+        if (is_number_class(class_a) || is_pseudo_denormal(f, a.bits)) {
             FloatComparison self = float_compare_signaling(a, a);
             comparisons = comparisons && self.order == FloatOrder::equal && self.flags.bits == 0;
         } else {
             comparisons = comparisons && quiet_ab.order == FloatOrder::unordered && signaling_ab.flags.bits == float_invalid;
         }
-        if (!comparisons) failures.comparison += 1;
+        if (!comparisons) {
+            failures.comparison += 1;
+            note_comparison(test, noted, rules, rounding, a, b, quiet_ab, quiet_ba, signaling_ab, signaling_ba);
+        }
 
         // Widening is exact and narrowing back restores the bits.
         if (is_number_class(class_a)) {
@@ -1410,7 +1615,11 @@ void check_identities(const TestFormat& f, const FloatRules& rules, Rounding rou
                 if (!wider) continue;
                 FloatResult widened = float_convert(a, wide.format, rounding, rules);
                 FloatResult back = float_convert(widened.value, format, rounding, rules);
-                if (widened.flags.bits != 0 || back.flags.bits != 0 || back.value.bits != a.bits) failures.round_trip += 1;
+                if (widened.flags.bits != 0 || back.flags.bits != 0 || back.value.bits != a.bits) {
+                    failures.round_trip += 1;
+                    FloatResult expected = {a, {0}};
+                    note_identity(test, noted, "convert(convert(a,wide),a)=a", rules, rounding, a, widened.value, back, expected);
+                }
             }
         }
     }
@@ -1428,18 +1637,23 @@ void check_identities(const TestFormat& f, const FloatRules& rules, Rounding rou
         FloatResult x = float_mul(y.value, y.value, rounding, rules);
         FloatResult root = float_sqrt(x.value, rounding, rules);
         bool exact = base.flags.bits == 0 && y.flags.bits == 0 && x.flags.bits == 0;
-        if (!exact || root.value.bits != y.value.bits || root.flags.bits != 0) failures.exact_square += 1;
+        if (!exact || root.value.bits != y.value.bits || root.flags.bits != 0) {
+            failures.exact_square += 1;
+            FloatResult expected = {y.value, {0}};
+            note_identity(test, noted, "sqrt(y*y)=y", rules, rounding, x.value, y.value, root, expected);
+        }
     }
 }
 
 void test_float_identities(Test& test) {
     Generator generator = {0x0B01'0008'0000'0004};
     IdentityCounts failures = {};
+    u32 noted = 0;
     const FloatRules* rule_sets[2] = {&float_rules_x86_64, &float_rules_aarch64};
     for (u32 f = 0; f < 5; f += 1) {
         for (u32 r = 0; r < 2; r += 1) {
             for (u32 m = 0; m < 5; m += 1) {
-                check_identities(test_formats[f], *rule_sets[r], all_roundings[m], generator, failures);
+                check_identities(test, noted, test_formats[f], *rule_sets[r], all_roundings[m], generator, failures);
             }
         }
     }
@@ -1657,7 +1871,7 @@ void test_float_class_and_defaults(Test& test) {
     MIR_CHECK(test, float_rules_aarch64.tininess == Tininess::before_rounding && float_rules_aarch64.propagation == NanPropagation::signaling_first);
     MIR_CHECK(test, float_rules_aarch64.default_nan_sign == NanSign::positive && float_rules_aarch64.int_conversion_overflow == IntegerOverflow::saturate);
     MIR_CHECK(test, float_rules_x86_64.x87_propagation == NanPropagation::larger_significand);
-    MIR_CHECK(test, float_rules_x86_64.fma_inf_zero_nan == FmaInfZeroNan::raise_invalid && float_rules_x86_64.fma_nan_order == FmaNanOrder::abc);
+    MIR_CHECK(test, float_rules_x86_64.fma_inf_zero_nan == FmaInfZeroNan::raise_invalid && float_rules_x86_64.fma_nan_order == FmaNanOrder::bac);
     MIR_CHECK(test, float_rules_x86_64.x87_noncanonical == X87Noncanonical::pseudo_denormal_value);
     MIR_CHECK(test, float_rules_aarch64.fma_inf_zero_nan == FmaInfZeroNan::raise_invalid_default_nan && float_rules_aarch64.fma_nan_order == FmaNanOrder::cab);
 }
@@ -1882,6 +2096,7 @@ void test_float_exponents(Test& test) {
 void test_float_next(Test& test) {
     Generator generator = {0x0B01'0008'0000'0012};
     u32 failures[3] = {};
+    u32 noted = 0;
     for (u32 fi = 0; fi < 5; fi += 1) {
         const TestFormat& f = test_formats[fi];
         u128 sign = sign_of(f);
@@ -1916,14 +2131,29 @@ void test_float_next(Test& test) {
                     }
                     bool agrees = up.value.bits == expected_up && down.value.bits == expected_down;
                     agrees = agrees && (up.flags.bits | down.flags.bits) == 0;
-                    if (!agrees) failures[0] += 1;
+                    if (!agrees) {
+                        failures[0] += 1;
+                        MismatchNote up_note = {"next_up(encoding+1)", f.format, Rounding::nearest_even, &rules, {a.bits, 0, 0}, 1,
+                                                up.value.bits, up.flags.bits, expected_up, 0};
+                        note_mismatch(test, noted, up_note);
+                        MismatchNote down_note = {"next_down(encoding-1)", f.format, Rounding::nearest_even, &rules, {a.bits, 0, 0}, 1,
+                                                  down.value.bits, down.flags.bits, expected_down, 0};
+                        note_mismatch(test, noted, down_note);
+                    }
                 }
                 if (finite) {
                     FloatComparison back = float_compare_quiet(float_next_down(up.value, rules).value, a);
                     FloatComparison above = float_compare_quiet(up.value, a);
                     bool inverse = back.order == FloatOrder::equal && above.order == FloatOrder::greater;
                     inverse = inverse && float_compare_quiet(down.value, a).order == FloatOrder::less;
-                    if (!inverse) failures[1] += 1;
+                    if (!inverse) {
+                        failures[1] += 1;
+                        FloatResult back_result = float_next_down(up.value, rules);
+                        MismatchNote inverse_note = {"next_down(next_up(a))=a", f.format, Rounding::nearest_even, &rules,
+                                                     {a.bits, up.value.bits, down.value.bits}, 3, back_result.value.bits,
+                                                     back_result.flags.bits, a.bits, 0};
+                        note_mismatch(test, noted, inverse_note);
+                    }
                 }
                 if (kind == FloatClass::signaling_nan) {
                     if (up.flags.bits != float_invalid || !is_nan_class(float_class(up.value))) failures[2] += 1;
