@@ -270,9 +270,25 @@ def x86_findings(function, mnemonic, operands, raw):
         reasons.append("MMX register")
     if not wide and RE_X86_YMM.search(operands):
         reasons.append("ymm register (AVX)")
-    if mnemonic not in X86_BASELINE and mnemonic not in extra:
+    if mnemonic not in X86_BASELINE and mnemonic not in extra and not x86_is_rep_bsf(mnemonic, raw):
         reasons.append("mnemonic outside the baseline")
     return reasons
+
+
+def x86_is_rep_bsf(mnemonic, raw):
+    """True for `tzcnt` encoded F3 [REX] 0F BC: the compiler's `rep bsf`, emitted for a
+    trailing-zero count whose zero input is undefined. Every x86-64 processor executes it: as BSF
+    where BMI1 is absent (REP is ignored), as TZCNT where present, and the two agree on every
+    nonzero input. LZCNT (F3 0F BD) is not admitted: it differs from BSR on every input."""
+    if mnemonic != "tzcnt":
+        return False
+    index = 0
+    saw_rep = False
+    while index < len(raw) and (raw[index] in X86_LEGACY_PREFIX_BYTES or 0x40 <= raw[index] <= 0x4f):
+        if raw[index] == 0xf3:
+            saw_rep = True
+        index += 1
+    return saw_rep and index + 1 < len(raw) and raw[index] == 0x0f and raw[index + 1] == 0xbc
 
 
 # ---- AArch64: the deny-list ---------------------------------------------------
