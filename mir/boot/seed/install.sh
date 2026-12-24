@@ -220,7 +220,7 @@ done
 
 step "checking the sonames of hostlib/"
 for soname in "${hostlib_sonames[@]}"; do
-    found=$("$seed_root/bin/llvm-readelf" -d -- "$seed_root/hostlib/$soname" | sed -n 's/.*(SONAME).*\[\(.*\)\].*/\1/p')
+    found=$("$seed_root/bin/llvm-readelf" -d "$seed_root/hostlib/$soname" | sed -n 's/.*(SONAME).*\[\(.*\)\].*/\1/p')
     [ "$found" = "$soname" ] || fail "hostlib/$soname carries soname '$found'"
 done
 

@@ -131,7 +131,7 @@ glibc_minimum() {
     while IFS= read -r -d '' f; do
         magic=$(head -c 4 -- "$f" | od -An -tx1 | tr -d ' \n')
         [ "$magic" = 7f454c46 ] || continue
-        "$seed_root/bin/llvm-readelf" --version-info -- "$f" > "$work/version-info" \
+        "$seed_root/bin/llvm-readelf" --version-info "$f" > "$work/version-info" \
             || fail "llvm-readelf cannot read $f"
         # GLIBC_ABI_DT_RELR is required by objects with packed relative
         # relocations and exists from glibc 2.36.

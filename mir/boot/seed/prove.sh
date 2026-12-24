@@ -126,7 +126,7 @@ inside() {
         step "linking for $target"
         as_user "$seed_root/bin/clang++" "${words_l[@]}" -Werror -nostdlib++ -o "$work/p-$target" "$work/p-$target.o" \
             || fail "linking for $target"
-        "$seed_root/bin/llvm-readelf" -h -d -- "$work/p-$target" > "$work/p-$target.elf" \
+        "$seed_root/bin/llvm-readelf" -h -d "$work/p-$target" > "$work/p-$target.elf" \
             || fail "reading the $target program"
         grep -E 'Machine:|NEEDED' "$work/p-$target.elf" | sed 's/^ */   /'
         if grep -q -E 'NEEDED.*(libstdc\+\+|libgcc_s)' "$work/p-$target.elf"; then
