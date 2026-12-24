@@ -1,6 +1,6 @@
 # MIR manifests
 
-Status: draft 1
+Status: frozen, version 1 (confirmed by MIR.Core's integrator, 2026-12-24)
 
 Every program of MIR declares itself in one file, `mir/<program>/mir.manifest`, which `seedbuild` (stage 0 of the bootstrap) and later MIR.Build read as the complete description of what the program contains and what it may see: its modules in inheritance order, each module's public headers, sources, parents and link texts, its test programs, its tools, and the steps that generate sources by running a tool. The format admits no pattern, variable, computation or conditional other than a source's or link record's operating system and architecture, so that from the manifests alone the builder derives every compile command, every include view, every archive and every link, and so that the lower triangle of the plan (rule 9 of `planning/MIR.md`, section 3) holds by construction: a source sees exactly the headers of its module and of that module's declared parents, transitively, and nothing else of MIR's tree.
 
@@ -91,7 +91,7 @@ Every record after `program` belongs to a block. A block is opened by `module <n
 
 `link <path> [when os <os>] [when arch <arch>]` declares a file that the linker consumes for every image whose closure (section 3.2) contains the module. Exactly two kinds are admitted. A `.tbd` text stub carries `when os macos` and is passed to the Mach-O linker as written. A `.def` module-definition file carries `when os windows` and is turned by the seed's `llvm-dlltool`, for the target's machine (`i386:x86-64` or `arm64`), into an import library, which is passed to the COFF linker. A link path does not begin with `include/`.
 
-`link-word <word> [when os <os>] [when arch <arch>]` declares one word of the linker driver's command line, taken verbatim. The word contains no space, no `#` and no byte below `0x21`; the path rules do not apply to it, so it may begin with `-` or contain `/`, `:` or `=`. It enters the link command of every test and tool image whose closure contains the module, after the prefix's link words (section 3.5). `link` and `link-word` are the only records that affect a link command; no record affects a compile command.
+`link-word <word> [when os <os>] [when arch <arch>]` declares one word of the linker driver's command line, taken verbatim. The word contains no space, no `#` and no byte below `0x21`; the path rules do not apply to it, so it may begin with `-` or contain `/`, `:` or `=`. It enters the link command of every test and tool image whose closure contains the module, after the seed's link words (section 3.5). `link` and `link-word` are the only records that affect a link command; no record affects a compile command.
 
 `generate <tool> <inputs...> -> <outputs...>` runs a tool to produce files of the module. `<tool>` references a tool declared earlier in this manifest or a tool of an admitted parent program. The inputs, zero or more, are paths of the program's folder (never generated files); they are references, not declarations, and may name any file of the folder, declared or not, each at most once in the record. The outputs, one or more, are bare file names, unique among all generate outputs of the program, each ending in `.cpp`, `.c` or `.S` (a generated source, compiled with the module's sources at the position of the `generate` record, in output order) or `.hpp` or `.h` (a generated header, whose include name is `mir/<program>/<output>` and which belongs to the include view exactly as a declared header of the module does). A generated header's include name differs from every declared header's include name of the program. Outputs are a function of the tool and its inputs, never of the target: a generator that must distinguish targets emits every variant behind the preprocessor.
 
@@ -121,7 +121,7 @@ Order is meaning. A block is declared before every block that references it, so 
 
 ## 3. The builder
 
-The builder runs on x86-64 Linux over a source root `R`, the directory that holds `mir/`, and an output root `OUT`. In the yard, `R` is `~/mir/<program>/src/` and `OUT` is `~/mir/<program>/out/` (`mir/boot/YARD.md`). All manifests a request reaches are read from the same `R`; the integrator's tree carries its parents merged.
+The builder runs on x86-64 Linux over a source root `R`, the directory that holds `mir/`, and an output root `OUT`. In the yard, `R` is `~/mir/<program>/src/` and `OUT` is `~/mir/<program>/out/` (`mir/boot/YARD.md`). `--root` names `R` (default: the working directory), `--out` names `OUT` (default: `$HOME/mir/<first program named>/out`), and `MIR_SEED` names the seed (default: `$HOME/mir/seed`), whose `bin/clang++` must exist; the lock is read from `R/mir/boot/seed.lock`. All manifests a request reaches are read from the same `R`; the integrator's tree carries its parents merged.
 
 ### 3.1 Reading and validation
 
@@ -139,27 +139,27 @@ A relative include can still climb out of `M` by `..` segments to an absolute lo
 
 ### 3.3 Compile commands
 
-The command for one source of one block, for target `t` in output tree `<tree>` (`t`, or `t-sanitize` under `--sanitize`), run with working directory `M`, is in this order: the compiler wrapper and the compile words of the `prefix t` record of `mir/boot/seed.lock` (target, sysroot, resource directory, `-Wdate-time -Werror=date-time`); the language words; `-ffile-compilation-dir=/mir`; under `--sanitize`, `-fsanitize=address,undefined -fno-sanitize-recover=all -DMIR_SANITIZE=1` (C and C++ only); `-I include`; `-MD -MF obj/<name>.d`; `-c <name>`; `-o obj/<name>.o`, where `<name>` is the source's name in `M`. The language words are, by extension:
+`mir/boot/seed.lock` carries, per target `t`, the records `compile t <words...>` (target, sysroot, resource directory, `-Wdate-time -Werror=date-time`, and on COFF `-mno-incremental-linker-compatible`), `link t <words...>`, and for targets with sanitizer runtimes `link-sanitize t <words...>`, and ends with `identity <sha256>`. The command for one source of one block, for target `t` in output tree `<tree>` (`t`, or `t-sanitize` under `--sanitize`), runs with working directory `M` and is, by extension:
 
-- `.cpp`: `-std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc -nostdinc++ -ffp-contract=off -fno-fast-math -fvisibility=hidden -Wall -Wextra -Werror`, with no processor selection.
-- `.c`: `-std=c11 -nostdinc -ffp-contract=off -fno-fast-math -fvisibility=hidden -Wall -Wextra -Werror`.
-- `.S`: `-nostdinc -Wall -Wextra -Werror`; the seed driver preprocesses and assembles the file for the target with the same prefix words and the same include view.
+- `.cpp`: the wrapper `bin/clang++`; the `compile t` words; `-std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc -nostdinc++ -ffp-contract=off -fno-fast-math -fvisibility=hidden -Wall -Wextra -Werror`, with no processor selection; the optimization words, `-O2` in an ordinary tree and `-O1 -g` in a sanitized one; `-ffile-compilation-dir=/mir`; in a sanitized tree `-fsanitize=address,undefined -fno-sanitize-recover=all -DMIR_SANITIZE=1`; then `-I include -MD -MF obj/<name>.d -c <name> -o obj/<name>.o`, where `<name>` is the source's name in `M`.
+- `.c`: the wrapper `bin/clang`, then as `.cpp` with the language words `-std=c11 -nostdinc -ffp-contract=off -fno-fast-math -fvisibility=hidden -Wall -Wextra -Werror`.
+- `.S`: the wrapper `bin/clang`; the `compile t` words; `-nostdinc -Wall -Wextra -Werror`; in a sanitized tree `-DMIR_SANITIZE=1` alone; then `-I include -MD -MF obj/<name>.d -c <name> -o obj/<name>.o`. No optimization level, `-g`, `-ffile-compilation-dir` or C++ dialect word enters: under `-Werror` any of them may count as an unused argument while assembling. The seed driver preprocesses the file with the same include view and assembles it for the target.
 
-Every path in the command other than the seed's own is relative to `M`, and the compilation directory recorded in the object is the fixed name `/mir`, so the command and the object are independent of `R`, `OUT`, the time and the host. The object's key is a 128-bit digest of the seed's `identity` record, the command's argument vector, and the names and bytes of every entry of `M/include/`, `M/<program>/` and `M/gen/`; the object is stored under `OUT/store/` by its key and reused while its key recurs, unless `--clean` is given.
+Every path in the command other than the seed's own is relative to `M`, and the compilation directory recorded in a C or C++ object is the fixed name `/mir`, so the command and the object are independent of `R`, `OUT`, the time and the host. The object's key is a 128-bit digest (the first 16 bytes of BLAKE3) of the seed's `identity` record, the wrapper's name, the command's words after it, and the names and content digests of every entry of `M/include/`, `M/<program>/` and `M/gen/`; the object is stored as `OUT/store/<key>.o` and reused while its key recurs, unless `--clean` is given.
 
 ### 3.4 Generators
 
-A `generate` step's tool is built in the `x86_64-linux` tree (never sanitized) from its own manifest records. The builder runs it in a fresh, empty directory holding each input as a symbolic link at its manifest-relative path, with an empty environment and the argument vector `<inputs...> -- <outputs...>` (inputs as manifest-relative paths, outputs as bare names; no path begins with `-`, so `--` is unambiguous). The step succeeds when the tool exits with status 0 and the directory then holds every output as a regular file and no other new file; the outputs are stored by a digest of the tool image, the argument vector and the inputs' bytes, and placed in `OUT/<tree>/gen/<program>.<module>/`, linked from the block views that need them.
+A `generate` step's tool is built in the `x86_64-linux` tree (never sanitized) from its own manifest records. The builder runs it in a fresh, empty directory holding each input as a symbolic link at its manifest-relative path, with an environment holding only `PATH=/usr/bin:/bin` and the argument vector `<inputs...> -- <outputs...>` (inputs as manifest-relative paths, outputs as bare names; no path begins with `-`, so `--` is unambiguous). The step succeeds when the tool exits with status 0 and the directory then holds every output as a regular file and no other new file; the outputs are stored by a digest of the tool image, the argument vector and the inputs' bytes, and placed in `OUT/<tree>/gen/<program>.<module>/`, linked from the block views that need them.
 
 ### 3.5 Archives, images and links
 
 Each module with objects for the target has the archive `OUT/<tree>/lib/<program>/<module>.a`, whose members are its objects in compile order, named `<module>.<k>.o` for the `k`-th compiled file, written by the seed's `llvm-ar` with a symbol table, zeroed member metadata (`D`) and the target's archive format (GNU for ELF and COFF, Darwin for Mach-O). The program library `OUT/<tree>/lib/libmir_<program>.a` holds every module's members in declaration order.
 
-A test or tool image is linked by the seed driver with working directory `OUT/<tree>/`, in this order: the wrapper and the link words of the `prefix t` record (on ELF `-Wl,--build-id=none`, on COFF `-Wl,--no-insert-timestamp`); the builder's fixed word `-nostdlib++`; under `--sanitize`, `-fsanitize=address,undefined`; the `link-word` records that apply to the target of every module in the image's closure, in global module sequence and record order, without removal of repeats; `-o <image>`; the image's own objects in compile order; the archives of its closure in the reverse of the global module sequence, so that every archive precedes the archives it depends on; and the link texts of its closure in global module sequence and record order (a `.tbd` as written, a `.def` as its import library `OUT/<tree>/implib/<program>/<stem>.lib`). Test images are `OUT/<tree>/test/<program>/<test>/<test>`, tool images `OUT/<tree>/bin/mir-<program>[-<tool>]`; Windows images carry `.exe`.
+A test or tool image is linked by the seed driver with working directory `OUT/<tree>/`, in this order: the wrapper `bin/clang++` and the `link t` words (on ELF `-Wl,--build-id=none`, on COFF `-Wl,/Brepro`); the builder's fixed word `-nostdlib++`; in a sanitized tree the `link-sanitize t` words (`-fsanitize=address,undefined -fno-sanitize-recover=all` and the static C++ ABI and unwinder libraries the sanitizer runtimes need), which take the place of any sanitizer word of the builder's own; a target without a `link-sanitize` record refuses `--sanitize` with `unsupported-target`; the `link-word` records that apply to the target of every module in the image's closure, in global module sequence and record order, without removal of repeats; `-o <image>`; the image's own objects in compile order; the archives of its closure in the reverse of the global module sequence, so that every archive precedes the archives it depends on; and the link texts of its closure in global module sequence and record order (a `.tbd` as written, a `.def` as its import library `OUT/<tree>/implib/<program>/<stem>.lib`). Test images are `OUT/<tree>/test/<program>/<test>/<test>`, tool images `OUT/<tree>/bin/mir-<program>[-<tool>]`; Windows images carry `.exe`. Every output (object, archive, import library, image, stored generator output) is written under a temporary sibling name and renamed into place.
 
 ### 3.6 Tests
 
-`seedbuild test <program> [filter]` builds the program's tests for the target and runs each, natively for `x86_64-linux` and under `qemu-aarch64` with `QEMU_LD_PREFIX` set to the seed's AArch64 sysroot for `aarch64-linux`, passing `filter`, when given, as its one argument. The working directory is the test's image folder and the environment holds exactly `MIR_TEST_DATA`, the folder `OUT/<tree>/test/<program>/<test>/data/` holding the test's `data` files under their manifest-relative paths, and `MIR_TEST_TMP`, a fresh, empty scratch directory for this run, removed after a passing run and kept after a failing one. The builder reports each test program's exit status and its captured output.
+`seedbuild test <program>... [--filter <word>]` builds the programs' tests for the target and runs each, at most `--jobs` at once and reported in plan order: natively for `x86_64-linux`, and for `aarch64-linux` under `/usr/bin/qemu-aarch64` with `QEMU_LD_PREFIX` set to the seed's AArch64 sysroot and `ASAN_OPTIONS=detect_leaks=0`, because LeakSanitizer needs `ptrace`, which user-mode emulation lacks. Other targets refuse `test` with `unsupported-target`. The filter word, when given, is the test program's one argument. The working directory is the test's image folder and the environment holds exactly `PATH=/usr/bin:/bin`, the emulation variables above, `MIR_TEST_DATA`, the folder `OUT/<tree>/test/<program>/<test>/data/` holding copies of the test's `data` files under their manifest-relative paths, and `MIR_TEST_TMP`, a fresh, empty scratch directory `OUT/<tree>/tmp/<program>.<test>/` for this run, removed after a passing run and kept after a failing one. The builder reports each test program's exit status and its captured output.
 
 ### 3.7 Epochs
 
@@ -211,7 +211,7 @@ Every validation error is reported as `<manifest>:<line>: <name>: <record>`, wit
 | `cycle` | a module reaches itself through its parents |
 | `tool-depends-on-user` | a generator's closure holds the generating module or a module after it |
 | `tool-not-host-buildable` | a generator has no source for `x86_64-linux` |
-| `unsupported-target` | `seed.lock` has no prefix for the target, or `--sanitize` has no runtime for it |
+| `unsupported-target` | `seed.lock` has no `compile` or `link` record for the target, `--sanitize` meets no `link-sanitize` record, or `test` names a target other than Linux |
 | `empty-for-target` | a requested test or tool has no source for the target |
 | `compile-failed` | a compile exited non-zero |
 | `outside-view` | a compile read a file that is not an entry of its view |
@@ -245,16 +245,19 @@ header include/mir/core/os_facts_macos_x86_64.hpp
 header include/mir/core/os_facts_macos_aarch64.hpp
 header include/mir/core/os_facts_windows_x86_64.hpp
 header include/mir/core/os_facts_windows_aarch64.hpp
+source src/os_posix.cpp
 source src/os_linux.cpp when os linux
 source src/os_macos.cpp when os macos
 source src/os_windows.cpp when os windows
-source src/os_chkstk_x86_64.S when os windows when arch x86_64
-source src/os_chkstk_aarch64.S when os windows when arch aarch64
-link src/os_link_macos.tbd when os macos
-link src/os_link_windows_kernel32.def when os windows
-link src/os_link_windows_ntdll.def when os windows
+source src/os_windows_chkstk_x86_64.S when os windows when arch x86_64
+source src/os_windows_chkstk_aarch64.S when os windows when arch aarch64
+link os_link_macos.tbd when os macos
+link os_link_windows_kernel32.def when os windows
+link os_link_windows_ntdll.def when os windows
+link-word -nostdlib when os macos
 link-word -nostdlib when os windows
 link-word -Wl,/entry:mir_entry when os windows
+link-word -Wl,/subsystem:console when os windows
 parent base
 
 module memory
@@ -263,29 +266,32 @@ source src/memory.cpp
 parent base
 parent os
 
-module simd
-header include/mir/core/simd.hpp
-source src/simd.cpp
-source src/simd_x86_64.S when arch x86_64
-parent base
-
-module hash
-header include/mir/core/hash.hpp
-source src/hash.cpp
-parent base
-parent simd
-
 module containers
 header include/mir/core/containers.hpp
 source src/containers.cpp
 parent base
 parent memory
-parent hash
 
 module text
 header include/mir/core/text.hpp
 source src/text.cpp
 parent base
+
+module simd
+header include/mir/core/simd.hpp
+header include/mir/core/simd_tiers.hpp
+source src/simd.cpp
+source src/simd_avx2.cpp when arch x86_64
+source src/simd_x86_64.S when arch x86_64
+parent base
+parent os
+
+module hash
+header include/mir/core/hash.hpp
+source src/hash.cpp
+source src/hash_avx2.cpp when arch x86_64
+parent base
+parent simd
 
 module number
 header include/mir/core/number.hpp
@@ -305,17 +311,21 @@ parent os
 module context
 header include/mir/core/context.hpp
 source src/context.cpp
-source src/context_x86_64.S when arch x86_64
+source src/context_x86_64_sysv.S when arch x86_64
+source src/context_x86_64_windows.S when arch x86_64
 source src/context_aarch64.S when arch aarch64
+source src/context_aarch64_windows.S when arch aarch64
 parent base
 parent os
 parent memory
+parent thread
 
 module cli
 header include/mir/core/cli.hpp
 source src/cli.cpp
 parent base
 parent os
+parent memory
 parent containers
 parent text
 
@@ -333,22 +343,23 @@ source tests/all.cpp
 source tests/base_test.cpp
 source tests/os_test.cpp
 source tests/memory_test.cpp
-source tests/simd_test.cpp
-source tests/hash_test.cpp
 source tests/containers_test.cpp
 source tests/text_test.cpp
+source tests/simd_test.cpp
+source tests/hash_test.cpp
 source tests/number_test.cpp
 source tests/thread_test.cpp
 source tests/context_test.cpp
 source tests/cli_test.cpp
 source tests/test_test.cpp
+# each file a test reads at run time follows as data tests/data/<name>
 uses base
 uses os
 uses memory
-uses simd
-uses hash
 uses containers
 uses text
+uses simd
+uses hash
 uses number
 uses thread
 uses context
@@ -360,17 +371,17 @@ source tools/main.cpp
 uses base
 uses os
 uses memory
-uses simd
-uses hash
 uses containers
 uses text
+uses simd
+uses hash
 uses number
 uses thread
 uses context
 uses cli
 ```
 
-The tool `core` is the image `mir-core`. The global module sequence is `base os memory simd hash containers text number thread context cli test`.
+`table_hash` and `Atomic<T>` live in `base`, so `containers` needs no `hash` and the order is the brief's: the global module sequence is `base os memory containers text simd hash number thread context cli test`. The tool `core` is the image `mir-core`. `src/os_posix.cpp` carries no condition and guards its contents with `#if !defined(_WIN32)`; each `src/context_*.S` carries only its architecture and guards its contents with `_WIN32` (System V or AAPCS64 outside it, the Windows conventions inside), since a condition has no disjunction. The link texts lie at the program root.
 
 ### 5.2 One source: `src/memory.cpp` for `x86_64-linux`
 
@@ -389,7 +400,7 @@ include/mir/core/memory.hpp
 core/src/memory.cpp
 ```
 
-With working directory `M`, and with the prefix words as `mir/boot/seed.lock` states them (spelled here from the seed piece; the lock is authoritative), the command is:
+With working directory `M`, and with the `compile x86_64-linux` words as `mir/boot/seed.lock` states them (spelled here from the seed's lock script; the lock is authoritative), the command is:
 
 ```text
 /home/fable/mir/seed/bin/clang++
@@ -400,6 +411,7 @@ With working directory `M`, and with the prefix words as `mir/boot/seed.lock` st
   -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics
   -nostdinc -nostdinc++ -ffp-contract=off -fno-fast-math
   -fvisibility=hidden -Wall -Wextra -Werror
+  -O2
   -ffile-compilation-dir=/mir
   -I include
   -MD -MF obj/core/src/memory.cpp.d
@@ -407,7 +419,7 @@ With working directory `M`, and with the prefix words as `mir/boot/seed.lock` st
   -o obj/core/src/memory.cpp.o
 ```
 
-`#include "mir/core/os.hpp"` resolves to `include/mir/core/os.hpp`; `#include "mir/core/text.hpp"` finds no file, because `text` is not in the closure, and the compile fails. The key covers the seed identity, these words, and the ten view entries' names and bytes; the object goes to `OUT/store/` under it, the dependency file is checked against the ten entries, and the object becomes the one member `memory.1.o` of `OUT/x86_64-linux/lib/core/memory.a`. Under `--sanitize` the same compile runs in `OUT/x86_64-linux-sanitize/` with `-fsanitize=address,undefined -fno-sanitize-recover=all -DMIR_SANITIZE=1` after `-ffile-compilation-dir=/mir`. For `aarch64-linux` the view is the same and only the prefix words differ; `src/simd_x86_64.S` and `src/context_x86_64.S` leave their modules and `src/context_aarch64.S` enters.
+`#include "mir/core/os.hpp"` resolves to `include/mir/core/os.hpp`; `#include "mir/core/text.hpp"` finds no file, because `text` is not in the closure, and the compile fails. The key covers the seed identity, the wrapper's name, these words, and the ten view entries' names and content digests; the object goes to `OUT/store/<key>.o`, the dependency file is checked against the ten entries, and the object becomes the one member `memory.1.o` of `OUT/x86_64-linux/lib/core/memory.a`. Under `--sanitize` the same compile runs in `OUT/x86_64-linux-sanitize/` with `-O1 -g` in place of `-O2` and `-fsanitize=address,undefined -fno-sanitize-recover=all -DMIR_SANITIZE=1` after `-ffile-compilation-dir=/mir`. For `aarch64-linux` the view is the same and only the `compile` words differ; `src/simd_avx2.cpp`, `src/simd_x86_64.S`, `src/hash_avx2.cpp` and the two `src/context_x86_64_*.S` leave their modules and the two `src/context_aarch64*.S` enter. A `.S` source, such as `src/simd_x86_64.S`, compiles as `/home/fable/mir/seed/bin/clang <compile x86_64-linux words> -nostdinc -Wall -Wextra -Werror -I include -MD -MF obj/core/src/simd_x86_64.S.d -c core/src/simd_x86_64.S -o obj/core/src/simd_x86_64.S.o`.
 
 ### 5.3 One test: `all` for `x86_64-linux`
 
@@ -421,23 +433,13 @@ The closure of `all` is all twelve modules, so its view `OUT/x86_64-linux/view/c
   -fuse-ld=lld --rtlib=compiler-rt --unwindlib=none
   -Wl,--build-id=none
   -nostdlib++
-  -o test/core/all/all
+  -o test/core/all/all.new
   ../store/<key of tests/all.cpp>.o
   ../store/<key of tests/base_test.cpp>.o
   ...                                       (the other eleven, in record order)
   lib/core/test.a lib/core/cli.a lib/core/context.a lib/core/thread.a
-  lib/core/number.a lib/core/text.a lib/core/containers.a lib/core/hash.a
-  lib/core/simd.a lib/core/memory.a lib/core/os.a lib/core/base.a
+  lib/core/number.a lib/core/hash.a lib/core/simd.a lib/core/text.a
+  lib/core/containers.a lib/core/memory.a lib/core/os.a lib/core/base.a
 ```
 
-No `link` or `link-word` record applies on Linux. For `x86_64-windows` the words `-nostdlib -Wl,/entry:mir_entry` follow `-nostdlib++`, the image is `test/core/all/all.exe`, and the import libraries `implib/core/os_link_windows_kernel32.lib` and `implib/core/os_link_windows_ntdll.lib`, made by `llvm-dlltool -m i386:x86-64 -d <def> -l <lib>`, follow the archives; for `aarch64-macos`, `R/mir/core/src/os_link_macos.tbd` follows the archives. `seedbuild test core` runs `test/core/all/all` in its folder with `MIR_TEST_DATA` naming `test/core/all/data/` (empty, as `all` declares no data) and `MIR_TEST_TMP` naming a fresh scratch directory; `seedbuild test core hash` passes `hash` as the filter.
-
-## 6. To be confirmed by MIR.Core's integrator
-
-The example is inferred from `planning/briefs/core.md`; these points are Core's to confirm before the format is frozen.
-
-1. The brief numbers `containers` (3.4) before `hash` (3.7), but `Table` hashes keys with `hash`'s `table_hash`; and `hash` is built on `simd`'s tier types. The example declares `simd` and `hash` before `containers`. Core has twelve modules (`context` is 3.9a).
-2. Every `parent` record is inferred from the brief's descriptions: `memory` on `os` (a `Range` reserves and commits address space); `containers` on `memory` and `hash`; `number` on `memory` (`BigInt` in arena storage) and `text` (literals); `context` on `memory` (a stack is a `Range`); `cli` on `os` (response files), `containers` (`WorkStack`) and `text`; `test` on `os`, `memory`, `containers` and `text`. `text` names no `simd` parent although its searches could use `simd`'s kernels.
-3. The `os_facts_<os>_<arch>.hpp` headers are public headers of `os`, as the brief places them under `include/`. The link texts are `src/os_link_macos.tbd`, `src/os_link_windows_kernel32.def` and `src/os_link_windows_ntdll.def`, beside the declarations; the `__chkstk` files are named here `src/os_chkstk_<arch>.S`.
-4. A file needed on Linux and macOS but not Windows carries only its architecture condition and selects by the preprocessor, as `src/simd_x86_64.S` and `src/context_<arch>.S` do for the System V and Windows conventions.
-5. The test program is named `all` and the tool `core` (image `mir-core`); block names are unique across kinds.
+and `test/core/all/all.new` is renamed to `test/core/all/all`. No `link` or `link-word` record applies on Linux. Under `--sanitize` the `link-sanitize x86_64-linux` words follow `-nostdlib++`. For `x86_64-windows` the words `-nostdlib -Wl,/entry:mir_entry -Wl,/subsystem:console` follow `-nostdlib++`, the image is `test/core/all/all.exe`, and the import libraries `implib/core/os_link_windows_kernel32.lib` and `implib/core/os_link_windows_ntdll.lib`, made by `llvm-dlltool -m i386:x86-64 -d <def> -l <lib>`, follow the archives; for `aarch64-macos`, `-nostdlib` follows `-nostdlib++` and `R/mir/core/os_link_macos.tbd` follows the archives. `seedbuild test core` runs `test/core/all/all` in its folder with `MIR_TEST_DATA` naming `test/core/all/data/`, which holds the copies of its `data` files, and `MIR_TEST_TMP` naming `OUT/x86_64-linux/tmp/core.all/`; `seedbuild test core --filter hash` passes `hash` as the filter.
