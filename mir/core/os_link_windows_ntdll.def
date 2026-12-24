@@ -1,0 +1,12 @@
+; MIR.Core module 2, `os`: the byte-range functions the compiler emits calls
+; to for __builtin_memcpy, __builtin_memmove, __builtin_memset,
+; __builtin_memcmp and record copies, bound from ntdll.dll on Windows, where
+; MIR links no C runtime (llvm-dlltool -d os_link_windows_ntdll.def -l
+; ntdll.lib -m i386:x86-64 or -m arm64).
+
+LIBRARY ntdll.dll
+EXPORTS
+    memcmp
+    memcpy
+    memmove
+    memset
