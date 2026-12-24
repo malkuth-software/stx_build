@@ -27,16 +27,18 @@ constexpr TextView class_names[] = {
     "step-owned-twice", "unowned-output", "duplicate-output", "include-name-collision", "duplicate-path",
     "path-case-collision",
     "canonical-too-large",
+    "not-canonical", "lock-invalid", "lock-limit", "lock-seal", "lock-stale", "lock-mismatch",
+    "revision-unreachable", "fragment-invalid", "distillate-invalid",
 };
 constexpr usize class_count = sizeof(class_names) / sizeof(class_names[0]);
-static_assert(class_count == static_cast<usize>(ManifestClass::canonical_too_large) + 1,
+static_assert(class_count == static_cast<usize>(ManifestClass::distillate_invalid) + 1,
               "one name per class");
 
 bool is_limit_class(const ManifestClass error_class) noexcept {
     const bool limit = error_class == ManifestClass::too_large || error_class == ManifestClass::line_too_long ||
                        error_class == ManifestClass::bad_key || error_class == ManifestClass::string_too_long ||
                        error_class == ManifestClass::depth_limit || error_class == ManifestClass::count_limit ||
-                       error_class == ManifestClass::canonical_too_large;
+                       error_class == ManifestClass::canonical_too_large || error_class == ManifestClass::lock_limit;
     return limit;
 }
 
@@ -522,7 +524,10 @@ bool FailureBuilder::fail_at(const ManifestClass error_class, const JsonPosition
     failure_.error_class = error_class;
     failure_.position = position;
     failure_.keypath.clear();
-    if (!is_syntax_class(error_class) && error_class != ManifestClass::canonical_too_large) {
+    failure_.inner_class = error_class;
+    const bool positional = is_syntax_class(error_class) || error_class == ManifestClass::canonical_too_large ||
+                            error_class == ManifestClass::not_canonical;
+    if (!positional) {
         if (!fill_keypath(failure_.keypath)) return fault(stxlib::ErrorKind::internal_failure);
     }
     failed_ = true;

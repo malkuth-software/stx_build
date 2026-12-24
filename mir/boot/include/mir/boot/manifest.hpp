@@ -115,6 +115,16 @@ enum class ManifestClass : stxlib::u8 {
     path_case_collision,
     // limit (2.5)
     canonical_too_large,
+    // canonical documents (2.7) and their consumers (3.11, 4, 6.2)
+    not_canonical,
+    lock_invalid,
+    lock_limit,
+    lock_seal,
+    lock_stale,
+    lock_mismatch,
+    revision_unreachable,
+    fragment_invalid,
+    distillate_invalid,
 };
 
 struct manifest_class_name_t final {
@@ -158,7 +168,9 @@ private:
     stxlib::u32 count_{0};
 };
 
-// One failure that belongs to the input. `position.byte_offset` is the byte
+// One failure that belongs to the input. For fragment-invalid,
+// `inner_class` is the class the package schema found inside the fragment
+// (6.2); for every other class it equals `error_class`. `position.byte_offset` is the byte
 // offset of the reported byte, `position.line` its line from 1 and
 // `position.column` its byte column from 1 (the CR of a CR LF is not a
 // column), computed by this module from the offset and the bytes
@@ -166,6 +178,7 @@ private:
 // `keypath` is empty for a syntax class and for canonical-too-large.
 struct ManifestFailure final {
     ManifestClass error_class{ManifestClass::bad_value};
+    ManifestClass inner_class{ManifestClass::bad_value};
     stxlib::JsonPosition position{};
     Keypath keypath{};
 };
@@ -541,5 +554,207 @@ struct verify_conversion_t final {
                                                                    stxlib::View<char> converted) const noexcept;
 };
 inline constexpr verify_conversion_t verify_conversion{};
+
+// ---------------------------------------------------------------------------
+// Identities (MANIFEST.md 2.6): BLAKE3-256, written as 64 lower-case hex
+// digits.
+
+inline constexpr stxlib::usize identity_bytes = 32;
+
+struct Identity final {
+    stxlib::u8 bytes[identity_bytes]{};
+};
+
+struct identity_equal_t final {
+    [[nodiscard]] bool operator()(const Identity& left, const Identity& right) const noexcept;
+};
+inline constexpr identity_equal_t identity_equal{};
+
+// Appends the 64 lower-case hex digits of the identity to `text`.
+struct append_identity_hex_t final {
+    [[nodiscard]] stxlib::OperationStatus operator()(const Identity& identity, stxlib::Utf8String& text) const noexcept;
+};
+inline constexpr append_identity_hex_t append_identity_hex{};
+
+// The manifest identity: BLAKE3-256 of the canonical bytes.
+struct manifest_identity_t final {
+    [[nodiscard]] Identity operator()(const ManifestDocument& document) const noexcept;
+};
+inline constexpr manifest_identity_t manifest_identity{};
+
+// The target identities of a package: BLAKE3-256 of the canonical bytes of
+// each element of `target`, in array order, into `identities` (replaced).
+// A mir-program document gives them too, though only packages key on them.
+struct target_identities_t final {
+    [[nodiscard]] stxlib::OperationStatus operator()(const ManifestDocument& document,
+                                                     stxlib::Vector<Identity>& identities) const noexcept;
+};
+inline constexpr target_identities_t target_identities{};
+
+// The policy identity: BLAKE3-256 of the canonical bytes of policy.toml.
+struct policy_identity_t final {
+    [[nodiscard]] Identity operator()(const PolicyTable& table) const noexcept;
+};
+inline constexpr policy_identity_t policy_identity{};
+
+// ---------------------------------------------------------------------------
+// The canonical-JSON parser (2.7): STXlib's JSON reader, then the value
+// model, then the form. A failure is not-canonical at its byte offset, with
+// position 1:<offset + 1> and no keypath.
+
+using CanonicalRead = ReadResult<stxlib::JsonDocument, ManifestFailure>;
+
+struct read_canonical_t final {
+    [[nodiscard]] CanonicalRead operator()(stxlib::View<char> bytes) const noexcept;
+};
+inline constexpr read_canonical_t read_canonical{};
+
+// ---------------------------------------------------------------------------
+// The lock, mir-lock.json (section 4).
+
+// Row 0 of the program table: STXlib's repository URL and branch (3.12).
+struct ProgramTableRow0 final {
+    stxlib::TextView url{};
+    stxlib::TextView branch{};
+};
+
+// The `declared` identity of MIR's programs: BLAKE3-256 of the canonical
+// array holding row 0's one implicit declaration,
+// [{"branch":<branch>,"features":{},"git":<normalized url>,"package":"stxlib"}].
+struct implicit_declared_t final {
+    [[nodiscard]] stxlib::OperationResult<Identity> operator()(const ProgramTableRow0& row) const noexcept;
+};
+inline constexpr implicit_declared_t implicit_declared{};
+
+// The `declared` identity of packages: BLAKE3-256 of the canonical array of
+// the normalized `dependencies` objects of the root manifest, then of each
+// member, in member order.
+struct package_declared_t final {
+    [[nodiscard]] stxlib::OperationResult<Identity> operator()(
+        stxlib::View<const ManifestDocument*> manifests) const noexcept;
+};
+inline constexpr package_declared_t package_declared{};
+
+// A URL as 3.5 normalizes it: scheme and host lower-cased, then one
+// trailing `/` and one trailing `.git` removed. Replaces `normalized`.
+struct normalize_url_t final {
+    [[nodiscard]] stxlib::OperationStatus operator()(stxlib::TextView url, stxlib::Utf8String& normalized) const noexcept;
+};
+inline constexpr normalize_url_t normalize_url{};
+
+enum class Requested : stxlib::u8 {
+    branch,
+    tag,
+    rev,
+};
+
+struct LockManifest final {
+    stxlib::TextView package{};
+    stxlib::TextView identity{}; // 64 hex digits
+};
+
+struct LockRepository final {
+    stxlib::TextView url{};
+    stxlib::TextView rev{};
+    Requested requested_kind{Requested::branch};
+    stxlib::TextView requested{};
+    stxlib::u32 first_manifest{0};
+    stxlib::u32 manifest_count{0};
+};
+
+// What a reading compares the lock with (reading steps 2 and 4): the
+// current `declared` identity, and the URLs of every repository the walk
+// reached; at the root of stx_build, row 0 (the one entry's URL).
+struct LockExpectation final {
+    Identity declared{};
+    stxlib::View<stxlib::TextView> reached{}; // normalized URLs
+    bool stx_build_root{false};
+    ProgramTableRow0 row0{};
+};
+
+class LockDocument final {
+public:
+    LockDocument() noexcept = default;
+    LockDocument(LockDocument&& other) noexcept = default;
+    LockDocument& operator=(LockDocument&& other) noexcept = default;
+    LockDocument(const LockDocument&) = delete;
+    LockDocument& operator=(const LockDocument&) = delete;
+    ~LockDocument() = default;
+
+    [[nodiscard]] stxlib::View<LockRepository> repositories() const& noexcept { return repositories_.view(); }
+    stxlib::View<LockRepository> repositories() const&& = delete;
+    [[nodiscard]] stxlib::View<LockManifest> manifests() const& noexcept { return manifests_.view(); }
+    stxlib::View<LockManifest> manifests() const&& = delete;
+    [[nodiscard]] const stxlib::JsonDocument& tree() const& noexcept { return tree_; }
+    const stxlib::JsonDocument& tree() const&& = delete;
+
+private:
+    friend struct LockDocumentAccess;
+    stxlib::JsonDocument tree_{};
+    stxlib::Vector<LockRepository> repositories_{};
+    stxlib::Vector<LockManifest> manifests_{};
+};
+
+using LockRead = ReadResult<LockDocument, ManifestFailure>;
+
+// Reading steps 1 to 4: not-canonical; the schema (lock-invalid, and
+// lock-limit past 1,024 repositories); the seal (lock-seal); `declared` and
+// the reached repositories (lock-stale). Nothing of the lock is given
+// before all four pass. Failures render as `mir-lock.json:...`.
+struct read_lock_t final {
+    [[nodiscard]] LockRead operator()(stxlib::View<char> bytes, const LockExpectation& expectation) const noexcept;
+};
+inline constexpr read_lock_t read_lock{};
+
+// Reading step 5, after a fetch by `rev`: the fetched tree's revision and
+// the identity of the package's manifest read from it must equal the
+// lock's entry for `url`; otherwise lock-mismatch, at the entry's `rev` or
+// its `manifests` value. True when they match.
+struct check_fetched_t final {
+    [[nodiscard]] bool operator()(const LockDocument& lock, stxlib::TextView url, stxlib::TextView rev,
+                                  stxlib::TextView package, const Identity& manifest,
+                                  ManifestFailure& failure) const noexcept;
+};
+inline constexpr check_fetched_t check_fetched{};
+
+// `seedbuild lock --stxlib <revision>`'s writer: the canonical bytes of the
+// lock of MIR's programs, from row 0, the revision (40 or 64 lower-case hex
+// digits; invalid_argument otherwise), the name of STXlib's package and the
+// identity of its manifest at that revision. Replaces `lock`. The
+// revision's reachability from row 0's branch, the mirror and the file are
+// seedbuild's.
+struct write_stxlib_lock_t final {
+    [[nodiscard]] stxlib::OperationStatus operator()(const ProgramTableRow0& row, stxlib::TextView revision,
+                                                     stxlib::TextView package, const Identity& manifest,
+                                                     stxlib::Utf8String& lock) const noexcept;
+};
+inline constexpr write_stxlib_lock_t write_stxlib_lock{};
+
+// ---------------------------------------------------------------------------
+// Fragments (6.2) and export distillates (3.11).
+
+// A fragment: the strict parser (not-canonical), then the package schema's
+// P0 over the fragment's members (data, format, sources, target), whose
+// library admits no system_headers or internal_headers. A schema failure is
+// fragment-invalid with the class found as inner_class.
+struct read_fragment_t final {
+    [[nodiscard]] CanonicalRead operator()(stxlib::View<char> bytes) const noexcept;
+};
+inline constexpr read_fragment_t read_fragment{};
+
+// `fragment-invalid: <step>/<output>:1:<column>: <class>: <keypath>`.
+struct render_fragment_failure_t final {
+    [[nodiscard]] stxlib::OperationStatus operator()(stxlib::TextView step, stxlib::TextView output,
+                                                     const ManifestFailure& failure,
+                                                     stxlib::Utf8String& line) const noexcept;
+};
+inline constexpr render_fragment_failure_t render_fragment_failure{};
+
+// A distillate: the strict parser. Its schema (3.11, distillate-invalid) is
+// open (MANIFEST.md 13, item 9) and is not checked.
+struct read_distillate_t final {
+    [[nodiscard]] CanonicalRead operator()(stxlib::View<char> bytes) const noexcept;
+};
+inline constexpr read_distillate_t read_distillate{};
 
 } // namespace mir::boot

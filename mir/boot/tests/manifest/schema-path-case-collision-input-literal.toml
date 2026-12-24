@@ -1,0 +1,11 @@
+format = 1
+
+[package]
+name = "p"
+
+[[target]]
+kind = "generate"
+name = "g"
+tool = "x.t"
+inputs = ["a.txt", "A.txt"]
+outputs = ["o.txt"]

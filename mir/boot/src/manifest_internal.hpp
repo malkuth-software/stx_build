@@ -83,6 +83,19 @@ struct MemberMatches final {
 [[nodiscard]] bool check_members(const JsonDocument& document, JsonRef object, View<MemberName> names,
                                  MemberMatches& matches) noexcept;
 
+// BLAKE3-256 of bytes (FOUNDATION.md's request "new", mir/blake3).
+[[nodiscard]] Identity blake3_identity(View<char> bytes) noexcept;
+
+// 2.7 step 1: STXlib's JSON reader under 2.7's limits and options, with
+// positions (J2). A failure of the input gives its byte offset.
+struct CanonicalJson final {
+    TomlOutcome outcome{TomlOutcome::fault};
+    JsonDocument document{};
+    usize offset{0};
+    Optional<stxlib::ErrorRecord> fault{};
+};
+void read_canonical_json(View<char> bytes, CanonicalJson& read) noexcept;
+
 // R18 (W1): a JsonWriter in canonical mode over `output`, with a byte limit.
 // The one place a canonical writer is made.
 class CanonicalWriter final {
@@ -270,6 +283,12 @@ struct PolicyTableAccess final {
     static stxlib::Vector<TextView>& words(PolicyTable& table) noexcept { return table.words_; }
 };
 
+struct LockDocumentAccess final {
+    static JsonDocument& tree(LockDocument& lock) noexcept { return lock.tree_; }
+    static stxlib::Vector<LockRepository>& repositories(LockDocument& lock) noexcept { return lock.repositories_; }
+    static stxlib::Vector<LockManifest>& manifests(LockDocument& lock) noexcept { return lock.manifests_; }
+};
+
 struct ProgramModelAccess final {
     static JsonDocument& canonical_tree(ProgramModel& model) noexcept { return model.canonical_tree_; }
     static void set_program(ProgramModel& model, TextView program) noexcept { model.program_ = program; }
@@ -292,6 +311,9 @@ struct ProgramModelAccess final {
 // is in the builder.
 [[nodiscard]] bool normalize_manifest(FailureBuilder& failures, ManifestKind kind,
                                       stxlib::Utf8String& canonical) noexcept;
+
+// manifest_schema.cpp: P0 of the package schema over a fragment (6.2).
+[[nodiscard]] bool check_fragment_schema(FailureBuilder& failures) noexcept;
 
 // manifest_policy.cpp: section 4a's schema, then its canonical form.
 [[nodiscard]] bool check_policy_schema(FailureBuilder& failures) noexcept;

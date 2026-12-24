@@ -25,6 +25,18 @@ mir/boot/policy.toml). converted/ holds section 9's conversion cases:
 <name>.manifest, a copy of an existing line-syntax manifest, and
 <name>.toml, the conversion expected of it; converted/cases.txt lists them.
 
+canonical/, lock/ and fragment/ hold the canonical-JSON cases (2.3, 2.7),
+the lock cases (section 4, reading steps 1 to 4; step 5 and the writer of
+seedbuild lock --stxlib are checked in tests/manifest_test.cpp), and the
+fragment cases (6.2): <stem>.json and <stem>.expect, listed in each
+directory's cases.txt. A fragment's class word is fragment-invalid:<inner>.
+A lock whose input carries digests is lock/<stem>.template.json, its
+64-byte placeholders filled by identities.sh into lock/<stem>.json.
+identities.txt lists the identities of 2.6 to admit, `<stem> <kind>
+<index> <digest>`; identities.sh computes each digest independently with
+b3sum over the exact bytes 2.6 hashes, and the test admits an identity only
+when the module's equals it. A digest of `-` is not yet computed.
+
 Positions are 1.5's: lines and columns from 1, columns in bytes, the CR of a
 CR LF not a column of its line, 0:0 for too-large, and one past the last byte
 for an error at end of file.
