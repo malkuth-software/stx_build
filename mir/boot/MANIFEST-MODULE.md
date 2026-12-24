@@ -63,7 +63,7 @@ Each request is used in exactly one function of `src/manifest_requests.cpp`, wri
 - **Identities (2.6).**
   - The manifest identity is BLAKE3-256 of the canonical bytes. Each target identity is the same over one element of `target`, as `JsonWriter::copy` writes it in canonical mode.
   - The policy identity is the same over policy.toml's canonical bytes.
-  - `declared` for MIR's programs is the same over `[{"branch":<row 0 branch>,"features":{},"git":<row 0 url, normalized>,"package":"stxlib"}]`. `declared` for packages is the same over the array of each manifest's canonical `dependencies` object, root first.
+  - `declared` for MIR's programs is the same over `[{"stxlib":{"branch":<row 0 branch>,"features":{},"git":<row 0 url, normalized>,"package":"stxlib"}}]`: one `dependencies` object, as though one manifest declared it (ruled). `declared` for packages is the same over the array of each manifest's canonical `dependencies` object, root first.
   - The seal is the same over the canonical bytes of the `lock` value.
   - The model epoch is not here: it digests files (mir/boot/MANIFEST.md 3.7) and is seedbuild's.
 - **The canonical parser (2.7)** is STXlib's JSON reader under 2.7's limits and options, with positions. It is followed by the value model over an `InlineVector` of 9 frames, and then the form: the bytes written again by `copy` in canonical mode must equal the input. A failure is `not-canonical` at its byte offset, rendered `<name>:1:<offset + 1>`, with no keypath.
@@ -82,7 +82,7 @@ Each request is used in exactly one function of `src/manifest_requests.cpp`, wri
   - an entry or package the lock does not hold is `lock-stale`.
 - **The writer of `seedbuild lock --stxlib <revision>`**, `write_stxlib_lock`, is a pure function of row 0, the revision, STXlib's package name and its manifest's identity. It gives the lock's canonical bytes. Refusing a revision not reachable from row 0's branch (`revision-unreachable`), and the mirror and the file, are seedbuild's.
 - **Fragments (6.2).** `read_fragment` is the strict parser, then P0 of the package schema over `data`, `format`, `sources` and `target`, with no `system_headers` or `internal_headers` on a library (`unknown-key`). A failure is `fragment-invalid` with the class found as `inner_class`, rendered `fragment-invalid: <step>/<output>:1:<column>: <class>: <keypath>`.
-  - A root member other than the four is `unknown-section` inside.
+  - A root member other than the four is `unknown-key` inside (ruled).
   - References, names, splice points and normalization of a fragment are the engine's (layer 3).
 - **Distillates (3.11).** `read_distillate` is the strict parser alone: the distillate's schema is open (13, item 9), so `distillate-invalid` is not checked.
 

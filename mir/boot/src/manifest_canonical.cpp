@@ -306,11 +306,13 @@ stxlib::OperationStatus normalize_url_t::operator()(const TextView url, stxlib::
 
 namespace {
 
-// [{"branch":<branch>,"features":{},"git":<url>,"package":"stxlib"}], or the
-// lock value's own declaration object when `array` is false.
-bool write_implicit_declaration(stxlib::JsonWriter& w, const TextView url, const TextView branch,
-                                const bool array) noexcept {
-    if (array) w.begin_array();
+// The array `declared` digests for MIR's programs (section 4, as ruled):
+// one `dependencies` object, as though one manifest declared it,
+// [{"stxlib":{"branch":<branch>,"features":{},"git":<url>,"package":"stxlib"}}].
+void write_implicit_declaration(stxlib::JsonWriter& w, const TextView url, const TextView branch) noexcept {
+    w.begin_array();
+    w.begin_object();
+    w.key("stxlib");
     w.begin_object();
     w.key("branch");
     w.string(branch);
@@ -322,8 +324,8 @@ bool write_implicit_declaration(stxlib::JsonWriter& w, const TextView url, const
     w.key("package");
     w.string("stxlib");
     w.end_object();
-    if (array) w.end_array();
-    return true;
+    w.end_object();
+    w.end_array();
 }
 
 } // namespace
@@ -335,8 +337,8 @@ stxlib::OperationResult<Identity> implicit_declared_t::operator()(const ProgramT
     stxlib::Utf8String bytes{};
     {
         CanonicalWriter output(bytes, canonical_output_limit);
-        const bool written = write_implicit_declaration(output.writer(), url.view(), row.branch, true);
-        if (!written || output.writer().status().failed()) {
+        write_implicit_declaration(output.writer(), url.view(), row.branch);
+        if (output.writer().status().failed()) {
             return stxlib::OperationResult<Identity>::failure(manifest_fault(stxlib::ErrorKind::out_of_memory));
         }
     }
