@@ -86,7 +86,7 @@ def one(job):
         with lock: running.pop(s,None); free.append(s)
     t1=time.time()
     rec=dict(clean=seen[0]<t0-2 and not foreign(),file=w,cc=n,round=k,copy=c,ins=f[1],cyc=f[2],pins=f[3],pcyc=f[4],
-             user=f[5],sys=f[6],userp=f[7],runnable=f[8],pageins=f[9],energy=f[10],start=round(t0,2),wall=round(t1-t0,3),
+             user=f[5],sys=f[6],userp=f[7],runnable=f[8],pageins=f[9],energy=f[10],busy=f[13],ticks=f[14],start=round(t0,2),wall=round(t1-t0,3),
              beside=beside,therm=note,sha=h[:16])
     with lock, out.open('a') as fh: fh.write(json.dumps(rec)+'\n')
     return rec
