@@ -71,11 +71,19 @@ source src/hash_avx2.cpp when arch x86_64
 parent base
 parent simd
 
+module finding
+header include/mir/core/finding.hpp
+parent base
+parent memory
+parent containers
+parent hash
+
 module thread
 header include/mir/core/thread.hpp
 source src/thread.cpp
 parent base
 parent os
+parent memory
 
 module test
 header include/mir/core/test.hpp
@@ -107,5 +115,6 @@ uses containers
 uses text
 uses simd
 uses hash
+uses finding
 uses thread
 uses test
