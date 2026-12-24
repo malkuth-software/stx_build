@@ -21,18 +21,30 @@ Positions are 1.5's: lines and columns from 1, columns in bytes, the CR of a
 CR LF not a column of its line, 0:0 for too-large, and one past the last byte
 for an error at end of file.
 
-Readings this corpus fixes where 1.5 leaves a choice; each is open to the
-Coordinator's ruling and moves only the named cases:
-  - syntax-count-limit-values counts the root (1:1) as the first value, the
-    format integer as the second, a [k] table at its header, an array element
-    at its first byte, and member names not at all.
-  - syntax-bad-format-float and syntax-bad-format-sign report bad-format at the
-    value's first byte, the value being the whole run, not an integer followed
-    by trailing content.
+The cases follow MANIFEST.md 1.5 as it stands at notes 6b2ecf5, which
+ruled R17's readings in: expected-bracket for an unclosed header; missing-
+format at a unit's first non-whitespace byte or the end of the file;
+bad-format at the line end of a version line with no value; format.x as
+dotted-key; truex as expected-value; the order at one detection point
+(the grammar's class, duplicate-table, the member, element and value
+counts, depth), a header's checks run at its closing bracket and reported
+at its first `[`; the table [[k]] opens at depth 3.
+
+Readings this corpus still fixes where 1.5 leaves a choice, open to the
+Coordinator's ruling; each moves only the named cases:
+  - The value count (syntax-count-limit-values,
+    syntax-count-limit-header-values, syntax-order-count-before-depth)
+    counts the root (1:1) as the first value, the format integer as the
+    second, a [k] table at its header, an array element at its first byte,
+    and member names not at all.
+  - syntax-bad-format-float and syntax-bad-format-sign report bad-format at
+    the value's first byte, the value being the whole run, not an integer
+    followed by trailing content.
   - syntax-expected-key-empty-header and syntax-expected-key-inline-table
     report expected-key where a key is the only admitted start.
   - syntax-bad-escape-line-ending-backslash reports bad-escape at the
     backslash, not unterminated-string at the line end.
-No case is written for string-too-long: a string is single-line and a line is
-at most 4,096 bytes, so line-too-long is always detected first and
-string-too-long cannot be reported by a conforming reader.
+
+string-too-long has no case: a string lies on one line and a line is at
+most 4,096 bytes, so line-too-long is always found first; the class is
+unreachable under format 1's limits.
