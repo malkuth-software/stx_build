@@ -2,7 +2,7 @@
 # MIR.Boot seed: install and pin the witness compiler (mir/boot/SEED.md).
 #
 # Run on the build host through sudo:
-#   sudo bash mir/boot/seed/witness.sh [--version V] > witness.lock
+#   sudo bash mir/boot/seed/witness.sh [--version V] [--seed DIR] > witness.lock
 #
 # Installs the host's packaged GNU C++ compiler g++-15 at exactly version V
 # (by default 15.2.0-16ubuntu1) without recommended packages and without the
@@ -10,10 +10,17 @@
 # appears or changes. Then prints witness.lock to standard output, which the
 # integrator commits as mir/boot/witness.lock; everything else goes to
 # standard error. Does nothing else with the witness.
+#
+# witness.lock is a compiler lock like seed.lock: it names the compiler, its
+# warning and placement words and, for x86-64 Linux only, its compile and
+# link words, over the seed's x86-64 sysroot, so that the witness links
+# against the same glibc and crt objects as the seed.
 set -euo pipefail
 shopt -s inherit_errexit
 
 version=15.2.0-16ubuntu1
+seed_root=/home/fable/mir/seed
+compiler=/usr/bin/g++-15
 roots=(g++-15 gcc-15 cpp-15 libstdc++-15-dev libgcc-15-dev binutils)
 # Unversioned packages whose installation would change the host's default
 # compiler commands.
@@ -26,6 +33,7 @@ step() { printf '== %s\n' "$*" >&2; }
 while [ $# -gt 0 ]; do
     case $1 in
         --version) [ $# -ge 2 ] || fail "--version needs a value"; version=$2; shift 2 ;;
+        --seed) [ $# -ge 2 ] || fail "--seed needs a directory"; seed_root=$2; shift 2 ;;
         *) fail "unknown argument: $1" ;;
     esac
 done
@@ -173,8 +181,24 @@ paste "$work/hashes" "$work/sizes" \
     | awk -F '\t' '$2 != $4 { exit 1 } { print "file " $1 " " $3 " " $2 }' > "$work/files" \
     || fail "the hash and size listings of the witness disagree"
 
+# The compiler records. GCC has no --target: g++-15 compiles for the host,
+# x86-64 Linux. -nostdlib++ keeps the C++ library out of the link and
+# -static-libgcc the shared unwinder; the linker is binutils' ld, pinned
+# above. The builder substitutes the view directory for @VIEW@.
+[ -x "$compiler" ] || fail "no $compiler after installation"
+sysroot=$seed_root/sysroots/linux-x64
+[ -d "$sysroot/usr/lib/x86_64-linux-gnu" ] || fail "no seed sysroot at $sysroot"
+{
+    printf 'compiler %s\n' "$compiler"
+    printf 'warnings\n'
+    printf 'placement -ffile-prefix-map=@VIEW@=/mir -fdebug-prefix-map=@VIEW@=/mir\n'
+    printf 'compile x86_64-linux --sysroot=%s -Wdate-time -Werror=date-time\n' "$sysroot"
+    printf 'link x86_64-linux --sysroot=%s -fuse-ld=bfd -nostdlib++ -static-libgcc -Wl,--build-id=none\n' "$sysroot"
+} > "$work/compiler"
+
 {
     printf 'witness 1\n'
+    cat "$work/compiler"
     cat "$work/packages"
     cat "$work/files"
 } > "$work/body"

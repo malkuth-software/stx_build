@@ -6,38 +6,40 @@
 #
 # 1. Outside any namespace, the unwrapped llvm/bin/clang-23 starts: the host
 #    objects it loads are present.
-# 2. In a private mount namespace, the host's libstdc++.so.6 and libgcc_s.so.1
-#    (every copy the loader could find, and their real files) are covered by
-#    /dev/null, and the host's compilers by an empty directory.
-# 3. There the unwrapped clang-23 fails to start, naming a hidden object.
-# 4. There the wrapper bin/clang++ compiles and links, for x86-64 and AArch64
-#    Linux, with exactly the compile and link words of seed.lock, a program
-#    that uses no header and returns 40 + 3 * argc.
-# 5. The x86-64 program runs natively and the AArch64 program under
-#    qemu-aarch64 with QEMU_LD_PREFIX at the seed's AArch64 sysroot; each must
-#    return 49 for two arguments.
-# 6. When the seed holds the AArch64 sanitizer runtime, steps 4 and 5 are
-#    repeated for both targets with -fsanitize=address,undefined
-#    -fno-sanitize-recover=all and the lock's link-cxx words; the emulated
-#    run has the leak checker off.
+# 2. In a private mount namespace, /usr/lib, /usr/lib64, /lib and /lib64 (each
+#    that is a directory rather than a link to one of the others), and
+#    /usr/local/lib and /usr/libexec where they exist, are covered by an empty
+#    directory, by one mount process that has loaded its libraries before the
+#    first mount. No shared library of the host is reachable afterwards.
+# 3. There the unwrapped clang-23 must fail to start.
+# 4. There the static launcher bin/clang++ compiles and links, for x86-64 and
+#    AArch64 Linux, with exactly the compile and link words of seed.lock, a
+#    program that uses no header and returns 40 + 3 * argc; and, when the seed
+#    holds the AArch64 sanitizer runtime, the same program for both targets
+#    with -fsanitize=address,undefined -fno-sanitize-recover=all and the
+#    lock's link-cxx words. Each result is read with bin/llvm-readelf.
+# 5. After the namespace has ended: each result must have the right machine
+#    and need no shared C++ library or unwinder; no AArch64 result may define
+#    or reference __aarch64_have_lse_atomics (bin/llvm-nm); the x86-64
+#    programs run natively and the AArch64 programs under qemu-aarch64 with
+#    QEMU_LD_PREFIX at the seed's AArch64 sysroot, the sanitized one with the
+#    leak checker off; each must return 49 for two arguments.
 # Every step is printed; the first failure ends the run with status 1. The
 # namespace's mounts vanish with it; the work directory is removed on exit.
 #
-# Inside the namespace only bash and its builtins, util-linux, grep, sed, qemu
-# and the seed's own programs run, never coreutils: they may be the Rust
-# build, which itself loads libgcc_s.so.1. The wrapper's env is started with
-# the seed's hostlib for the same reason.
+# After its mounts the namespace's shell runs only bash builtins, the static
+# launchers and what they start through the seed's own loader: every other
+# program of the host is dynamically linked and could no longer start. The
+# programs it produces are dynamically linked, so they run after it.
 set -euo pipefail
 shopt -s inherit_errexit
 
 seed_root=/home/fable/mir/seed
 expected_status=49
-hidden_sonames=(libstdc++.so.6 libgcc_s.so.1)
-# The host's compilers and their support trees; the piece names the first two.
-compiler_dirs=(/usr/lib/llvm-21 /usr/lib/gcc /usr/lib/gcc-cross /usr/libexec/gcc /usr/libexec/gcc-cross /usr/aarch64-linux-gnu)
+# The directories covered, when they are directories; links among them are
+# covered through their targets.
+library_dirs=(/usr/lib /usr/lib64 /lib /lib64 /usr/local/lib /usr/libexec)
 targets=(x86_64-linux aarch64-linux)
-# The sanitized build, made for both targets when the seed holds the AArch64
-# sanitizer runtime (aarch64-runtime.sh).
 sanitize_words=(-fsanitize=address,undefined -fno-sanitize-recover=all)
 sanitized=no
 
@@ -49,7 +51,7 @@ as_user() {
 }
 
 # Reads the words of one record of seed.lock into the array named by $3.
-# $1: record kind (compile or link); $2: target.
+# $1: record kind; $2: target. Bash builtins only.
 lock_words() {
     local kind=$1 target=$2 line count=0 found=""
     local -n into=$3
@@ -72,138 +74,67 @@ expect_status() {
     printf '   %s returned %s\n' "$what" "$status"
 }
 
-# Runs the AArch64 program, and its sanitized build when there is one, under
-# qemu with the loader prefix at the seed's AArch64 sysroot, without env. The
-# leak checker stops the world through ptrace, which user-mode emulation does
-# not provide, so it is off for the emulated sanitized run; address and
-# undefined-behaviour checking stay on.
-run_aarch64() {
-    export QEMU_LD_PREFIX="$seed_root/sysroots/linux-arm64"
-    expect_status "the AArch64 program" as_user "$qemu" "$work/p-aarch64-linux" a b
-    if [ "$sanitized" = yes ]; then
-        export ASAN_OPTIONS=detect_leaks=0
-        expect_status "the sanitized AArch64 program" as_user "$qemu" "$work/p-aarch64-linux-san" a b
-        unset ASAN_OPTIONS
-    fi
-    unset QEMU_LD_PREFIX
-}
-
-# Builds the program with -fsanitize=address,undefined for one target with the
-# lock's compile and link words and its C++ runtime words, since the
-# sanitizers' C++ parts need the C++ ABI library, and checks that it needs no
-# shared C++ library or unwinder. $1: target.
-build_sanitized() {
-    local target=$1
-    local -a words_c words_l words_lx
-    lock_words compile "$target" words_c
-    lock_words link "$target" words_l
-    lock_words link-cxx "$target" words_lx
-    step "compiling for $target with -fsanitize=address,undefined"
-    as_user "$seed_root/bin/clang++" "${words_c[@]}" -Werror -O1 "${sanitize_words[@]}" \
-        -c -o "$work/p-$target-san.o" "$work/p.cpp" || fail "compiling the sanitized program for $target"
-    step "linking for $target with -fsanitize=address,undefined"
-    as_user "$seed_root/bin/clang++" "${words_l[@]}" "${words_lx[@]}" -Werror "${sanitize_words[@]}" \
-        -o "$work/p-$target-san" "$work/p-$target-san.o" || fail "linking the sanitized program for $target"
-    "$seed_root/bin/llvm-readelf" -h -d "$work/p-$target-san" > "$work/p-$target-san.elf" \
-        || fail "reading the sanitized $target program"
-    grep -E 'Machine:|NEEDED' "$work/p-$target-san.elf" | sed 's/^ */   /'
-    if grep -q -E 'NEEDED.*(libstdc\+\+|libgcc_s|libc\+\+|libunwind)' "$work/p-$target-san.elf"; then
-        fail "the sanitized $target program needs a shared C++ library or unwinder"
-    fi
-}
-
 # ---------------------------------------------------------------------------
-# Inside the namespace.
+# Inside the namespace: one mount process, then bash builtins and the seed.
 
 inside() {
-    local real path dir status out
-    local -a entries words_c words_l
-    unset LD_LIBRARY_PATH LD_PRELOAD
+    local dir status target
+    local -a entries words_c words_l words_lx
 
-    step "hiding the host's C++ library and unwinder"
-    while IFS= read -r real; do
-        mount --bind /dev/null "$real" || fail "cannot cover $real"
-        printf '   covered %s\n' "$real"
-    done < "$work/hidden.real"
-    while IFS= read -r path; do
-        [ ! -s "$path" ] || fail "$path is still readable"
-    done < "$work/hidden.paths"
-
-    step "hiding the host's compilers"
+    step "covering the host's library directories"
+    mount --fstab "$work/fstab" --all || fail "mounting the empty directory over the library directories"
     shopt -s nullglob dotglob
-    for dir in "${compiler_dirs[@]}"; do
-        if [ -d "$dir" ]; then
-            mount --bind "$work/empty" "$dir" || fail "cannot cover $dir"
-            entries=("$dir"/*)
-            [ "${#entries[@]}" -eq 0 ] || fail "$dir is still visible"
-            printf '   covered %s\n' "$dir"
-        else
-            printf '   absent  %s\n' "$dir"
-        fi
-    done
+    while IFS=' ' read -r _ dir _; do
+        entries=("$dir"/*)
+        [ "${#entries[@]}" -eq 0 ] || fail "$dir is still visible"
+        printf '   covered %s\n' "$dir"
+    done < "$work/fstab"
     shopt -u nullglob dotglob
+    [ ! -e /lib64/ld-linux-x86-64.so.2 ] || fail "the host's loader is still reachable"
 
     step "the unwrapped clang-23 must fail to start"
     status=0
-    as_user "$seed_root/llvm/bin/clang-23" --version > "$work/unwrapped.out" 2>&1 || status=$?
-    out=$(< "$work/unwrapped.out")
-    printf '   status %s: %s\n' "$status" "$out"
-    [ "$status" -ne 0 ] || fail "the unwrapped clang-23 started with the host's objects hidden"
-    case $out in
-        *libstdc++.so.6*|*libgcc_s.so.1*) ;;
-        *) fail "the unwrapped clang-23 failed for another reason than the hidden objects" ;;
-    esac
+    "$seed_root/llvm/bin/clang-23" --version > "$work/unwrapped.out" 2>&1 || status=$?
+    printf '   status %s: %s\n' "$status" "$(< "$work/unwrapped.out")"
+    [ "$status" -ne 0 ] || fail "the unwrapped clang-23 started with the host's libraries covered"
 
-    step "the wrapper starts"
-    as_user "$seed_root/bin/clang++" --version || fail "bin/clang++ --version"
+    step "the launcher starts"
+    "$seed_root/bin/clang++" --version || fail "bin/clang++ --version"
 
     for target in "${targets[@]}"; do
         lock_words compile "$target" words_c
         lock_words link "$target" words_l
         step "compiling for $target"
-        as_user "$seed_root/bin/clang++" "${words_c[@]}" -Werror -O2 -c -o "$work/p-$target.o" "$work/p.cpp" \
+        "$seed_root/bin/clang++" "${words_c[@]}" -Werror -O2 -c -o "$work/p-$target.o" "$work/p.cpp" \
             || fail "compiling for $target"
         step "linking for $target"
-        as_user "$seed_root/bin/clang++" "${words_l[@]}" -Werror -nostdlib++ -o "$work/p-$target" "$work/p-$target.o" \
+        "$seed_root/bin/clang++" "${words_l[@]}" -Werror -nostdlib++ -o "$work/p-$target" "$work/p-$target.o" \
             || fail "linking for $target"
         "$seed_root/bin/llvm-readelf" -h -d "$work/p-$target" > "$work/p-$target.elf" \
             || fail "reading the $target program"
-        grep -E 'Machine:|NEEDED' "$work/p-$target.elf" | sed 's/^ */   /'
-        if grep -q -E 'NEEDED.*(libstdc\+\+|libgcc_s)' "$work/p-$target.elf"; then
-            fail "the $target program needs a C++ library or unwinder"
+        if [ "$sanitized" = yes ]; then
+            lock_words link-cxx "$target" words_lx
+            step "compiling for $target with -fsanitize=address,undefined"
+            "$seed_root/bin/clang++" "${words_c[@]}" -Werror -O1 "${sanitize_words[@]}" \
+                -c -o "$work/p-$target-san.o" "$work/p.cpp" || fail "compiling the sanitized program for $target"
+            step "linking for $target with -fsanitize=address,undefined"
+            "$seed_root/bin/clang++" "${words_l[@]}" "${words_lx[@]}" -Werror "${sanitize_words[@]}" \
+                -o "$work/p-$target-san" "$work/p-$target-san.o" || fail "linking the sanitized program for $target"
+            "$seed_root/bin/llvm-readelf" -h -d "$work/p-$target-san" > "$work/p-$target-san.elf" \
+                || fail "reading the sanitized $target program"
         fi
     done
-    grep -q 'Machine: *Advanced Micro Devices X86-64' "$work/p-x86_64-linux.elf" || fail "the x86-64 program is not x86-64"
-    grep -q 'Machine: *AArch64' "$work/p-aarch64-linux.elf" || fail "the AArch64 program is not AArch64"
-    if [ "$sanitized" = yes ]; then
-        for target in "${targets[@]}"; do
-            build_sanitized "$target"
-        done
-        grep -q 'Machine: *Advanced Micro Devices X86-64' "$work/p-x86_64-linux-san.elf" || fail "the sanitized x86-64 program is not x86-64"
-        grep -q 'Machine: *AArch64' "$work/p-aarch64-linux-san.elf" || fail "the sanitized AArch64 program is not AArch64"
-    fi
-
-    step "running the x86-64 program natively"
-    expect_status "the x86-64 program" as_user "$work/p-x86_64-linux" a b
-    if [ "$sanitized" = yes ]; then
-        step "running the sanitized x86-64 program natively"
-        expect_status "the sanitized x86-64 program" as_user "$work/p-x86_64-linux-san" a b
-    fi
-    if [ "$qemu_inside" = yes ]; then
-        step "running the AArch64 program under $qemu"
-        run_aarch64
-    fi
 }
 
 if [ "${1:-}" = --inside ]; then
-    [ $# -eq 8 ] || fail "--inside takes seven values"
-    seed_root=$2 work=$3 run_uid=$4 run_gid=$5 qemu=$6 qemu_inside=$7 sanitized=$8
+    [ $# -eq 4 ] || fail "--inside takes three values"
+    seed_root=$2 work=$3 sanitized=$4
     inside
     exit 0
 fi
 
 # ---------------------------------------------------------------------------
-# Outside: prepare, run the control, enter the namespace.
+# Outside: prepare, run the control, enter the namespace, then check and run.
 
 while [ $# -gt 0 ]; do
     case $1 in
@@ -216,14 +147,12 @@ run_uid=${SUDO_UID:-}
 run_gid=${SUDO_GID:-}
 [ -n "$run_uid" ] && [ "$run_uid" -ne 0 ] || fail "run through sudo by the yard's user, not by root itself"
 [ -f "$seed_root/seed.lock" ] || fail "no seed.lock in $seed_root; run install.sh first"
-for tool in unshare mount setpriv ldconfig ldd realpath grep sed; do
+[ -x "$seed_root/lib/ld-linux-x86-64.so.2" ] || fail "no seed loader in $seed_root/lib; reinstall with install.sh --replace"
+for tool in unshare mount setpriv realpath grep sed; do
     command -v "$tool" > /dev/null || fail "missing host tool: $tool"
 done
 unset LD_LIBRARY_PATH LD_PRELOAD
 
-# qemu: the static build if present. A dynamic qemu that loads a hidden object
-# cannot run inside the namespace; then the AArch64 program runs after it,
-# outside, which still shows that the program needs none of them.
 qemu=""
 for candidate in /usr/bin/qemu-aarch64-static /usr/bin/qemu-aarch64; do
     if [ -x "$candidate" ]; then
@@ -232,58 +161,103 @@ for candidate in /usr/bin/qemu-aarch64-static /usr/bin/qemu-aarch64; do
     fi
 done
 [ -n "$qemu" ] || fail "no qemu-aarch64 on this host"
-sanitized=no
 if [ -f "$seed_root/llvm/lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.asan.a" ]; then
     sanitized=yes
 fi
-qemu_inside=yes
-qemu_libs=$(ldd "$qemu" 2>&1 || true)
-case $qemu_libs in
-    *libstdc++.so.6*|*libgcc_s.so.1*) qemu_inside=no ;;
-esac
 
 work=$(mktemp -d /tmp/mir-prove.XXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 chmod 0755 -- "$work"
 mkdir -m 0555 -- "$work/empty"
 printf 'int main(int argc, char **) { return 40 + 3 * argc; }\n' > "$work/p.cpp"
-chown "$run_uid:$run_gid" -- "$work" "$work/p.cpp"
 
-# Every path at which the loader could find a hidden object: where the
-# unwrapped compiler finds it, every entry of the loader cache for x86-64,
-# and the default directories; then the real file behind each.
-step "finding the host's copies of ${hidden_sonames[*]}"
-: > "$work/hidden.paths"
-for soname in "${hidden_sonames[@]}"; do
-    ldd "$seed_root/llvm/bin/clang-23" | awk -v so="$soname" '$1 == so && $2 == "=>" { print $3 }' >> "$work/hidden.paths"
-    ldconfig -p | awk -v so="$soname" '$1 == so && /x86-64/ { print $NF }' >> "$work/hidden.paths"
-    for dir in /lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu /lib64 /usr/lib64 /lib /usr/lib; do
-        if [ -e "$dir/$soname" ]; then
-            printf '%s\n' "$dir/$soname" >> "$work/hidden.paths"
-        fi
-    done
+# One fstab line per directory to cover, each once, by its real path: a link
+# among them (merged /usr) is covered through its target.
+step "finding the host's library directories"
+: > "$work/fstab"
+declare -A covered
+for dir in "${library_dirs[@]}"; do
+    [ -d "$dir" ] || { printf '   absent  %s\n' "$dir"; continue; }
+    real=$(realpath -e -- "$dir")
+    if [ -n "${covered[$real]:-}" ]; then
+        printf '   %s is %s, covered once\n' "$dir" "$real"
+        continue
+    fi
+    covered[$real]=1
+    printf '%s %s none bind 0 0\n' "$work/empty" "$real" >> "$work/fstab"
+    printf '   will cover %s\n' "$real"
 done
-LC_ALL=C sort -u -o "$work/hidden.paths" "$work/hidden.paths"
-[ -s "$work/hidden.paths" ] || fail "found no host copy of ${hidden_sonames[*]}"
-while IFS= read -r path; do
-    realpath -e -- "$path"
-done < "$work/hidden.paths" | LC_ALL=C sort -u > "$work/hidden.real"
-sed 's/^/   /' "$work/hidden.paths"
+for dir in /lib /lib64; do
+    if [ -e "$dir" ]; then
+        real=$(realpath -e -- "$dir")
+        [ -n "${covered[$real]:-}" ] || fail "$dir resolves to $real, which is not covered"
+    fi
+done
 
 step "the unwrapped clang-23 starts outside the namespace"
 as_user "$seed_root/llvm/bin/clang-23" --version > "$work/control.out" 2>&1 \
-    || fail "the unwrapped clang-23 does not start even with the host's objects present"
+    || fail "the unwrapped clang-23 does not start even with the host's libraries present"
 IFS= read -r first_line < "$work/control.out" || true
 printf '   %s\n' "$first_line"
 
 step "entering a private mount namespace"
 unshare --mount --propagation private -- \
-    bash "$(realpath -e -- "$0")" --inside "$seed_root" "$work" "$run_uid" "$run_gid" "$qemu" "$qemu_inside" "$sanitized" \
+    bash "$(realpath -e -- "$0")" --inside "$seed_root" "$work" "$sanitized" \
     || fail "inside the namespace"
+step "the namespace has ended"
 
-if [ "$qemu_inside" = no ]; then
-    step "running the AArch64 program under $qemu, outside the namespace because $qemu loads a hidden object"
-    run_aarch64
+# Every output, plain and sanitized.
+outputs=()
+for target in "${targets[@]}"; do
+    outputs+=("p-$target")
+    if [ "$sanitized" = yes ]; then
+        outputs+=("p-$target-san")
+    fi
+done
+
+step "checking the programs"
+for output in "${outputs[@]}"; do
+    elf=$work/$output.elf
+    grep -E 'Machine:|NEEDED' "$elf" | sed "s/^ */   $output: /"
+    case $output in
+        p-x86_64-linux*) grep -q 'Machine: *Advanced Micro Devices X86-64' "$elf" || fail "$output is not x86-64" ;;
+        p-aarch64-linux*) grep -q 'Machine: *AArch64' "$elf" || fail "$output is not AArch64" ;;
+    esac
+    if grep -q -E 'NEEDED.*(libstdc\+\+|libgcc_s|libc\+\+|libunwind)' "$elf"; then
+        fail "$output needs a shared C++ library or unwinder"
+    fi
+done
+
+# On AArch64 Linux the outline-atomics helpers are MIR.Core's own; a link
+# must never pull compiler-rt's helpers and their constructor.
+step "checking that no AArch64 program reaches __aarch64_have_lse_atomics"
+for output in "${outputs[@]}"; do
+    case $output in p-aarch64-linux*) ;; *) continue ;; esac
+    "$seed_root/bin/llvm-nm" "$work/$output" > "$work/$output.nm" || fail "reading the symbols of $output"
+    if grep -q -w '__aarch64_have_lse_atomics' "$work/$output.nm"; then
+        fail "$output contains __aarch64_have_lse_atomics"
+    fi
+    printf '   %s: absent\n' "$output"
+done
+
+chown -R "$run_uid:$run_gid" -- "$work"
+step "running the x86-64 programs natively"
+expect_status "the x86-64 program" as_user "$work/p-x86_64-linux" a b
+if [ "$sanitized" = yes ]; then
+    expect_status "the sanitized x86-64 program" as_user "$work/p-x86_64-linux-san" a b
 fi
 
-step "PASSED: the seed compiles and links for x86-64 and AArch64 Linux with the host's C++ library, unwinder and compilers out of reach"
+# The leak checker stops the world through ptrace, which user-mode emulation
+# does not provide, so it is off for the emulated sanitized run; address and
+# undefined-behaviour checking stay on.
+step "running the AArch64 programs under $qemu"
+export QEMU_LD_PREFIX="$seed_root/sysroots/linux-arm64"
+expect_status "the AArch64 program" as_user "$qemu" "$work/p-aarch64-linux" a b
+if [ "$sanitized" = yes ]; then
+    export ASAN_OPTIONS=detect_leaks=0
+    expect_status "the sanitized AArch64 program" as_user "$qemu" "$work/p-aarch64-linux-san" a b
+    unset ASAN_OPTIONS
+fi
+unset QEMU_LD_PREFIX
+
+step "PASSED: the seed compiles and links for x86-64 and AArch64 Linux with no shared library of the host reachable"
