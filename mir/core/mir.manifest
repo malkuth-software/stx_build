@@ -80,6 +80,14 @@ parent memory
 parent containers
 parent hash
 
+module number
+header include/mir/core/number.hpp
+source src/number_internal.hpp
+source src/number_fixed.cpp
+source src/number_float.cpp
+source src/number_big.cpp
+parent base
+
 module thread
 header include/mir/core/thread.hpp
 source src/thread.cpp
@@ -117,6 +125,9 @@ source tests/text_test.cpp
 source tests/simd_test.cpp
 source tests/hash_test.cpp
 source tests/hash_vectors.cpp
+source tests/number_vectors.hpp
+source tests/number_test.cpp
+source tests/number_vectors.cpp
 source tests/thread_test.cpp
 source tests/cli_test.cpp
 source tests/test_test.cpp
@@ -128,9 +139,13 @@ uses text
 uses simd
 uses hash
 uses finding
+uses number
 uses thread
 uses cli
 uses test
+data tests/data/float_oracle_x86_64.txt
+data tests/data/float_oracle_aarch64.txt
+data tests/data/float_oracle_aarch64_fp16.txt
 
 tool core
 source tools/commands.hpp
