@@ -124,13 +124,13 @@ A measurement runs under `slot --measure` and therefore alone among MIR's jobs. 
 
 ## The seed and compiling before seedbuild
 
-The seed is installed at `~/mir/seed/` and described by `mir/boot/seed.lock`; its layout and wrappers are documented in `mir/boot/SEED.md`. The compiler is launched through the wrapper `~/mir/seed/bin/clang++`, which runs the seed with its own C++ library and an empty environment. `seed.lock` states, per target, the exact command prefix in its `prefix <target> <word>...` records (`x86_64-linux`, `aarch64-linux`, and the macOS and Windows targets), with sysroot and resource directory spelled out; a command takes the prefix of its target from there and nothing from the environment.
+The seed is installed at `~/mir/seed/` and described by `mir/boot/seed.lock`; its layout and wrappers are documented in `mir/boot/SEED.md`. The compiler is launched through the wrapper `~/mir/seed/bin/clang++`, which runs the seed with its own C++ library and an empty environment. `seed.lock` states, per target, the exact compile words in its `compile <target> <word>...` records and the exact link words in its `link <target> <word>...` records (`x86_64-linux`, `aarch64-linux`, and the macOS and Windows targets), with sysroot and resource directory spelled out; a command takes the words of its target from there and nothing from the environment.
 
-Until `seedbuild` exists, one file is compiled with the seed under `slot`, with the prefix words of the target and the MIR dialect's flags:
+Until `seedbuild` exists, one file is compiled with the seed under `slot`, with the compile words of the target and the MIR dialect's flags:
 
 ```sh
 mirror core ~/Developer/work/stx_build/trees/core
-ssh linux_build 'cd ~/mir/core/out && ~/mir/bin/slot -- ~/mir/seed/bin/clang++ <words of "prefix x86_64-linux" in seed.lock> -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc -nostdinc++ -ffp-contract=off -fno-fast-math -fvisibility=hidden -Wall -Wextra -Werror -ffile-prefix-map=$HOME/mir/core/src=/mir -I ~/mir/core/src/mir/core/include -c ~/mir/core/src/mir/core/src/<file>.cpp -o <file>.o'
+ssh linux_build 'cd ~/mir/core/out && ~/mir/bin/slot -- ~/mir/seed/bin/clang++ <words of "compile x86_64-linux" in seed.lock> -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc -nostdinc++ -ffp-contract=off -fno-fast-math -fvisibility=hidden -Wall -Wextra -Werror -ffile-prefix-map=$HOME/mir/core/src=/mir -I ~/mir/core/src/mir/core/include -c ~/mir/core/src/mir/core/src/<file>.cpp -o <file>.o'
 ```
 
-The single quotes make `~` and `$HOME` expand on the host. An AArch64 object takes the `prefix aarch64-linux` words instead, and an AArch64 program is then run with `~/mir/bin/run-on emu-aarch64 <program>`.
+The single quotes make `~` and `$HOME` expand on the host. An AArch64 object takes the `compile aarch64-linux` words instead (a link adds the `link <target>` words), and an AArch64 program is then run with `~/mir/bin/run-on emu-aarch64 <program>`.
