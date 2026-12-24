@@ -926,6 +926,39 @@ void test_monotonic(Test& test) {
     return spec;
 }
 
+constexpr usize child_environment_limit = 4;
+
+// The environment a test gives a child, owned by the test for the life of
+// the command that borrows it.
+struct ChildEnvironment {
+    Bytes entries[child_environment_limit];
+    u8 emulator_entry[os::path_limit];
+};
+
+// `given`, followed by "QEMU_LD_PREFIX=<value>" when this process has that
+// variable. Under emulation (binfmt_misc running a foreign-architecture
+// child under qemu-user) qemu finds the target's dynamic loader through it,
+// and an explicit child environment would drop it. The span borrows
+// `storage` and the elements of `given`.
+[[nodiscard]] Span<const Bytes> child_environment(Span<const Bytes> given, ChildEnvironment& storage) {
+    require(given.count < child_environment_limit, MIR_SITE);
+    for (usize i = 0; i < given.count; ++i) {
+        storage.entries[i] = given[i];
+    }
+    usize count = given.count;
+    Bytes prefix = literal("QEMU_LD_PREFIX=");
+    __builtin_memcpy(storage.emulator_entry, prefix.data, prefix.count);
+    MutableBytes value = {storage.emulator_entry + prefix.count, os::path_limit - prefix.count};
+    Result<usize> found = os::environment(literal("QEMU_LD_PREFIX"), value);
+    if (found.status == Status::ok) {
+        Bytes entry = {storage.emulator_entry, prefix.count + found.value};
+        storage.entries[count] = entry;
+        count = count + 1;
+    }
+    Span<const Bytes> environment = {storage.entries, count};
+    return environment;
+}
+
 [[nodiscard]] os::Command child_command(const TestPath& program, Span<const Bytes> arguments, Span<const Bytes> environment) {
     Bytes no_directory = {nullptr, 0};
     os::Command command = {view(program), arguments, environment, no_directory, stream(os::StreamKind::null), stream(os::StreamKind::null), stream(os::StreamKind::null)};
@@ -969,7 +1002,9 @@ void test_spawn_echo(Test& test) {
     }
     const Bytes arguments[] = {literal("--os-test-child"), literal("echo"), literal("7")};
     Span<const Bytes> argument_span = {arguments, 3};
-    Span<const Bytes> no_environment = {nullptr, 0};
+    Span<const Bytes> nothing_given = {nullptr, 0};
+    ChildEnvironment child_storage = {};
+    Span<const Bytes> no_environment = child_environment(nothing_given, child_storage);
     os::Command command = child_command(program, argument_span, no_environment);
     command.input = stream(os::StreamKind::pipe);
     command.output = stream(os::StreamKind::pipe);
@@ -1035,7 +1070,11 @@ void test_spawn_environment_and_directory(Test& test) {
         return;
     }
     const Bytes environment[] = {literal("MIR_OS_CHILD=a value with spaces"), literal("OTHER=1")};
-    Span<const Bytes> environment_span = {environment, 2};
+    // Exactly these two entries, and QEMU_LD_PREFIX when the tests run under
+    // emulation (see child_environment), which neither check below names.
+    Span<const Bytes> given = {environment, 2};
+    ChildEnvironment child_storage = {};
+    Span<const Bytes> environment_span = child_environment(given, child_storage);
     u8 buffer[512];
     MutableBytes storage = {buffer, sizeof buffer};
 
@@ -1097,7 +1136,9 @@ void test_spawn_arguments(Test& test) {
     };
     constexpr usize count = 11;
     Span<const Bytes> argument_span = {passed, count};
-    Span<const Bytes> no_environment = {nullptr, 0};
+    Span<const Bytes> nothing_given = {nullptr, 0};
+    ChildEnvironment child_storage = {};
+    Span<const Bytes> no_environment = child_environment(nothing_given, child_storage);
     os::Command command = child_command(program, argument_span, no_environment);
     command.output = stream(os::StreamKind::pipe);
     Result<os::Process> started = os::spawn(command);
@@ -1140,7 +1181,9 @@ void test_spawn_streams(Test& test) {
     if (!test_root(test, literal("os_spawn_streams"), root)) {
         return;
     }
-    Span<const Bytes> no_environment = {nullptr, 0};
+    Span<const Bytes> nothing_given = {nullptr, 0};
+    ChildEnvironment child_storage = {};
+    Span<const Bytes> no_environment = child_environment(nothing_given, child_storage);
     const Bytes both[] = {literal("--os-test-child"), literal("both")};
     Span<const Bytes> both_span = {both, 2};
     u8 buffer[256];
@@ -1200,7 +1243,9 @@ void test_spawn_kill(Test& test) {
     }
     const Bytes arguments[] = {literal("--os-test-child"), literal("echo"), literal("3")};
     Span<const Bytes> argument_span = {arguments, 3};
-    Span<const Bytes> no_environment = {nullptr, 0};
+    Span<const Bytes> nothing_given = {nullptr, 0};
+    ChildEnvironment child_storage = {};
+    Span<const Bytes> no_environment = child_environment(nothing_given, child_storage);
     os::Command command = child_command(program, argument_span, no_environment);
     command.input = stream(os::StreamKind::pipe);
     command.output = stream(os::StreamKind::pipe);
