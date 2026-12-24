@@ -53,6 +53,7 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <cstring>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -139,6 +140,68 @@ bool by_weight() {
         }
     }
     return false;
+}
+
+// One price per kind of instruction an allocator adds, in 1/64 cycle, at the
+// two ends of the Arm64 family (docs/registers.md, "Prices"): 0 the lesser
+// core (Cortex-A72, its Software Optimization Guide, UAN0016A), 1 the M4
+// (measured on it, bench in docs). A price is retirement, the larger of an
+// issue slot and a slot of the pipe the kind needs, plus the time the
+// consumer can wait: the latency less what the instructions before the use
+// cover, at the core's issue width.
+struct Prices {
+    std::int64_t width{};
+    std::int64_t store{};
+    std::int64_t load{};
+    std::int64_t load_wait{};
+    std::int64_t op{};
+    std::int64_t move_wait{};
+    std::int64_t op_wait{};
+    // A callee-saved register's save and restore: half a store pair and
+    // half a load pair.
+    std::int64_t save{};
+};
+
+constexpr unsigned ends=2U;
+constexpr Prices price_of[ends]={
+    Prices{3,64,64,256,32,64,64,64},
+    Prices{8,32,21,192,9,58,64,26},
+};
+
+// Distances beyond this many instructions wait for nothing at either end.
+constexpr std::uint32_t far_away=64U;
+
+[[nodiscard]] std::int64_t waiting(const std::int64_t latency,const std::uint32_t distance,const std::int64_t width) {
+    const std::int64_t covered=static_cast<std::int64_t>(distance)*64/width;
+    return latency>covered?latency-covered:0;
+}
+
+// The cost of one added instruction of a kind in a block of the given
+// weight (256 per visit), in 256ths of a cycle per entry.
+enum class Added : unsigned char { store, reload, move, op, save };
+
+[[nodiscard]] std::int64_t priced(const Added kind,const std::int64_t weight,const std::uint32_t distance,const unsigned end) {
+    const Prices& at=price_of[end];
+    std::int64_t each=0;
+    if (kind==Added::store) each=at.store;
+    if (kind==Added::reload) each=at.load+waiting(at.load_wait,distance,at.width);
+    if (kind==Added::move) each=at.op+waiting(at.move_wait,distance,at.width);
+    if (kind==Added::op) each=at.op+waiting(at.op_wait,distance,at.width);
+    if (kind==Added::save) each=at.save;
+    return (weight*each+32)/64;
+}
+
+// The end the plan is solved at: the lesser core unless STX_REGISTERS_END=m4
+// (study, for the bound at the other end).
+[[nodiscard]] unsigned read_end() {
+    const char* raw=std::getenv("STX_REGISTERS_END");
+    if (raw && std::strcmp(raw,"m4")==0) return 1U;
+    return 0U;
+}
+
+[[nodiscard]] unsigned solving_end() {
+    static const unsigned end=read_end();
+    return end;
 }
 
 // Greedy's prices are written (STX_REGISTERS_PRICES names a directory).
@@ -396,6 +459,8 @@ struct Element {
     Spot spot{Spot::node};
     MachineInstr* instr{};
     stx_budget::Place place{};
+    // A definition that may be left out: what keeping it costs at each end.
+    std::array<stx_budget::Cost,2> drop_at{};
 };
 
 // A change between two elements, with where its code goes, resolved before
@@ -422,6 +487,13 @@ struct Link {
     bool split{};
     MachineBasicBlock* edge_from{};
     MachineBasicBlock* edge_to{};
+    // The visits of where its code goes (256 per visit), and the
+    // instructions from there to the value's next use (far_away if none in
+    // that block); its raising and store priced at each end.
+    stx_budget::Cost weight{};
+    bool at_end{};
+    std::array<stx_budget::Cost,2> raise_at{};
+    std::array<stx_budget::Cost,2> store_at{};
 };
 
 // A value as the third version sees it, and its residences: final (reg,
@@ -637,6 +709,7 @@ private:
     [[nodiscard]] bool budget_bank_of(const llvm::TargetRegisterClass* rc,unsigned& bank,unsigned& width) const;
     [[nodiscard]] std::uint32_t point_of(const MachineInstr& instruction) const;
     void budget_value(Register reg);
+    void budget_price(Planned& planned) const;
     [[nodiscard]] std::uint64_t visits_of(const MachineBasicBlock* block) const;
     [[nodiscard]] unsigned tile_depth(unsigned tile) const;
     [[nodiscard]] unsigned ancestor_at(unsigned tile,unsigned depth) const;
@@ -749,6 +822,8 @@ private:
     // the callee-saved counts and the retries; each tile's down solve per
     // bank, over the retries.
     std::array<stx_budget::Warm,2> warm_root_{};
+    // The last plan's cost at each end.
+    std::array<stx_budget::Cost,2> upper_at_{};
     // The first try's bound for each callee-saved count, per bank.
     std::array<std::vector<stx_budget::Cost>,2> first_lower_{};
     std::vector<stx_budget::Warm> warm_down_{};
@@ -2653,7 +2728,7 @@ void Assignment::budget_value(const Register reg) {
                 // A recomputable value's definition may be left out (deleted,
                 // the value recomputed where raised); kept, it costs its visits.
                 if (planned.remat && visit.def && !visit.use)
-                    element.place.drop=static_cast<stx_budget::Cost>(visits_of((*visit.instr).getParent()));
+                    element.place.drop=std::max<stx_budget::Cost>(1,static_cast<stx_budget::Cost>(visits_of((*visit.instr).getParent())));
                 const bool continues=interval.liveAt(slots_[at].getDeadSlot());
                 const bool reads=visit.use || !visit.def;
                 lo=reads?use_side(at):def_side(at);
@@ -2681,16 +2756,14 @@ void Assignment::budget_value(const Register reg) {
                     Link into{};
                     into.change.from=previous;
                     into.change.to=g;
-                    into.change.raise=weight;
-                    into.change.store=weight;
+                    into.weight=weight;
                     into.block=block;
                     into.anchor=after;
                     planned.links.push_back(into);
                     Link out{};
                     out.change.from=g;
                     out.change.to=here_index;
-                    out.change.raise=weight;
-                    out.change.store=weight;
+                    out.weight=weight;
                     out.change.into_def=element.place.def;
                     out.block=block;
                     out.anchor=before;
@@ -2699,8 +2772,7 @@ void Assignment::budget_value(const Register reg) {
                     Link link{};
                     link.change.from=previous;
                     link.change.to=here_index;
-                    link.change.raise=weight;
-                    link.change.store=weight;
+                    link.weight=weight;
                     link.change.into_def=element.place.def;
                     link.block=block;
                     link.anchor=previous_instr?after:before;
@@ -2728,14 +2800,13 @@ void Assignment::budget_value(const Register reg) {
             link.change.to=entry_of[si];
             if ((*block).succ_size()==1U) {
                 const stx_budget::Cost weight=static_cast<stx_budget::Cost>(visits_of(block));
-                link.change.raise=weight;
-                link.change.store=weight;
+                link.weight=weight;
+                link.at_end=true;
                 link.block=block;
                 link.anchor=end_anchor();
             } else if ((*successor).pred_size()==1U) {
                 const stx_budget::Cost weight=static_cast<stx_budget::Cost>(visits_of(successor));
-                link.change.raise=weight;
-                link.change.store=weight;
+                link.weight=weight;
                 link.block=successor;
                 link.anchor=top_anchor();
                 link.at_top=true;
@@ -2746,8 +2817,8 @@ void Assignment::budget_value(const Register reg) {
                                    static_cast<double>(llvm::BranchProbability::getDenominator());
                 const double relative=(*frequencies_).getBlockFreqRelativeToEntryBlock(block)*share;
                 const stx_budget::Cost weight=std::max<stx_budget::Cost>(1,static_cast<stx_budget::Cost>(relative*256.0+0.5));
-                link.change.raise=weight;
-                link.change.store=weight;
+                link.weight=weight;
+                link.at_end=true;
                 link.block=nullptr;
                 link.anchor=end_anchor();
                 link.split=true;
@@ -2766,6 +2837,7 @@ void Assignment::budget_value(const Register reg) {
     if (planned.lanes) {
         for (Element& element : planned.elements) element.place.fixed_register=1;
     }
+    budget_price(planned);
     planned.reg.assign(planned.elements.size(),1U);
     planned.inv.assign(planned.elements.size(),1U);
     planned.decided.assign(planned.elements.size(),0U);
@@ -3040,10 +3112,11 @@ stx_budget::Cost Assignment::budget_through_units(const unsigned tile,const unsi
 }
 
 // Greedy's prices, the declared input STX_REGISTERS_GREEDY_PRICES: lines of
-// source, function and price, sorted once and searched by name.
+// source, function and its price at each end, sorted once and searched by
+// name.
 struct Priced {
     std::string key{};
-    stx_budget::Cost price{};
+    std::array<stx_budget::Cost,2> price{};
 };
 
 [[nodiscard]] bool key_before(const Priced& a,const Priced& b) {
@@ -3060,13 +3133,18 @@ struct Priced {
     while (!rest.empty()) {
         const std::pair<llvm::StringRef,llvm::StringRef> line=rest.split('\n');
         rest=line.second;
-        const size_t cut=line.first.rfind('\t');
-        if (cut==llvm::StringRef::npos) continue;
+        const size_t second=line.first.rfind('\t');
+        if (second==llvm::StringRef::npos || second==0U) continue;
+        const size_t first=line.first.rfind('\t',second-1U);
+        if (first==llvm::StringRef::npos) continue;
         Priced entry{};
-        entry.key=line.first.substr(0,cut).str();
-        long long value=0;
-        if (line.first.substr(cut+1).getAsInteger(10,value)) continue;
-        entry.price=static_cast<stx_budget::Cost>(value);
+        entry.key=line.first.substr(0,first).str();
+        long long lesser=0;
+        long long m4=0;
+        if (line.first.substr(first+1,second-first-1).getAsInteger(10,lesser)) continue;
+        if (line.first.substr(second+1).getAsInteger(10,m4)) continue;
+        entry.price[0]=static_cast<stx_budget::Cost>(lesser);
+        entry.price[1]=static_cast<stx_budget::Cost>(m4);
         table.push_back(entry);
     }
     std::stable_sort(table.begin(),table.end(),key_before);
@@ -3074,7 +3152,7 @@ struct Priced {
 }
 
 // Greedy's price for the function, if the table has it.
-[[nodiscard]] bool greedy_price(const llvm::MachineFunction& function,stx_budget::Cost& price) {
+[[nodiscard]] bool greedy_price(const llvm::MachineFunction& function,std::array<stx_budget::Cost,2>& price) {
     static const std::vector<Priced> table=read_prices();
     if (table.empty()) return false;
     Priced wanted{};
@@ -3085,9 +3163,13 @@ struct Priced {
     return true;
 }
 
-// A callee-saved register costs a save and a restore per entry.
+// m callee-saved registers saved and restored once per entry (256).
+[[nodiscard]] stx_budget::Cost saved_cost_at(const unsigned m,const unsigned end) noexcept {
+    return static_cast<stx_budget::Cost>(m)*priced(Added::save,256,0U,end);
+}
+
 [[nodiscard]] stx_budget::Cost saved_cost(const unsigned m) noexcept {
-    return static_cast<stx_budget::Cost>(m)*2*256;
+    return saved_cost_at(m,solving_end());
 }
 
 // Up, the callee-saved choice at the root, down. False when no feasible
@@ -3253,6 +3335,28 @@ bool Assignment::budget_plan(stx_budget::Cost& lower,stx_budget::Cost& upper,con
         upper=stx_budget::Cost(upper+stx_budget::real_cost(value,planned.reg,planned.inv));
     }
     upper+=saved_cost(chosen_m_[0])+saved_cost(chosen_m_[1]);
+    // The same plan priced at both ends.
+    for (unsigned end=0U;end<ends;++end) {
+        stx_budget::Cost total=saved_cost_at(chosen_m_[0],end)+saved_cost_at(chosen_m_[1],end);
+        for (unsigned k=0U;k<count && k<planned_.size();++k) {
+            const Planned& planned=planned_[k];
+            if (!planned.present) continue;
+            for (const Link& link : planned.links) {
+                const std::uint32_t a=link.change.from;
+                const std::uint32_t b=link.change.to;
+                if (link.change.frozen) continue;
+                if (!planned.reg[a] && planned.reg[b]) total+=link.raise_at[end];
+                if (planned.inv[a] && !planned.inv[b]) total+=link.store_at[end];
+            }
+            for (std::size_t e=0U;e<planned.elements.size();++e) {
+                const Element& element=planned.elements[e];
+                if (element.place.drop>0 && planned.remat && element.place.def && !element.place.use &&
+                    element.place.fixed_register!=1 && !planned.reg[e])
+                    total-=element.drop_at[end];
+            }
+        }
+        upper_at_[end]=total;
+    }
     return true;
 }
 
@@ -4075,15 +4179,70 @@ void Assignment::budget_line_counts(const llvm::MachineFunction& function,const 
                 <<" extra "<<c.extra<<" dead "<<c.dead<<" forced "<<c.forced<<" forced_weight "<<c.forced_weight<<" cycles "<<c.cycles<<" tiles "<<(tiles_.empty()?0U:tiles_.size()-1U)<<" flattened "<<local_.flattened
                 <<" edges "<<local_.edges_split<<" entry_unsplit "<<local_.entry_unsplit;
     const stx_budget::Work& w=stx_budget::work();
+    llvm::errs()<<" plan_a72 "<<upper_at_[0]<<" plan_m4 "<<upper_at_[1]<<" end "<<solving_end();
     llvm::errs()<<" us_curves "<<c.us_curves<<" us_root "<<c.us_root<<" us_down "<<c.us_down<<" us_bind "<<c.us_bind
                 <<" us_realize "<<c.us_realize<<" cuts "<<w.cuts<<" flows "<<w.flows<<" phases "<<w.phases<<" scanned "
                 <<w.scanned<<" nodes "<<w.nodes<<" biggest "<<w.biggest<<" kept "<<w.kept<<" failed_rounds "<<w.failed_rounds
                 <<" failed_none "<<w.failed_none<<" failed_taken "<<w.failed_taken<<" improved "<<w.improved<<'\n';
 }
 
+// The next element from first, in the same block, that reads the value:
+// its index, or the number of elements.
+[[nodiscard]] std::uint32_t next_reader(const Planned& planned,const std::uint32_t first) {
+    const std::uint32_t count=static_cast<std::uint32_t>(planned.elements.size());
+    if (first>=count) return count;
+    const unsigned block=planned.elements[first].block;
+    for (std::uint32_t f=first;f<count && planned.elements[f].block==block;++f) {
+        const Element& element=planned.elements[f];
+        if (element.spot==Spot::node && element.place.use) return f;
+    }
+    return count;
+}
+
+// Instructions from a place to an element's use, at most far_away.
+[[nodiscard]] std::uint32_t instructions_between(const std::uint32_t from_point,const std::uint32_t to_point) {
+    if (to_point<=from_point) return 0U;
+    return std::min<std::uint32_t>(far_away,(to_point-from_point)/2U);
+}
+
+// Each change priced at both ends by its kind, its block's visits and how
+// near the value's next use is; the solve uses the solving end. A
+// definition that may be left out costs, kept, its own op at its distance.
+void Assignment::budget_price(Planned& planned) const {
+    const std::uint32_t count=static_cast<std::uint32_t>(planned.elements.size());
+    const unsigned solving=solving_end();
+    for (Link& link : planned.links) {
+        if (link.change.frozen) continue;
+        const std::uint32_t b=link.change.to;
+        const std::uint32_t f=next_reader(planned,b);
+        std::uint32_t distance=far_away;
+        if (f<count) {
+            distance=instructions_between(planned.elements[b].place.first,planned.elements[f].place.first);
+            if (link.at_end) distance=std::min<std::uint32_t>(far_away,distance+1U);
+        }
+        for (unsigned end=0U;end<ends;++end) {
+            link.raise_at[end]=priced(planned.remat?Added::op:Added::reload,link.weight,distance,end);
+            link.store_at[end]=priced(Added::store,link.weight,0U,end);
+        }
+        link.change.raise=link.raise_at[solving];
+        link.change.store=link.store_at[solving];
+    }
+    for (std::uint32_t e=0U;e<count;++e) {
+        Element& element=planned.elements[e];
+        if (element.place.drop<=0) continue;
+        const std::uint32_t f=next_reader(planned,e+1U);
+        const std::uint32_t distance=f<count?instructions_between(element.place.first,planned.elements[f].place.first):far_away;
+        for (unsigned end=0U;end<ends;++end)
+            element.drop_at[end]=std::max<stx_budget::Cost>(1,priced(Added::op,element.place.drop,distance,end));
+        element.place.drop=element.drop_at[solving];
+    }
+}
+
 // The third version's whole run on one function.
 bool Assignment::run_budget(llvm::MachineFunction& function,llvm::SlotIndexes& indexes) {
     budget_counts_=BudgetCounts{};
+    upper_at_[0]=0;
+    upper_at_[1]=0;
     stx_budget::work()=stx_budget::Work{};
     chosen_m_[0]=0U;
     chosen_m_[1]=0U;
@@ -4174,8 +4333,13 @@ bool Assignment::run_budget(llvm::MachineFunction& function,llvm::SlotIndexes& i
         // terms, where the declared input has it: if it costs no more than
         // the plan, the function is left to greedy unchanged.
         // A retry's plan is compared again: it can cost more than the first.
-        stx_budget::Cost greedy_cost=0;
-        if (planned_ok && greedy_price(function,greedy_cost) && greedy_cost<=upper) {
+        // The plan is kept only where it costs no more than greedy at either
+        // end and less at one: never worse on the lesser core or the M4.
+        std::array<stx_budget::Cost,2> greedy_cost{};
+        const bool keep_greedy=planned_ok && greedy_price(function,greedy_cost) &&
+                               (greedy_cost[0]<upper_at_[0] || greedy_cost[1]<upper_at_[1] ||
+                                (greedy_cost[0]==upper_at_[0] && greedy_cost[1]==upper_at_[1]));
+        if (keep_greedy) {
             ++totals.budget_greedy_cheaper;
             budget_line_counts(function,"greedy",lower,upper);
             releaseMemory();
@@ -4386,27 +4550,51 @@ bool Assignment::doFinalization(llvm::Module&) {
 // allocation, their difference is the recomputations an allocator added
 // (LLVM's spiller rematerializes without marking what it made). Pointer
 // identity is not used: a freed instruction's memory can be reused.
-[[nodiscard]] std::int64_t weighted_recomputable(const llvm::MachineFunction& function,
-                                                 const llvm::MachineBlockFrequencyInfo& frequencies) {
+// Instructions from one to the first in its block that reads what it
+// writes (its first def), at most far_away.
+[[nodiscard]] std::uint32_t reader_distance(const MachineInstr& instruction,const Register written,
+                                            const llvm::TargetRegisterInfo& info) {
+    if (!written) return far_away;
+    std::uint32_t distance=0U;
+    MachineBasicBlock::const_iterator at=std::next(MachineBasicBlock::const_iterator(instruction));
+    const MachineBasicBlock& block=*instruction.getParent();
+    for (;at!=block.end() && distance<far_away;++at) {
+        if ((*at).isDebugInstr()) continue;
+        const bool reads=written.isVirtual()?(*at).readsVirtualRegister(written):(*at).readsRegister(written,&info);
+        if (reads) return distance;
+        ++distance;
+    }
+    return far_away;
+}
+
+// Recomputable instructions, each priced as an op at its distance from its
+// reader, at both ends: counted before and after allocation, their
+// difference is the recomputation an allocator added or left out (LLVM's
+// spiller marks none). Pointer identity is not used: a freed instruction's
+// memory can be reused.
+[[nodiscard]] std::array<std::int64_t,2> priced_recomputable(const llvm::MachineFunction& function,
+                                                             const llvm::MachineBlockFrequencyInfo& frequencies) {
     const llvm::TargetInstrInfo& info=*function.getSubtarget().getInstrInfo();
-    std::int64_t total=0;
+    const llvm::TargetRegisterInfo& registers=*function.getSubtarget().getRegisterInfo();
+    std::array<std::int64_t,2> total{};
     for (const MachineBasicBlock& block : function) {
-        std::int64_t count=0;
+        const double relative=frequencies.getBlockFreqRelativeToEntryBlock(&block);
+        const std::int64_t scale=static_cast<std::int64_t>(relative*256.0+0.5);
         for (const MachineInstr& instruction : block) {
             if (instruction.isDebugInstr() || instruction.isCopy() || instruction.getNumDefs()!=1U) continue;
             const llvm::MachineOperand& def=instruction.getOperand(0U);
             if (!def.isReg() || !def.getReg().isVirtual()) continue;
-            if (info.isTriviallyReMaterializable(instruction)) ++count;
+            if (!info.isTriviallyReMaterializable(instruction)) continue;
+            const std::uint32_t distance=reader_distance(instruction,def.getReg(),registers);
+            for (unsigned end=0U;end<ends;++end) total[end]+=priced(Added::op,scale,distance,end);
         }
-        const double relative=frequencies.getBlockFreqRelativeToEntryBlock(&block);
-        total+=count*static_cast<std::int64_t>(relative*256.0+0.5);
     }
     return total;
 }
 
 struct Recorded {
     const llvm::MachineRegisterInfo* registers{};
-    std::int64_t recomputable{};
+    std::array<std::int64_t,2> recomputable{};
 };
 thread_local Recorded recorded{};
 
@@ -4422,7 +4610,7 @@ public:
     }
     bool runOnMachineFunction(llvm::MachineFunction& function) override {
         recorded.registers=&function.getRegInfo();
-        recorded.recomputable=weighted_recomputable(function,getAnalysis<llvm::MachineBlockFrequencyInfoWrapperPass>().getMBFI());
+        recorded.recomputable=priced_recomputable(function,getAnalysis<llvm::MachineBlockFrequencyInfoWrapperPass>().getMBFI());
         return false;
     }
 };
@@ -4449,7 +4637,7 @@ Recorder::Recorder() : llvm::MachineFunctionPass(ID) {
 // With STX_REGISTERS_PRICES naming a directory, each function's price goes
 // to one file per module there: the declared input the third version reads
 // back as STX_REGISTERS_GREEDY_PRICES.
-void write_price(const llvm::MachineFunction& function,const std::int64_t price) {
+void write_price(const llvm::MachineFunction& function,const std::array<std::int64_t,2>& price) {
     const char* folder=std::getenv("STX_REGISTERS_PRICES");
     if (!folder || !*folder) return;
     const std::string source=(*function.getFunction().getParent()).getSourceFileName();
@@ -4460,7 +4648,7 @@ void write_price(const llvm::MachineFunction& function,const std::int64_t price)
     std::error_code failure{};
     llvm::raw_fd_ostream out(std::string(folder)+"/"+name+".prices",failure,llvm::sys::fs::OF_Append);
     if (failure) llvm::report_fatal_error("cannot write the price file");
-    out<<source<<'\t'<<function.getName()<<'\t'<<price<<'\n';
+    out<<source<<'\t'<<function.getName()<<'\t'<<price[0]<<'\t'<<price[1]<<'\n';
 }
 
 // Study only, after allocation and before the rewrite, whichever allocator
@@ -4554,35 +4742,55 @@ bool Report::runOnMachineFunction(llvm::MachineFunction& function) {
     const llvm::LiveRegMatrix& matrix=getAnalysis<llvm::LiveRegMatrixWrapperLegacy>().getLRM();
     const llvm::MachineBlockFrequencyInfo& frequencies=getAnalysis<llvm::MachineBlockFrequencyInfoWrapperPass>().getMBFI();
     Tally tally{};
+    // The terms priced at both ends: spills, reloads, copies.
+    std::array<std::int64_t,2> spill_at{};
+    std::array<std::int64_t,2> reload_at{};
+    std::array<std::int64_t,2> copy_at{};
     for (const MachineBasicBlock& block : function) {
         const Tally before=tally;
+        const double weight=frequencies.getBlockFreqRelativeToEntryBlock(&block);
+        const std::int64_t visits=static_cast<std::int64_t>(weight*256.0+0.5);
         for (const MachineInstr& instruction : block) {
             const std::optional<llvm::DestSourcePair> copy=instructions.isCopyInstr(instruction);
             if (copy) {
                 const llvm::MachineOperand& into=*(*copy).Destination;
                 const llvm::MachineOperand& from=*(*copy).Source;
                 if (into.getReg().isVirtual() || from.getReg().isVirtual()) {
-                    if (assigned(map,info,into)!=assigned(map,info,from)) ++tally.copies;
+                    if (assigned(map,info,into)!=assigned(map,info,from)) {
+                        ++tally.copies;
+                        const std::uint32_t distance=reader_distance(instruction,into.getReg(),info);
+                        for (unsigned end=0U;end<ends;++end) copy_at[end]+=priced(Added::move,visits,distance,end);
+                    }
                 }
                 continue;
             }
             int slot=0;
-            if (instructions.isLoadFromStackSlot(instruction,slot) && frame.isSpillSlotObjectIndex(slot)) {
+            const Register loaded=instructions.isLoadFromStackSlot(instruction,slot);
+            if (loaded && frame.isSpillSlotObjectIndex(slot)) {
                 ++tally.reloads;
+                const std::uint32_t distance=reader_distance(instruction,loaded,info);
+                for (unsigned end=0U;end<ends;++end) reload_at[end]+=priced(Added::reload,visits,distance,end);
                 continue;
             }
             if (instructions.isStoreToStackSlot(instruction,slot) && frame.isSpillSlotObjectIndex(slot)) {
                 ++tally.spills;
+                for (unsigned end=0U;end<ends;++end) spill_at[end]+=priced(Added::store,visits,0U,end);
                 continue;
             }
             llvm::SmallVector<const llvm::MachineMemOperand*,2> accesses{};
             if (instructions.hasLoadFromStackSlot(instruction,accesses) && any_spill_slot(frame,accesses)) {
                 tally.folded_reloads+=accesses.size();
+                // Folded into its reader: the whole latency waits.
+                for (unsigned end=0U;end<ends;++end)
+                    reload_at[end]+=static_cast<std::int64_t>(accesses.size())*priced(Added::reload,visits,0U,end);
                 continue;
             }
             accesses.clear();
-            if (instructions.hasStoreToStackSlot(instruction,accesses) && any_spill_slot(frame,accesses))
+            if (instructions.hasStoreToStackSlot(instruction,accesses) && any_spill_slot(frame,accesses)) {
                 tally.folded_spills+=accesses.size();
+                for (unsigned end=0U;end<ends;++end)
+                    spill_at[end]+=static_cast<std::int64_t>(accesses.size())*priced(Added::store,visits,0U,end);
+            }
         }
         const double relative=frequencies.getBlockFreqRelativeToEntryBlock(&block);
         const std::uint64_t scale=static_cast<std::uint64_t>(relative*256.0+0.5);
@@ -4606,7 +4814,9 @@ bool Report::runOnMachineFunction(llvm::MachineFunction& function) {
     // allocator gave a value (registers written for other reasons, such as
     // the link register by a call, are written whichever allocator ran).
     const bool same=recorded.registers==&registers;
-    const std::int64_t remat=same?weighted_recomputable(function,frequencies)-recorded.recomputable:0;
+    const std::array<std::int64_t,2> after=priced_recomputable(function,frequencies);
+    std::array<std::int64_t,2> remat_at{};
+    for (unsigned end=0U;end<ends;++end) remat_at[end]=same?after[end]-recorded.recomputable[end]:0;
     // The return address register is saved anyway in a function that
     // calls: it counts only in a leaf.
     std::int64_t allocated=0;
@@ -4616,11 +4826,23 @@ bool Report::runOnMachineFunction(llvm::MachineFunction& function) {
         if (matrix.isPhysRegUsed(MCRegister(*walk)) && MCRegister(*walk)!=returns) ++allocated;
         ++walk;
     }
-    // Below zero where an allocator left out more recomputable definitions
-    // than it added.
-    const std::int64_t price=static_cast<std::int64_t>(tally.weighted_spills+tally.weighted_reloads)+remat+allocated*512;
-    line<<" remat "<<remat<<" allocated_csr "<<allocated<<" price "<<price<<" csr";
-    write_price(function,price);
+    // The price at each end, in 256ths of a cycle per entry: spills, reloads,
+    // recomputations added less left out (below zero where more were left
+    // out), saves. Copies are priced apart: the plan does not choose the
+    // copies the program has.
+    std::array<std::int64_t,2> price_at{};
+    for (unsigned end=0U;end<ends;++end)
+        price_at[end]=spill_at[end]+reload_at[end]+remat_at[end]+allocated*priced(Added::save,256,0U,end);
+    const unsigned solving=solving_end();
+    line<<" remat "<<remat_at[solving]<<" allocated_csr "<<allocated<<" price "<<price_at[solving];
+    const char* names[2]={"a72","m4"};
+    for (unsigned end=0U;end<ends;++end) {
+        line<<" price_"<<names[end]<<' '<<price_at[end]<<" spill_"<<names[end]<<' '<<spill_at[end]<<" reload_"<<names[end]<<' '
+            <<reload_at[end]<<" remat_"<<names[end]<<' '<<remat_at[end]<<" save_"<<names[end]<<' '
+            <<allocated*priced(Added::save,256,0U,end)<<" copy_"<<names[end]<<' '<<copy_at[end];
+    }
+    line<<" csr";
+    write_price(function,price_at);
     const llvm::MCPhysReg* saved=registers.getCalleeSavedRegs();
     while (saved && *saved) {
         const MCRegister reg(*saved);

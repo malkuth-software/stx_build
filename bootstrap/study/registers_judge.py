@@ -125,7 +125,7 @@ def drop_lock():
     shutil.rmtree(LOCK,ignore_errors=True)
 
 
-def measure(rounds):
+def measure(rounds,tag=''):
     built={'stock':(S/'bin/clang-23',{}),'twin':(A/'clang-twin',{})}
     # JUDGE_SKIP names built Clangs not timed (one byte-identical to another).
     skip=set(os.environ.get('JUDGE_SKIP','').split(','))
@@ -161,8 +161,37 @@ def measure(rounds):
         with ThreadPoolExecutor(2) as x: res=list(x.map(one,jobs))
     finally:
         drop_lock()
-    (A/'raw.json').write_text(json.dumps(res))
+    (A/f'raw{tag}.json').write_text(json.dumps(res))
     report(res)
+
+
+def summary(res):
+    # Per version: the mean over files of the per-file median, paired by
+    # round against stock, of instructions and cycles.
+    names=sorted({r['cc'] for r in res if r['cc']!='stock'})
+    med=lambda v:sorted(v)[len(v)//2]
+    rounds=sorted({r['round'] for r in res}); out={}
+    for n in names:
+        mi=[]; mc=[]
+        for w in WANT:
+            pi=[]; pc=[]
+            for k in rounds:
+                a=[r for r in res if r['file']==w and r['cc']==n and r['round']==k][0]
+                b=[r for r in res if r['file']==w and r['cc']=='stock' and r['round']==k][0]
+                pi.append(a['ins']/b['ins']-1); pc.append(a['cyc']/b['cyc']-1)
+            mi.append(med(pi)); mc.append(med(pc))
+        out[n]=(100*sum(mi)/len(mi),100*sum(mc)/len(mc))
+    return out
+
+
+def spread(tags):
+    # Cycle differences between two binaries drift between separate runs
+    # (coordinator, 2026-12-23): each run's figure, and their range.
+    runs=[summary(json.loads((A/f'raw{t}.json').read_text())) for t in tags]
+    for n in sorted(runs[0]):
+        ins=[r[n][0] for r in runs]; cyc=[r[n][1] for r in runs]
+        print(f"{n:18} instructions "+' '.join(f'{x:+.2f}%' for x in ins)+f"   cycles "+' '.join(f'{x:+.2f}%' for x in cyc)+
+              f"  (cycles from {min(cyc):+.2f}% to {max(cyc):+.2f}%)")
 
 
 def report(res):
@@ -191,5 +220,6 @@ def report(res):
 
 if __name__=='__main__':
     if sys.argv[1]=='build': build()
-    elif sys.argv[1]=='measure': measure(int(sys.argv[2]) if len(sys.argv)>2 else 6)
+    elif sys.argv[1]=='measure': measure(int(sys.argv[2]) if len(sys.argv)>2 else 6,sys.argv[3] if len(sys.argv)>3 else '')
+    elif sys.argv[1]=='spread': spread(sys.argv[2:])
     elif sys.argv[1]=='report': report(json.loads((A/'raw.json').read_text()))

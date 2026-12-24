@@ -69,6 +69,8 @@ public:
     void build(const Value& value);
     // True if any capacity changed, so that the cut must be found again.
     [[nodiscard]] bool price(const std::vector<Cost>& sums,const std::vector<Cost>& mu,const Value& value);
+    // The same with each place's price given directly.
+    [[nodiscard]] bool price_places(const std::vector<Cost>& wanted);
     void flow();
     [[nodiscard]] Cost energy() const noexcept { return infeasible_?infinite:energy_-credit_; }
     [[nodiscard]] bool feasible() const noexcept { return !infeasible_; }
@@ -85,6 +87,7 @@ public:
 private:
     void add(std::uint32_t from,std::uint32_t to,Cost capacity);
     void move_terminal(std::uint32_t node,Cost amount);
+    [[nodiscard]] bool set_price(std::uint32_t e,Cost wanted);
     void start_trees();
     // Grows the trees until they meet; the arc from the source's tree to
     // the sink's, or no_parent.
@@ -277,6 +280,23 @@ void Cut::move_terminal(const std::uint32_t node,const Cost amount) {
     if (held<=-infinite) held=-infinite;
 }
 
+bool Cut::set_price(const std::uint32_t e,const Cost wanted) {
+    if (wanted==given_[e] && !fresh_) return false;
+    // The residual from the source moves by the change of price; flow
+    // already through the node stays (a fall below it becomes room to the
+    // sink, the same cut plus a constant).
+    const std::uint32_t reg=register_node(e);
+    if (wanted>=infinite || given_[e]>=infinite) {
+        // Prices stay below infinite (λ is capped, the improvement prices
+        // finitely); kept for safety.
+        terminal_[reg]=wanted>=infinite?infinite:terminal_[reg];
+    } else {
+        move_terminal(reg,wanted-given_[e]);
+    }
+    given_[e]=wanted;
+    return true;
+}
+
 bool Cut::price(const std::vector<Cost>& sums,const std::vector<Cost>& mu,const Value& value) {
     bool changed=false;
     const std::uint32_t places=static_cast<std::uint32_t>(value.places.size());
@@ -288,19 +308,17 @@ bool Cut::price(const std::vector<Cost>& sums,const std::vector<Cost>& mu,const 
             wanted=add_capped(wanted,mu[value.grand[k]]);
         wanted=wanted>=infinite?infinite:wanted*static_cast<Cost>(value.width);
         if (wanted>infinite) wanted=infinite;
-        if (wanted==given_[e] && !fresh_) continue;
-        // The residual from the source moves by the change of price; flow
-        // already through the node stays (a fall below it becomes room to
-        // the sink, the same cut plus a constant).
-        const std::uint32_t reg=register_node(e);
-        if (wanted>=infinite || given_[e]>=infinite) {
-            // Prices are capped well below infinite; kept for safety.
-            terminal_[reg]=wanted>=infinite?infinite:terminal_[reg];
-        } else {
-            move_terminal(reg,wanted-given_[e]);
-        }
-        given_[e]=wanted;
-        changed=true;
+        if (set_price(e,wanted)) changed=true;
+    }
+    const bool first=fresh_;
+    fresh_=false;
+    return changed || first;
+}
+
+bool Cut::price_places(const std::vector<Cost>& wanted) {
+    bool changed=false;
+    for (std::uint32_t e=0U;e<wanted.size();++e) {
+        if (set_price(e,wanted[e]>infinite?infinite:wanted[e])) changed=true;
     }
     const bool first=fresh_;
     fresh_=false;
@@ -691,17 +709,6 @@ struct Labels {
     std::vector<std::vector<std::uint8_t>> invalid{};
 };
 
-// The value solved alone at the current prices with these places lowered.
-[[nodiscard]] bool resolve(const Value& value,const std::vector<Cost>& sums,const std::vector<Cost>& mu,
-                           std::vector<std::uint8_t>& in_register,std::vector<std::uint8_t>& invalid) {
-    Cut cut{};
-    cut.build(value);
-    (void)cut.price(sums,mu,value);
-    cut.flow();
-    if (!cut.feasible()) return false;
-    cut.labels(in_register,invalid);
-    return true;
-}
 
 // The least real cost of lowering one of the candidates; their indexes into
 // the coverage, with the chosen value's new labels.
@@ -751,11 +758,53 @@ void consider(std::vector<Value>& values,const Labels& labels,const std::vector<
 }
 
 // The chosen lowering, cut exactly; false if the value cannot take it.
+// Each value's cut through one solve's repairs: built once, with no place
+// lowered; a lowered place is priced above all the value can cost, so the
+// graph keeps its shape and the last flow stays.
+struct Repairs {
+    std::vector<Cut> cuts{};
+    std::vector<std::uint8_t> built{};
+};
+
 [[nodiscard]] bool apply(std::vector<Value>& values,Labels& labels,const std::vector<Cost>& sums,const std::vector<Cost>& mu,
-                         Lowering& best) {
+                         Lowering& best,Repairs& repairs) {
     Value& value=values[best.value];
     value.places[best.place].lowered=true;
-    if (!resolve(value,sums,mu,best.in_register,best.invalid)) {
+    if (repairs.cuts.size()!=values.size()) {
+        repairs.cuts.assign(values.size(),Cut{});
+        repairs.built.assign(values.size(),0U);
+    }
+    Cut& cut=repairs.cuts[best.value];
+    if (!repairs.built[best.value]) {
+        Value plain=value;
+        for (Place& place : plain.places) place.lowered=false;
+        cut.build(plain);
+        repairs.built[best.value]=1U;
+    }
+    Cost dearest=1;
+    for (const Change& change : value.changes) dearest=add_capped(dearest,add_capped(change.raise,change.store));
+    for (const Place& place : value.places) {
+        if (droppable_place(value,place)) dearest=add_capped(dearest,place.drop);
+    }
+    std::vector<Cost> wanted(value.places.size(),0);
+    for (std::size_t e=0U;e<value.places.size();++e) {
+        const Place& place=value.places[e];
+        Cost price=0;
+        if (place.count) price=sums[place.first+place.count]-sums[place.first];
+        for (std::uint32_t k=place.grand_first;k<place.grand_first+place.grand_count;++k) price=add_capped(price,mu[value.grand[k]]);
+        price=price>=infinite?infinite:price*static_cast<Cost>(value.width);
+        if (place.lowered) price=add_capped(price,dearest);
+        wanted[e]=price>infinite?infinite:price;
+    }
+    if (cut.price_places(wanted)) cut.flow();
+    bool taken=cut.feasible();
+    if (taken) cut.labels(best.in_register,best.invalid);
+    // A lowered place the cut still holds in a register (joined to a use)
+    // is refused, as an infeasible cut was.
+    for (std::size_t e=0U;taken && e<value.places.size();++e) {
+        if (value.places[e].lowered && best.in_register[e]) taken=false;
+    }
+    if (!taken) {
         value.places[best.place].lowered=false;
         return false;
     }
@@ -769,7 +818,7 @@ void consider(std::vector<Value>& values,const Labels& labels,const std::vector<
 // curve has no finite cost for the units kept through it loses one.
 [[nodiscard]] bool repair(const Problem& problem,std::vector<Value>& values,Labels& labels,
                           const std::vector<Cost>& sums,const std::vector<Cost>& mu,const Coverage& coverage,
-                          std::vector<std::uint32_t>& through) {
+                          std::vector<std::uint32_t>& through,Repairs& repairs) {
     std::vector<Cost> load(problem.points,0);
     through.assign(problem.grandchildren.size(),0U);
     for (std::size_t v=0U;v<values.size();++v) add_load(values[v],labels.in_register[v],load,through,1);
@@ -800,7 +849,7 @@ void consider(std::vector<Value>& values,const Labels& labels,const std::vector<
                     return false;
                 }
                 add_load(values[best.value],labels.in_register[best.value],load,through,-1);
-                const bool taken=apply(values,labels,sums,mu,best);
+                const bool taken=apply(values,labels,sums,mu,best,repairs);
                 add_load(values[best.value],labels.in_register[best.value],load,through,1);
                 if (!taken) {
                     ++work().failed_taken;
@@ -826,7 +875,7 @@ void consider(std::vector<Value>& values,const Labels& labels,const std::vector<
                 }
                 if (!best.found) return false;
                 add_load(values[best.value],labels.in_register[best.value],load,through,-1);
-                const bool taken=apply(values,labels,sums,mu,best);
+                const bool taken=apply(values,labels,sums,mu,best,repairs);
                 add_load(values[best.value],labels.in_register[best.value],load,through,1);
                 if (!taken) {
                     ++work().failed_taken;
@@ -906,10 +955,6 @@ Work& work() {
 }
 
 namespace {
-// A price above any real cost: a place priced with it is never in a
-// register in a least cut.
-constexpr Cost forbidden=Cost{1}<<40U;
-
 // Each value in turn, the others held: its least real cost where a
 // register is free (the budget not met by the others) and none where it is
 // not, places through grandchildren kept as they are. A step is taken only
@@ -919,49 +964,75 @@ constexpr Cost forbidden=Cost{1}<<40U;
 // this raises it back.
 [[nodiscard]] Cost improve(const Problem& problem,Labels& labels,std::vector<std::uint32_t>& through) {
     const std::uint32_t points=problem.points;
+    const std::size_t count=problem.values.size();
     std::vector<Cost> load(points,0);
     through.assign(problem.grandchildren.size(),0U);
-    for (std::size_t v=0U;v<problem.values.size();++v) add_load(problem.values[v],labels.in_register[v],load,through,1);
-    std::vector<Cost> cost(problem.values.size(),0);
-    for (std::size_t v=0U;v<problem.values.size();++v)
-        cost[v]=real_cost(problem.values[v],labels.in_register[v],labels.invalid[v]);
-    const std::vector<Cost> mu(problem.grandchildren.size(),0);
-    std::vector<Cost> price(points,0);
-    std::vector<Cost> sums{};
+    for (std::size_t v=0U;v<count;++v) add_load(problem.values[v],labels.in_register[v],load,through,1);
+    std::vector<Cost> cost(count,0);
+    for (std::size_t v=0U;v<count;++v) cost[v]=real_cost(problem.values[v],labels.in_register[v],labels.invalid[v]);
+    // A value's best answer depends only on the others' load at its points:
+    // it is solved again only once some other value changed one of them.
+    std::vector<std::uint64_t> touched(points,1U);
+    std::vector<std::uint64_t> solved(count,0U);
+    std::uint64_t clock=1U;
+    // Each value keeps one cut, its places through grandchildren held as
+    // they are (the improvement does not move those).
+    std::vector<Cut> cuts(count);
+    std::vector<Value> held(count);
+    std::vector<std::uint8_t> built(count,0U);
+    std::vector<Cost> wanted{};
     std::vector<std::uint8_t> in_register{};
     std::vector<std::uint8_t> invalid{};
     bool changed=true;
     while (changed) {
         changed=false;
-        for (std::size_t v=0U;v<problem.values.size();++v) {
+        for (std::size_t v=0U;v<count;++v) {
             const Value& value=problem.values[v];
             // Nothing to gain below the value's least: every definition it may
             // drop dropped, and nothing raised.
             Cost least=0;
+            Cost dearest=1;
             for (const Place& place : value.places) {
-                if (droppable_place(value,place)) least-=place.drop;
-            }
-            if (cost[v]<=least) continue;
-            add_load(value,labels.in_register[v],load,through,-1);
-            Value held=value;
-            for (std::size_t e=0U;e<held.places.size();++e) {
-                if (held.places[e].grand_count) held.places[e].fixed_register=labels.in_register[v][e]?1:0;
-            }
-            for (std::uint32_t p=0U;p<points;++p) {
-                price[p]=load[p]+static_cast<Cost>(value.width)<=problem.budget[p]?0:forbidden;
-            }
-            sums.assign(points+1U,0);
-            for (std::uint32_t p=0U;p<points;++p) sums[p+1U]=add_capped(sums[p],price[p]);
-            // A place joined to a use can be priced out and still be in a
-            // register: such a labelling is not taken.
-            bool fits=resolve(held,sums,mu,in_register,invalid);
-            for (std::size_t e=0U;fits && e<held.places.size();++e) {
-                if (!in_register[e]) continue;
-                const Place& place=held.places[e];
-                for (std::uint32_t p=place.first;p<place.first+place.count;++p) {
-                    if (price[p]!=0) fits=false;
+                if (droppable_place(value,place)) {
+                    least-=place.drop;
+                    dearest=add_capped(dearest,place.drop);
                 }
             }
+            if (cost[v]<=least) continue;
+            bool stale=false;
+            for (const Place& place : value.places) {
+                for (std::uint32_t p=place.first;p<place.first+place.count && !stale;++p) stale=touched[p]>solved[v];
+                if (stale) break;
+            }
+            if (!stale) continue;
+            for (const Change& change : value.changes) dearest=add_capped(dearest,add_capped(change.raise,change.store));
+            add_load(value,labels.in_register[v],load,through,-1);
+            if (!built[v]) {
+                held[v]=value;
+                for (std::size_t e=0U;e<held[v].places.size();++e) {
+                    if (held[v].places[e].grand_count) held[v].places[e].fixed_register=labels.in_register[v][e]?1:0;
+                }
+                cuts[v].build(held[v]);
+                built[v]=1U;
+            }
+            // Free where the others leave a unit, forbidden where they do not:
+            // a price above all this value can cost.
+            wanted.assign(value.places.size(),0);
+            for (std::size_t e=0U;e<value.places.size();++e) {
+                const Place& place=value.places[e];
+                for (std::uint32_t p=place.first;p<place.first+place.count;++p) {
+                    if (load[p]+static_cast<Cost>(value.width)>problem.budget[p]) wanted[e]=dearest;
+                }
+            }
+            if (cuts[v].price_places(wanted)) cuts[v].flow();
+            // A place joined to a use can be priced out and still be in a
+            // register: such a labelling is not taken.
+            bool fits=cuts[v].feasible();
+            if (fits) cuts[v].labels(in_register,invalid);
+            for (std::size_t e=0U;fits && e<value.places.size();++e) {
+                if (in_register[e] && wanted[e]!=0) fits=false;
+            }
+            solved[v]=clock;
             if (fits) {
                 const Cost next=real_cost(value,in_register,invalid);
                 if (next<cost[v]) {
@@ -970,13 +1041,19 @@ constexpr Cost forbidden=Cost{1}<<40U;
                     cost[v]=next;
                     changed=true;
                     ++work().improved;
+                    // The points whose load this changes.
+                    ++clock;
+                    for (const Place& place : value.places) {
+                        for (std::uint32_t p=place.first;p<place.first+place.count;++p) touched[p]=clock;
+                    }
+                    solved[v]=clock;
                 }
             }
             add_load(value,labels.in_register[v],load,through,1);
         }
     }
     Cost upper=0;
-    for (std::size_t v=0U;v<problem.values.size();++v) upper=add_capped(upper,cost[v]);
+    for (std::size_t v=0U;v<count;++v) upper=add_capped(upper,cost[v]);
     for (std::size_t g=0U;g<problem.grandchildren.size();++g)
         upper=add_capped(upper,upper_at(problem.grandchildren[g],through[g]));
     return upper;
@@ -1042,6 +1119,7 @@ Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& la
         cuts[v].build(problem.values[v]);
     }
     std::vector<Value> working=problem.values;
+    Repairs repairs{};
     Coverage coverage{};
     cover(problem,coverage);
     const Cost gap=least_change(problem);
@@ -1108,7 +1186,7 @@ Plan solve(const Problem& problem,const Settings& settings,std::vector<Cost>& la
                 for (Place& place : value.places) place.lowered=false;
             }
             std::vector<std::uint32_t> units{};
-            if (repair(problem,working,trial,sums,mu,coverage,units)) {
+            if (repair(problem,working,trial,sums,mu,coverage,units,repairs)) {
                 Cost upper=0;
                 for (std::size_t v=0U;v<working.size();++v)
                     upper=add_capped(upper,real_cost(working[v],trial.in_register[v],trial.invalid[v]));

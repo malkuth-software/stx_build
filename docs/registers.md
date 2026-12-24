@@ -93,7 +93,7 @@ The order of work:
 
 ### Solving with prices
 
-With λ fixed, values no longer interact. Each value's labelling is one minimum cut of its own graph, paying λ(p) for every point it holds a register. λ changes only the register costs, which are the edges from the source. The next step's cut therefore starts from the last step's flow: an edge whose capacity falls below its flow keeps its flow, and the difference is added to its edge to the sink as a constant (Kohli and Torr's dynamic cuts). λ is raised where the budget is exceeded and lowered where registers stand empty, for a fixed number of steps, in integer arithmetic.
+With λ fixed, values no longer interact. Each value's labelling is one minimum cut of its own graph, paying λ(p) for every point it holds a register. λ changes only the register costs, which are the edges from the source. The next step's cut therefore starts from the last step's flow: an edge whose capacity falls below its flow keeps its flow, and the difference is added to its edge to the sink as a constant (Kohli and Torr's dynamic cuts). Each place keeps the amount so moved, and a later price is set on top of it. λ is raised where the budget is exceeded and lowered where registers stand empty, for a fixed number of steps, in integer arithmetic.
 
 - **Lower bound.** At every λ, the total is a lower bound on the least cost of the model (the Lagrangian dual). It holds always and is reported per function.
 - **Upper bound.** A feasible plan is the last paths repaired in line order. At each point still over budget, the value whose lowering costs least is lowered. That plan's cost is the upper bound.
@@ -101,6 +101,32 @@ With λ fixed, values no longer interact. Each value's labelling is one minimum 
 - **Determinism.** The number of steps is fixed, and ties are broken by line order, then by value number.
 
 The lower bound also says where greedy is already at the floor of this model. In a function where greedy costs no more than our lower bound, no plan of this model beats it, and the function is named in the report.
+
+### Prices
+
+The owner, 2026-12-23, relayed by the coordinator: "id say the reason the greedy sometimes wins is that our amoritization schedule isnt actually fully correct yet. it may mean that the cost to retire something isnt priced in. it may also ignore a small difference between time for different kinds of fundemental ops."
+
+So each kind of instruction an allocator adds has its own price, in cycles per visit. A price has two parts:
+
+- **Retirement.** Every added instruction pays the larger of one issue slot (one over the issue width) and one slot of the pipe its kind needs (one over that pipe's throughput). This is paid even by an instruction nothing waits on.
+- **Wait.** The time its consumer can wait on it: the latency, less what the instructions between it and its first reader cover at the issue width. Nothing waits on a store. A reload or a recomputation waits its latency less that cover, and so does a move.
+
+There is no target chip. Each price is an interval over the Arm64 family: Cortex-A72, the lesser core, at one end, and the M4 at the other.
+
+| Kind | Cortex-A72 | M4 |
+|---|---|---|
+| Issue width | 3 µops per cycle (dispatch, §4.1) | 8 (measured: independent adds run at 7.6 per cycle with the loop's own instructions) |
+| Store (a spill): retirement | 1 (one store pipe, throughput 1, §3.9) | 0.5 (measured: 2 stores per cycle) |
+| Load (a reload): retirement | 1 (one load pipe, throughput 1, §3.8) | 0.33 (measured: 3 loads per cycle) |
+| Load: latency | 4 (L1 hit, immediate offset, §3.8) | 3.0 (measured: a random cycle of loads through 8 KB) |
+| ALU op (a move, a recomputation): retirement | 0.5 (I0/I1, throughput 2, §3.3–3.4) | 0.15 (measured: 6.75 dependent-free adds per cycle) |
+| Move: latency | 1 (MOV is an ALU op, §3.4) | 0.9 (measured: a chain of dependent moves; they are not removed at rename in a chain) |
+| Recomputed op: latency | 1 (§3.3–3.4) | 1.0 (measured: a chain of dependent adds) |
+| Callee-saved save and restore, per register | 1 (half a store pair and half a load pair) | 0.42 |
+
+The A72 figures are from Arm's Cortex-A72 Software Optimization Guide (UAN0016A, 2015), sections as given. The M4 figures were measured on the M4 under the measure lock with retired instructions and cycles from `rusage`, each kernel at two lengths, best of five (tools in work/priroda, bench.c). One measured fact is not used: a load whose address is its own value runs at 0.35 cycles, because the M4 predicts it, so the latency was measured on a random cycle. A store followed by a reload of the same slot took 3.75 cycles per pair.
+
+The plan is solved at the lesser core's prices. It is priced at both ends and kept only where it costs no more than greedy at either end and less at one, so it is never worse on the lesser core or on the M4. For the bound at the M4 end, `STX_REGISTERS_END=m4` solves at the M4's prices. The report prices any allocation, greedy's included, with the same table: each spill, reload, recomputation and copy by its block's visits and its distance to its first reader, and each callee-saved register given a value by its save. Copies are reported apart from the price, because the plan does not choose the copies the program has.
 
 ### The forecast as an interval
 
@@ -123,9 +149,9 @@ LLVM still answers legality: AllocationOrder, LiveRegMatrix, register classes an
 These are kept:
 
 - tiles from MachineLoopInfo;
-- critical edges split;
+- critical edges split, now only where code goes;
 - the five flattened functions;
-- the same-value merge of copies;
+- the same-value merge of copies, no longer used by the third version (a function left to greedy must reach it unchanged);
 - sibling spill slots (`setIsSplitFromReg`);
 - the counters `inside`, `flattened`, `entry_unsplit` and `left_lanes`;
 - the tests `programs.py`, `merges.py` and `loops.py`.
@@ -151,6 +177,18 @@ The code is scheduler/llvm/budget.cpp (the solver, which knows no LLVM) and the 
 - **Binding.** Regions across a call go first, since only the chosen callee-saved registers suit them; then the levels top-down along the line. The registers of copy partners are hints. The count model cannot see register identity. A region that crosses one call needs a callee-saved register over its whole life, so eleven such regions can overlap away from any call although no call has more than ten across it. Where no register fits, the budget is one unit less on that region's points and the whole plan is solved again (the design's "λ raised by one step", applied to the budget). The fourth try splits the region along the line into parts that each find a register, with a forced move where two parts meet, never across a critical edge that was not split. Splitting at once put moves in hot blocks: in `MachineSchedulerBase::scheduleRegions` they were 6,770 of the 6,953 visits per entry of copies above greedy's.
 - **Residences as code.** Each region becomes a register of its own. A memory register receives the stores, as copies, and gives the raisings, and is then spilled by LLVM's spiller, so the copies become stores and reloads in the original's stack slot. A recomputation is LLVM's `reMaterialize` of the original's definition at the raising. A recomputable definition left without readers is removed: AArch64's pseudo expansion turns a dead `MOVi64imm` into a lone `MOVK` that reads an undefined register. At one anchor, changes go in three passes: at the top of a block an edge reaches, inside blocks, at the end of a block an edge leaves.
 - **Values with lane-tracked sub-ranges** are held in a register at every place.
+
+The fourth round (commit 46b956a) found the following against greedy priced in the same terms:
+
+- **The cuts were not least.** The first warm start set a rising price on the source edge alone, so the shift it had moved onto the sink edge was lost, and the cut solved a cheaper problem than the one priced. Against every labelling of 90,232 small random values under prices that rise and fall (tests/registers/cuts.cpp), 14,711 of its energies were wrong, some below zero. The bounds of the third round's report were therefore not bounds. The flow is now Boykov and Kolmogorov's, over one terminal residual per node, and each place keeps its shift: 0 of 90,232 wrong. A cut of the same shape is kept between the solves of one problem (each callee-saved count of the root, each retry, each curve point), so only the cuts whose prices changed are found again.
+- **One price model.** The report prices any allocation, greedy's included, as the plan does: weighted spills, reloads and recomputations, and a save and a restore (512, two instructions per entry) for each callee-saved register given a value. LLVM's spiller marks no recomputation, so recomputations are the recomputable instructions after allocation less those before. The third round priced greedy at every callee-saved register written, the link register included, which every call writes.
+- **The link register.** It is in the callee-saved list, but every call writes it. In a function that calls, it holds nothing across a call and the prologue saves it anyway: the model counts it as caller-saved and the report does not price it. In a leaf it is one more callee-saved register. Counted as callee-saved everywhere, it took a unit at every call when a curve was computed at the full count, so a curve read at fewer registers was too high and the bound with it (`SchedBoundary::pickOnlyChoice`: bound 6.0 against greedy's 4.0).
+- **Options greedy has.** A physical register that holds a copy of a value still live is shared by the part of that value the copy reads, as LLVM's interference check allows (CoalescerPair). A call whose mask preserves a caller-saved register adds that register to the budget across the call: a destructor that returns `this` keeps it in x0 (`ValueDecl`'s deleting destructor: greedy 0, the bound 2.0 before and 0 after). A physical register held at a point counts against a plan with m callee-saved registers only if it is caller-saved or among the first m.
+- **The plan is raised back where registers are free.** The relaxed labels can leave a value in memory where the budget has room, and the repair only lowers. After each solve, each value in turn is cut again with the others held, priced zero where a register is free and forbidden where none is. A labelling is taken only if it costs less and stays within the budget. Without the budget check, a place joined to a use was taken over budget, and its false upper bound cut the callee-saved sweep short.
+- **Greedy is the floor.** `STX_REGISTERS=price` runs LLVM's greedy unchanged and writes each function's price (`STX_REGISTERS_PRICES`). Given that table (`STX_REGISTERS_GREEDY_PRICES`), the third version leaves a function to greedy wherever greedy costs no more than the plan. Nothing changes before that choice: no merge of copies, no split edge, no renumbering of slots (which sizes greedy's intervals). So a function left to greedy compiles as LLVM compiles it. Critical edges are split at realization, and only where a change puts code; a change on a critical edge is priced at the edge's visits.
+- **Retries.** A retry after a binding failure solves every callee-saved count again, because the cheaper answer can be a smaller count. Its budgets are only lower, so each count's bound from the first try still holds: counts are taken in the order of those bounds, and one whose bound with its saves reaches the best plan so far is not solved. Holding the first try's count instead made `DenseMap<.., SmallVector<..>>::moveFromOldBuckets` cost 30,790 visits per entry against greedy's 7,124.
+- **A place's changes are one parallel copy.** The plan and the binding read all changes at one place as simultaneous, so one value's part may leave a register as another's enters it. The code is emitted in that order: stores, then moves so that no register is written while a move still reads it, then raisings and recomputations. Emitted in value order instead, 26 functions failed LLVM's interference check after realization. A cycle of moves is refused; there were none.
+- **The repair sets a refused candidate aside.** Lowering a place joined by a frozen edge to a use leaves its value no cut; the repair tries the next candidate instead of failing.
 
 ### What it showed
 
