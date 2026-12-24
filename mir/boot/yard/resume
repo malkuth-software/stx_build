@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# resume: thaw mir.slice, so that every job frozen by pause continues and every
-# slot admitted during the pause starts. Contract: mir/boot/YARD.md.
+# resume: thaw the system slice mir.slice, so that every job frozen by pause
+# continues and every slot admitted during the pause starts.
+# Contract: mir/boot/YARD.md.
 #
 #   resume
 #
-# It lists, reads, signals and names no process: it acts on the slice's control
-# groups alone and reads only their cgroup.events.
+# It lists, reads, signals and names no process: it acts on the slice alone
+# (sudo systemctl thaw, which thaws every unit in the slice) and reads only the
+# cgroup.events files of the slice's control groups.
 # Exit status: 0 when no control group of the slice reports frozen, 1 otherwise.
 set -euo pipefail
 
@@ -14,25 +16,13 @@ readonly settle_seconds=60
 
 yard="${MIR_YARD:-$HOME/mir}"
 log_dir="$yard/log"
-uid="$(id -u)"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
 
 fail() {
 	printf '%s: %s\n' "$program_name" "$1" >&2
 	exit 1
 }
 
-slice_group_dir() {
-	local group
-	group="$(systemctl --user show -P ControlGroup mir.slice 2>/dev/null || true)"
-	if [ -z "$group" ]; then
-		group="/user.slice/user-$uid.slice/user@$uid.service/mir.slice"
-	fi
-	printf '/sys/fs/cgroup%s\n' "$group"
-}
-
-# True when the slice or any control group beneath it reports frozen. A group
-# frozen on its own account stays frozen when only its parent is thawed.
+# True when the slice or any control group beneath it reports frozen.
 any_group_frozen() {
 	local events
 	while IFS= read -r -d '' events; do
@@ -46,29 +36,24 @@ any_group_frozen() {
 [ "$#" -eq 0 ] || fail "usage: resume (no arguments); nothing thawed"
 [ -d "$log_dir" ] || fail "no yard at $yard (run install.sh); nothing thawed"
 
-group_dir="$(slice_group_dir)"
-method=already
+group="$(systemctl show -P ControlGroup mir.slice)" || fail "systemctl show mir.slice failed; nothing thawed"
+[ -n "$group" ] || group=/mir.slice
+group_dir="/sys/fs/cgroup$group"
+
+state=thawed
 if [ -d "$group_dir" ] && any_group_frozen; then
-	if systemctl --user thaw mir.slice 2>/dev/null && ! any_group_frozen; then
-		method=systemd
-	else
-		# The freezer is cleared in every group of the slice, so that nothing
-		# frozen on its own account stays behind.
-		method=cgroup.freeze
-		while IFS= read -r -d '' freeze_file; do
-			printf '0\n' >"$freeze_file" ||
-				fail "could not write $freeze_file; the slice may be left partly frozen"
-		done < <(find "$group_dir" -name cgroup.freeze -type f -print0 2>/dev/null)
-	fi
+	sudo -n systemctl thaw mir.slice || fail "sudo systemctl thaw mir.slice failed; the slice is left frozen"
 	waited=0
 	while any_group_frozen; do
 		[ "$waited" -lt $((settle_seconds * 5)) ] ||
-			fail "thaw requested by $method but a control group under $group_dir still reports frozen after $settle_seconds s"
+			fail "thaw requested but a control group under $group_dir still reports frozen after $settle_seconds s"
 		sleep 0.2
 		waited=$((waited + 1))
 	done
+else
+	state="thawed already"
 fi
 
-printf '%s thawed method=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$method" >>"$log_dir/pause.log" ||
+printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$state" >>"$log_dir/pause.log" ||
 	fail "mir.slice is thawed but $log_dir/pause.log could not be appended"
 printf 'mir.slice thawed\n'
