@@ -9,6 +9,7 @@ program core
 module base
 header include/mir/core/base.hpp
 source src/base.cpp
+source src/base_runtime.cpp
 
 module os
 header include/mir/core/os.hpp
