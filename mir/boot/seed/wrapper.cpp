@@ -8,16 +8,19 @@
 //       -Wall -Wextra -Werror -DMIR_WRAPPED='"N"' -c wrapper.cpp -o N.o
 //   ld.lld -static --build-id=none -o <seed>/bin/N N.o
 //
-// <seed>/bin/N replaces itself, by one execve, with
-//   <seed>/lib/ld-linux-x86-64.so.2 --library-path <seed>/lib
-//       --argv0 <seed>/bin/N <seed>/llvm/bin/N <its own arguments, in order>
-// in the environment PATH=/usr/bin:/bin followed by every MIR_*, ASAN_OPTIONS
-// and QEMU_LD_PREFIX variable it was given, in the order given; nothing else
-// of the caller's environment passes. <seed> is the directory two levels
-// above the program's own path, read from /proc/self/exe, so the seed works
-// wherever it is unpacked. The program includes no header, links no library
-// and calls the kernel directly, so that it starts where no shared library
-// is reachable at all. x86-64 Linux only.
+// <seed>/bin/N replaces itself, by one execve, with the real program
+// <seed>/llvm/bin/N, under the name <seed>/bin/N (argv[0]) and with its own
+// arguments in order, in the environment PATH=/usr/bin:/bin,
+// LD_LIBRARY_PATH=<seed>/lib, then every MIR_*, ASAN_OPTIONS and
+// QEMU_LD_PREFIX variable it was given, in the order given; nothing else of
+// the caller's environment passes. The real program loads the seed's C++
+// library and unwinder from <seed>/lib and glibc from the platform, and
+// passes the same environment to every program it starts, itself included
+// (the driver runs a second job of itself for an assembly file). <seed> is
+// the directory two levels above the launcher's own path, read from
+// /proc/self/exe, so the seed works wherever it is unpacked. The launcher
+// includes no header, links no library and calls the kernel directly.
+// x86-64 Linux only.
 //
 // Failure: an argument or environment list beyond its capacity, an
 // unreadable or unexpected own path, or a failed execve writes one line to
@@ -41,8 +44,8 @@ constexpr isize system_exit_group = 231;
 constexpr isize standard_error = 2;
 constexpr int failure_status = 127;
 
-// PATH_MAX bounds the program's own path; the four derived paths are each
-// the seed root plus a fixed suffix and the wrapped name.
+// PATH_MAX bounds the program's own path; the three derived strings are each
+// the seed root plus a fixed prefix or suffix and at most the wrapped name.
 constexpr usize self_capacity = 4096;
 constexpr usize text_capacity = 4 * 4096 + 1024;
 // Pointers for the new argument list and the new environment together. The
@@ -50,12 +53,9 @@ constexpr usize text_capacity = 4 * 4096 + 1024;
 // 2 MiB, and each entry costs at least two bytes and a pointer, so 2^18
 // entries cover the default limit.
 constexpr usize slot_capacity = usize(1) << 18;
-// The words that precede the program's own arguments: the loader, its two
-// options with their values, and the program.
-constexpr usize launcher_words = 6;
-// The slots besides the launcher words, the arguments and the environment:
-// the two closing nulls and PATH.
-constexpr usize fixed_slots = 3;
+// The slots besides the arguments after argv[0] and the passed environment:
+// argv[0], the two closing nulls, PATH and LD_LIBRARY_PATH.
+constexpr usize fixed_slots = 5;
 
 const char wrapped_name[] = MIR_WRAPPED;
 const char path_value[] = "PATH=/usr/bin:/bin";
@@ -173,10 +173,11 @@ void append(TextCursor& cursor, const char* bytes, usize count) {
     cursor.count += count;
 }
 
-// Appends root, suffix and, when given, the wrapped name, closes the string
-// and returns its start.
-const char* derive(TextCursor& cursor, usize root_count, const char* suffix, bool with_name) {
+// Appends prefix, root, suffix and, when given, the wrapped name, closes the
+// string and returns its start.
+const char* derive(TextCursor& cursor, const char* prefix, usize root_count, const char* suffix, bool with_name) {
     const char* start = text + cursor.count;
+    append(cursor, prefix, length(prefix));
     append(cursor, self_path, root_count);
     append(cursor, suffix, length(suffix));
     if (with_name) {
@@ -238,30 +239,24 @@ extern "C" [[noreturn]] void mir_wrapper_start(const isize* stack) {
     usize root_count = bin_slash;
 
     TextCursor cursor = {.count = 0};
-    const char* loader = derive(cursor, root_count, "/lib/ld-linux-x86-64.so.2", false);
-    const char* library = derive(cursor, root_count, "/lib", false);
-    const char* argument_zero = derive(cursor, root_count, "/bin/", true);
-    const char* program = derive(cursor, root_count, "/llvm/bin/", true);
+    const char* program = derive(cursor, "", root_count, "/llvm/bin/", true);
+    const char* argument_zero = derive(cursor, "", root_count, "/bin/", true);
+    const char* library_value = derive(cursor, "LD_LIBRARY_PATH=", root_count, "/lib", false);
 
-    // The new argument list: the launcher words, then the program's own
-    // arguments after its name, then a null; then the new environment.
+    // The new argument list: the launcher's own name, then its arguments
+    // after its name, then a null; then the new environment.
     usize own_arguments = argument_count > 0 ? argument_count - 1 : 0;
     usize environment_count = 0;
     while (environment[environment_count] != nullptr) {
         environment_count += 1;
     }
-    if (environment_count > slot_capacity - launcher_words - fixed_slots ||
-        own_arguments > slot_capacity - launcher_words - fixed_slots - environment_count) {
+    if (environment_count > slot_capacity - fixed_slots ||
+        own_arguments > slot_capacity - fixed_slots - environment_count) {
         refuse("too many arguments and environment entries", "", 0);
     }
     usize next = 0;
-    slots[next] = loader;
-    slots[next + 1] = "--library-path";
-    slots[next + 2] = library;
-    slots[next + 3] = "--argv0";
-    slots[next + 4] = argument_zero;
-    slots[next + 5] = program;
-    next += launcher_words;
+    slots[next] = argument_zero;
+    next += 1;
     for (usize i = 1; i < argument_count; i += 1) {
         slots[next] = arguments[i];
         next += 1;
@@ -270,7 +265,8 @@ extern "C" [[noreturn]] void mir_wrapper_start(const isize* stack) {
     next += 1;
     usize environment_start = next;
     slots[next] = path_value;
-    next += 1;
+    slots[next + 1] = library_value;
+    next += 2;
     for (usize i = 0; i < environment_count; i += 1) {
         if (passes(environment[i])) {
             slots[next] = environment[i];
@@ -279,8 +275,8 @@ extern "C" [[noreturn]] void mir_wrapper_start(const isize* stack) {
     }
     slots[next] = nullptr;
 
-    isize result = system_call3(system_execve, as_word(loader), as_word(slots), as_word(slots + environment_start));
-    refuse("cannot execute", loader, usize(-result));
+    isize result = system_call3(system_execve, as_word(program), as_word(slots), as_word(slots + environment_start));
+    refuse("cannot execute", program, usize(-result));
 }
 
 // The compiler may lower a copy or a fill to these even in a freestanding

@@ -134,8 +134,8 @@ runtimes_records() {
 # ---------------------------------------------------------------------------
 # The minimum glibc: the highest GLIBC_ version any of the seed's own programs
 # or the shared objects they load requires, read from each ELF file's
-# version-needs section with the seed's llvm-readelf. The glibc carried in
-# lib/ must define it.
+# version-needs section with the seed's llvm-readelf. The platform's glibc
+# must be at least this version: the seed carries none.
 
 glibc_minimum() {
     local f magic
@@ -164,32 +164,15 @@ glibc_minimum() {
     LC_ALL=C sort -t . -k1,1n -k2,2n -k3,3n -u "$work/glibc" | tail -n 1
 }
 
-# Fails unless one of the carried glibc objects (the loader, libc.so.6,
-# libm.so.6) defines the version GLIBC_$1.
-glibc_carried_defines() {
-    local wanted=$1 object
-    : > "$work/libc-versions"
-    for object in lib/ld-linux-x86-64.so.2 lib/libc.so.6 lib/libm.so.6; do
-        "$seed_root/bin/llvm-readelf" --version-info "$object" >> "$work/libc-versions" \
-            || fail "llvm-readelf cannot read $object"
-    done
-    awk -v wanted="GLIBC_$wanted" '
-        /^Version definition section/ { inside = 1; next }
-        inside && (/^[^ \t]/ || /^[ \t]*$/) { inside = 0 }
-        inside && /Name:/ { for (i = 1; i <= NF; i += 1) if ($i == wanted) found = 1 }
-        END { exit found ? 0 : 1 }
-    ' "$work/libc-versions" || fail "the glibc in lib/ does not define GLIBC_$wanted, which the seed's programs need"
-}
-
 # ---------------------------------------------------------------------------
 # The command words. The program is the launcher bin/clang (C) or bin/clang++
 # (C++), named by the compiler and compiler-c records. Each target has compile
 # words and link words, because a link option in a compile command is an
 # unused argument and -Werror makes it an error; the C++ library's words are
-# separate again, for programs that use it. The driver runs under the seed's
-# loader and so cannot find its own directory: every record names the
-# resource directory, and every link record the linker, by --ld-path to its
-# launcher. Nothing is taken from the environment.
+# separate again, for programs that use it. Every record names the resource
+# directory, and every link record the linker by --ld-path to its launcher,
+# so that nothing depends on where the driver finds itself. Nothing is taken
+# from the environment.
 
 S=$seed_root
 resource=$S/llvm/lib/clang/23
@@ -372,7 +355,7 @@ gap_records() {
         [ "${builtins_present[$arch-pc-windows-msvc]}" = no ] || held="compiler-rt builtins only"
         printf 'gap %s-windows compile and link words not yet exercised; the seed holds no SDK or C++ runtime and %s for this target; links take only import libraries made by bin/llvm-dlltool from MIR.Core'\''s .def files, through lld-link; __chkstk and _fltused are the MSVC runtime'\''s, not builtins\n' "$arch" "$held"
     done
-    printf 'gap host the seed'\''s own programs run only on x86-64 Linux, on the glibc loader and libraries carried in lib/\n'
+    printf 'gap host the seed'\''s own programs run only on x86-64 Linux with the platform'\''s glibc at or above glibc-minimum\n'
 }
 
 # ---------------------------------------------------------------------------
@@ -382,11 +365,10 @@ gap_records() {
 grep '^date ' install.record > "$work/date" || fail "install.record has no date"
 [ "$(grep -c '^' "$work/date")" -eq 1 ] || fail "install.record has several dates"
 grep '^hostlib ' install.record | LC_ALL=C sort > "$work/hostlib" || fail "install.record has no hostlib records"
-[ "$(grep -c '^' "$work/hostlib")" -eq 5 ] || fail "install.record must hold five hostlib records"
+[ "$(grep -c '^' "$work/hostlib")" -eq 2 ] || fail "install.record must hold two hostlib records"
 
 runtimes_records > "$work/runtimes"
 glibc=$(glibc_minimum)
-glibc_carried_defines "$glibc"
 compiler_records > "$work/compiler"
 prefix_records > "$work/prefix"
 gap_records > "$work/gap"

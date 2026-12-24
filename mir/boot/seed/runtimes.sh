@@ -24,12 +24,12 @@
 #    x86_64-apple-macos13, aarch64-apple-macos13, x86_64-pc-windows-msvc and
 #    aarch64-pc-windows-msvc, freestanding and with no SDK, by compiling the
 #    fixed source lists below directly with the seed and archiving them with
-#    the seed's llvm-ar (Mach-O: darwin format, the two architectures joined
-#    by llvm-lipo when the driver names one archive for both; COFF: coff
-#    format). Each is built twice into empty directories and must be
-#    byte-identical. Each is installed where the driver looks for it, as
-#    -print-libgcc-file-name --rtlib=compiler-rt names it, replacing the
-#    directory below lib/ that holds it.
+#    the seed's llvm-ar (Mach-O: darwin format; COFF: coff format). Each is
+#    built twice into empty directories and must be byte-identical. Each is
+#    installed where the driver looks for it, as -print-libgcc-file-name
+#    --rtlib=compiler-rt names it, except that each macOS architecture gets
+#    its own archive beside the universal one the driver names, and replaces
+#    the directory below lib/ that holds it.
 # 7. Rewrites seed.lock with lock.sh, makes the whole seed read-only again,
 #    and removes the build directory.
 # The seed stays read-only except where a step writes: the seed directory
@@ -107,7 +107,7 @@ ninja_program=$(command -v ninja)
 for name in clang clang++ ld.lld llvm-ar llvm-ranlib llvm-nm llvm-objcopy llvm-objdump llvm-readelf; do
     [ -x "$seed_root/bin/$name" ] || fail "missing the launcher $seed_root/bin/$name; nothing written"
 done
-[ -x "$seed_root/lib/ld-linux-x86-64.so.2" ] || fail "no seed loader in $seed_root/lib; reinstall with install.sh --replace; nothing written"
+[ -f "$seed_root/lib/libstdc++.so.6" ] || fail "no seed lib/ in $seed_root; reinstall with install.sh --replace; nothing written"
 sysroot=$seed_root/sysroots/linux-arm64
 cxx_runtime=$seed_root/runtimes/linux-arm64
 resource=$seed_root/llvm/lib/clang/23
@@ -191,8 +191,7 @@ for triple in "${builtins_triples[@]}"; do
     done < <(builtins_sources "$triple")
 done
 
-# Where the driver looks for each target's builtins archive; both macOS
-# targets may name one universal archive, which llvm-lipo then makes.
+# Where the driver looks for each target's builtins archive.
 declare -A builtins_path
 for triple in "${builtins_triples[@]}"; do
     builtins_path[$triple]=$("$seed_root/bin/clang" "--target=$triple" "-resource-dir=$resource" \
@@ -206,7 +205,6 @@ done
 # seed has no llvm-lipo to make one. MIR's macOS links are -nostdlib and name
 # their builtins archive explicitly (the lock's link records), so each
 # architecture gets its own archive beside the driver's name instead.
-macos_joined=no
 if [ "${builtins_path[x86_64-apple-macos13]}" = "${builtins_path[aarch64-apple-macos13]}" ]; then
     macos_dir=${builtins_path[x86_64-apple-macos13]%/*}
     builtins_path[x86_64-apple-macos13]=$macos_dir/libclang_rt.osx.x86_64.a
@@ -271,9 +269,8 @@ chmod -R a-w -- "$seed_root/src"
 build_runtime() {
     local build=$build_root/build stage=$build_root/stage
     local compile_words link_words name found count
-    # The driver runs under the seed's loader and cannot find its own
-    # directory: every command names the resource directory, and every link
-    # the linker's launcher. The runtimes use inline atomics, so that a
+    # Every command names the resource directory, and every link the
+    # linker's launcher, as the lock's records do. The runtimes use inline atomics, so that a
     # sanitized program never reaches compiler-rt's outline-atomics helpers
     # and their __aarch64_have_lse_atomics constructor (SEED.md).
     compile_words="-resource-dir=$resource -ffile-prefix-map=$source_copy=/$source_name -ffile-prefix-map=$build_root=/aarch64-runtime -Wdate-time -Werror=date-time"
@@ -413,14 +410,6 @@ rm -rf -- "$build_root"
 # directories mapped to fixed names, and archived in sorted order with
 # llvm-ar's deterministic mode.
 
-# Runs a program of llvm/bin that has no launcher through the seed's loader.
-seed_run() {
-    local name=$1
-    shift
-    env -i PATH=/usr/bin:/bin "$seed_root/lib/ld-linux-x86-64.so.2" --library-path "$seed_root/lib" \
-        --argv0 "$seed_root/llvm/bin/$name" "$seed_root/llvm/bin/$name" "$@"
-}
-
 # Builds one target's thin archive into $2/<triple>.a. $1: triple; $2: an
 # empty directory.
 build_builtins() {
@@ -473,14 +462,7 @@ build_all_builtins() {
         step "building the builtins for $triple"
         build_builtins "$triple" "$out"
     done
-    if [ "$macos_joined" = yes ]; then
-        relative=${builtins_path[x86_64-apple-macos13]#"$resource_lib"/}
-        seed_run llvm-lipo -create -output "$out/final/${relative//\//__}" \
-            "$out/x86_64-apple-macos13.a" "$out/aarch64-apple-macos13.a" \
-            || fail "joining the macOS builtins with llvm-lipo; $build_root is left"
-    fi
     for triple in "${builtins_triples[@]}"; do
-        case $triple in *-apple-*) [ "$macos_joined" = no ] || continue ;; esac
         relative=${builtins_path[$triple]#"$resource_lib"/}
         cp -- "$out/$triple.a" "$out/final/${relative//\//__}"
     done
