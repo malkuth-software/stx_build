@@ -1,0 +1,49 @@
+--- !tapi-tbd
+# MIR.Core module 2, `os`: the libSystem symbols MIR binds on macOS, for
+# a linker that has no SDK. Three groups:
+#  - the entry points src/os_foreign_posix.hpp and src/os_foreign_macos.hpp
+#    declare, and symlink, which tests/os_test.cpp declares;
+#  - the stat and directory functions, by the 64-bit-inode name of each
+#    architecture ($INODE64 on x86-64, plain on arm64);
+#  - symbols the compiler emits references to and no MIR source declares:
+#    memcpy, memmove, memset and memcmp (record copies and the admitted
+#    builtins), bzero, __bzero and memset_pattern16 (Darwin's lowering of
+#    zeroing and pattern stores), __stack_chk_fail and __stack_chk_guard (the
+#    stack protector Clang enables by default on Darwin), __chkstk_darwin
+#    (stack probes for frames over a page) and dyld_stub_binder (lazy
+#    binding).
+# libSystem re-exports its sub-libraries; dyld resolves each name through
+# them, so the names are listed under the umbrella's install name.
+tbd-version:     4
+targets:         [ x86_64-macos, arm64-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1345.120.2
+exports:
+  - targets:     [ x86_64-macos, arm64-macos ]
+    symbols:     [ ___error, _clock_gettime_nsec_np, _close, _closedir, _exit,
+                   _fcntl, _flock, _fsync, _getcwd, _getenv, _kill, _lseek,
+                   _madvise, _mkdir, _mmap, _mprotect, _munmap, _open, _pipe,
+                   _posix_spawn, _posix_spawn_file_actions_addchdir_np,
+                   _posix_spawn_file_actions_adddup2,
+                   _posix_spawn_file_actions_addinherit_np,
+                   _posix_spawn_file_actions_destroy,
+                   _posix_spawn_file_actions_init, _posix_spawnattr_destroy,
+                   _posix_spawnattr_init, _posix_spawnattr_setflags,
+                   _posix_spawnattr_setsigdefault, _pread,
+                   _pthread_attr_destroy, _pthread_attr_init,
+                   _pthread_attr_setstacksize, _pthread_cond_destroy,
+                   _pthread_cond_init, _pthread_cond_signal, _pthread_cond_wait,
+                   _pthread_create, _pthread_join, _pthread_mutex_destroy,
+                   _pthread_mutex_init, _pthread_mutex_lock,
+                   _pthread_mutex_unlock, _pwrite, _read, _remove, _rename,
+                   _sigaddset, _sigemptyset, _signal, _symlink, _sysconf,
+                   _sysctlbyname, _waitpid, _write ]
+  - targets:     [ x86_64-macos ]
+    symbols:     [ '_lstat$INODE64', '_opendir$INODE64', '_readdir$INODE64' ]
+  - targets:     [ arm64-macos ]
+    symbols:     [ _lstat, _opendir, _readdir ]
+  - targets:     [ x86_64-macos, arm64-macos ]
+    symbols:     [ ___bzero, ___chkstk_darwin, ___stack_chk_fail,
+                   ___stack_chk_guard, _bzero, _memcmp, _memcpy, _memmove,
+                   _memset, _memset_pattern16, dyld_stub_binder ]
+...
