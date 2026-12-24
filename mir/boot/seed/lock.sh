@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+# MIR.Boot seed: print seed.lock for the installed seed (mir/boot/SEED.md).
+#
+# Run on the build host after install.sh:
+#   bash mir/boot/seed/lock.sh [--seed DIR]            the whole lock
+#   bash mir/boot/seed/lock.sh [--seed DIR] --records  only its file and link records
+#
+# Writes to standard output only, and only once the whole lock is computed;
+# a failure prints nothing there and names its cause on standard error.
+# Reads the seed; changes nothing. The date and the hostlib records come from
+# install.record, written by install.sh, so that repeated runs print the same
+# lock until the seed is installed again.
+set -euo pipefail
+shopt -s inherit_errexit
+
+seed_root=/home/fable/mir/seed
+mode=lock
+tab=$'\t'
+tops=(llvm runtimes sysroots hostlib bin)
+
+fail() { printf 'lock.sh: %s\n' "$*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --seed) [ $# -ge 2 ] || fail "--seed needs a directory"; seed_root=$2; shift 2 ;;
+        --records) mode=records; shift ;;
+        *) fail "unknown argument: $1" ;;
+    esac
+done
+case $seed_root in /?*) ;; *) fail "the seed directory must be absolute: $seed_root" ;; esac
+cd -- "$seed_root" || fail "no seed at $seed_root"
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+# ---------------------------------------------------------------------------
+# The file and link records, in ascending byte order of path.
+
+emit_records() {
+    local top bad
+    for top in "${tops[@]}"; do
+        [ -d "$top" ] || fail "missing $seed_root/$top"
+    done
+    bad=$(find "${tops[@]}" ! -type f ! -type l ! -type d -print -quit)
+    [ -z "$bad" ] || fail "special file in the seed: $bad"
+    # A path or link target is one word of a record.
+    bad=$( { find "${tops[@]}" -printf '%p\0'; find "${tops[@]}" -type l -printf '%l\0'; } \
+        | LC_ALL=C grep -z -m 1 '[[:space:][:cntrl:]\]' | tr '\0' '\n' | cat -v ) || true
+    [ -z "$bad" ] || fail "unrecordable name or link target in the seed: $bad"
+
+    find "${tops[@]}" -type f -printf '%p\t%s\n' | LC_ALL=C sort -t "$tab" -k1,1 > "$work/sizes"
+    find "${tops[@]}" -type f -print0 | xargs -0 -r sha256sum -- \
+        | awk '{ print $2 "\t" $1 }' | LC_ALL=C sort -t "$tab" -k1,1 > "$work/hashes"
+    # Both listings hold the same paths in the same order; pair them line by line.
+    paste "$work/sizes" "$work/hashes" \
+        | awk -F '\t' '$1 != $3 { exit 1 } { print $1 "\tfile " $4 " " $2 " " $1 }' > "$work/files" \
+        || fail "the size and hash listings of the seed disagree"
+    find "${tops[@]}" -type l -printf '%p\tlink %p %l\n' > "$work/links"
+    LC_ALL=C sort -t "$tab" -k1,1 "$work/files" "$work/links" | cut -f 2-
+}
+
+if [ "$mode" = records ]; then
+    emit_records > "$work/records"
+    cat "$work/records"
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Values read from the seed's own JSON descriptions.
+
+# Prints the one string value at a key named KEY, at any depth, that has the
+# shape KIND (hex64: 64 lowercase hex digits; archive: a .tar.* file name;
+# word: no white space). A key equal to KEY wins over keys containing it.
+# Anything but exactly one distinct value is a failure naming the candidates,
+# because the files' schema is not ours and must not be guessed silently.
+json_py='
+import json, re, sys
+path, want, kind = sys.argv[1], sys.argv[2], sys.argv[3]
+shapes = {"hex64": r"[0-9a-f]{64}", "archive": r"\S+\.tar\.(xz|zst|gz)", "word": r"\S+"}
+with open(path, "rb") as f:
+    doc = json.load(f)
+exact, partial = [], []
+stack = [("", doc)]
+while stack:
+    key, node = stack.pop()
+    if isinstance(node, dict):
+        for k in node:
+            stack.append((k, node[k]))
+    elif isinstance(node, list):
+        for v in node:
+            stack.append((key, v))
+    elif isinstance(node, str) and re.fullmatch(shapes[kind], node):
+        if key.lower() == want:
+            exact.append(node)
+        elif want in key.lower():
+            partial.append(node)
+found = sorted(set(exact if exact else partial))
+if len(found) != 1:
+    sys.stderr.write("%s: %d values for %s (%s): %s\n" % (path, len(found), want, kind, " ".join(found)))
+    sys.exit(1)
+print(found[0])
+'
+json_value() {
+    python3 -I -c "$json_py" "$1" "$2" "$3" || fail "cannot read $2 from $seed_root/$1"
+}
+
+patchset=$(json_value llvm/toolchain.json patchset hex64)
+
+# One record per distinct release; both runtime trees may name the same one.
+runtimes_records() {
+    local rt tag asset sha
+    : > "$work/runtimes.unsorted"
+    for rt in runtimes/linux-x64 runtimes/linux-arm64; do
+        [ -f "$rt/runtime-release.json" ] || fail "missing $seed_root/$rt/runtime-release.json"
+        tag=$(json_value "$rt/runtime-release.json" tag word)
+        asset=$(json_value "$rt/runtime-release.json" asset archive)
+        sha=$(json_value "$rt/runtime-release.json" sha256 hex64)
+        printf 'runtimes %s %s %s\n' "$tag" "$asset" "$sha" >> "$work/runtimes.unsorted"
+    done
+    LC_ALL=C sort -u "$work/runtimes.unsorted"
+}
+
+# ---------------------------------------------------------------------------
+# The minimum glibc: the highest GLIBC_ version any of the seed's own programs
+# or the shared objects they load requires, read from each ELF file's
+# version-needs section with the seed's llvm-readelf.
+
+glibc_minimum() {
+    local f magic
+    : > "$work/glibc"
+    while IFS= read -r -d '' f; do
+        magic=$(head -c 4 -- "$f" | od -An -tx1 | tr -d ' \n')
+        [ "$magic" = 7f454c46 ] || continue
+        "$seed_root/bin/llvm-readelf" --version-info -- "$f" > "$work/version-info" \
+            || fail "llvm-readelf cannot read $f"
+        # GLIBC_ABI_DT_RELR is required by objects with packed relative
+        # relocations and exists from glibc 2.36.
+        awk '
+            /^Version needs section/ { inside = 1; next }
+            inside && (/^[^ \t]/ || /^[ \t]*$/) { inside = 0 }
+            inside {
+                line = $0
+                if (line ~ /GLIBC_ABI_DT_RELR/) print "2.36"
+                while (match(line, /GLIBC_[0-9]+(\.[0-9]+)*/)) {
+                    print substr(line, RSTART + 6, RLENGTH - 6)
+                    line = substr(line, RSTART + RLENGTH)
+                }
+            }
+        ' "$work/version-info" >> "$work/glibc"
+    done < <(find llvm/bin hostlib -type f -print0; find llvm/lib -maxdepth 1 -type f -print0)
+    [ -s "$work/glibc" ] || fail "no GLIBC_ version found in any ELF file of the seed"
+    LC_ALL=C sort -t . -k1,1n -k2,2n -k3,3n -u "$work/glibc" | tail -n 1
+}
+
+# ---------------------------------------------------------------------------
+# The command words. The program is the wrapper bin/clang (C) or bin/clang++
+# (C++). Each target has compile words and link words, because a link option
+# in a compile command is an unused argument and -Werror makes it an error;
+# the C++ library's words are separate again, for programs that use it.
+# Nothing is taken from the environment.
+
+S=$seed_root
+resource=$S/llvm/lib/clang/23
+[ -d llvm/lib/clang/23/include ] || fail "missing the resource directory llvm/lib/clang/23"
+[ -f llvm/lib/clang/23/lib/x86_64-unknown-linux-gnu/libclang_rt.builtins.a ] \
+    || fail "missing compiler-rt builtins for x86_64-unknown-linux-gnu"
+[ -f sysroots/linux-arm64/usr/lib/gcc/aarch64-linux-gnu/13/libgcc.a ] \
+    || fail "missing the AArch64 sysroot's libgcc.a"
+# The gap records below state which runtimes the seed lacks; refuse to state
+# them if the seed has changed.
+other_rt=$(find llvm/lib/clang/23/lib -mindepth 1 -maxdepth 1 ! -name x86_64-unknown-linux-gnu -printf '%f ')
+[ -z "$other_rt" ] || fail "compiler-rt exists for more than x86-64 Linux ($other_rt); revise the gap records"
+
+# The libc++ include words of one runtime tree: the directory of its
+# __config_site first when it is a separate per-target directory, then
+# include/c++/v1.
+cxx_includes() {
+    local rt=$1 site count
+    [ -f "$rt/include/c++/v1/__config" ] || fail "missing $seed_root/$rt/include/c++/v1/__config"
+    site=$(find "$rt/include" -name __config_site -type f)
+    count=$(printf '%s' "$site" | grep -c '^' || true)
+    [ "$count" -eq 1 ] || fail "$count __config_site files under $seed_root/$rt/include"
+    site=${site%/__config_site}
+    if [ "$site" != "$rt/include/c++/v1" ]; then
+        printf -- '-isystem %s/%s ' "$S" "$site"
+    fi
+    printf -- '-isystem %s/%s/include/c++/v1' "$S" "$rt"
+}
+
+cxx_links() {
+    local rt=$1 a
+    for a in libc++.a libc++abi.a libunwind.a; do
+        [ -f "$rt/lib/$a" ] || fail "missing $seed_root/$rt/lib/$a"
+    done
+    printf -- '-nostdlib++ -L%s/%s/lib -l:libc++.a -l:libc++abi.a -l:libunwind.a' "$S" "$rt"
+}
+
+stable='-Wdate-time -Werror=date-time'
+x64="--target=x86_64-unknown-linux-gnu --sysroot=$S/sysroots/linux-x64 -resource-dir=$resource"
+a64="--target=aarch64-unknown-linux-gnu --sysroot=$S/sysroots/linux-arm64 -resource-dir=$resource"
+
+prefix_records() {
+    local arch x64_inc x64_lib a64_inc a64_lib
+    x64_inc=$(cxx_includes runtimes/linux-x64)
+    x64_lib=$(cxx_links runtimes/linux-x64)
+    a64_inc=$(cxx_includes runtimes/linux-arm64)
+    a64_lib=$(cxx_links runtimes/linux-arm64)
+    printf 'compile x86_64-linux %s %s\n' "$x64" "$stable"
+    printf 'link x86_64-linux %s -fuse-ld=lld --rtlib=compiler-rt --unwindlib=none -Wl,--build-id=none\n' "$x64"
+    printf 'compile-cxx x86_64-linux -nostdinc++ %s\n' "$x64_inc"
+    printf 'link-cxx x86_64-linux %s\n' "$x64_lib"
+    printf 'compile aarch64-linux %s %s\n' "$a64" "$stable"
+    printf 'link aarch64-linux %s -fuse-ld=lld --rtlib=libgcc --unwindlib=none -Wl,--build-id=none\n' "$a64"
+    printf 'compile-cxx aarch64-linux -nostdinc++ %s\n' "$a64_inc"
+    printf 'link-cxx aarch64-linux %s\n' "$a64_lib"
+    for arch in x86_64 aarch64; do
+        printf 'compile %s-macos --target=%s-apple-macos13 -resource-dir=%s -nostdlibinc %s\n' "$arch" "$arch" "$resource" "$stable"
+        printf 'link %s-macos --target=%s-apple-macos13 -resource-dir=%s -fuse-ld=lld -nostdlib\n' "$arch" "$arch" "$resource"
+    done
+    # lld-link takes /Brepro, not the MinGW driver's --no-insert-timestamp;
+    # the compiler stamps COFF objects with the time unless told
+    # -mno-incremental-linker-compatible.
+    for arch in x86_64 aarch64; do
+        printf 'compile %s-windows --target=%s-pc-windows-msvc -resource-dir=%s -nostdlibinc -mno-incremental-linker-compatible %s\n' "$arch" "$arch" "$resource" "$stable"
+        printf 'link %s-windows --target=%s-pc-windows-msvc -resource-dir=%s -fuse-ld=lld -nostdlib -Wl,/Brepro\n' "$arch" "$arch" "$resource"
+    done
+}
+
+gap_records() {
+    local arch
+    printf 'gap aarch64-linux the seed holds no compiler-rt for aarch64-unknown-linux-gnu: links take the sysroot'\''s static libgcc.a (--rtlib=libgcc) and no sanitizer runtime exists for this target\n'
+    for arch in x86_64 aarch64; do
+        printf 'gap %s-macos compile and link words not yet exercised; the seed holds no SDK, compiler-rt or C++ runtime for this target; links take only MIR.Core'\''s .tbd stubs through ld64.lld\n' "$arch"
+    done
+    for arch in x86_64 aarch64; do
+        printf 'gap %s-windows compile and link words not yet exercised; the seed holds no SDK, compiler-rt or C++ runtime for this target; links take only import libraries made by bin/llvm-dlltool from MIR.Core'\''s .def files, through lld-link\n' "$arch"
+    done
+    printf 'gap host the seed'\''s own programs run only on x86-64 Linux with glibc at or above glibc-minimum\n'
+}
+
+# ---------------------------------------------------------------------------
+# Assemble the lock.
+
+[ -f install.record ] || fail "no install.record; run install.sh first"
+grep '^date ' install.record > "$work/date" || fail "install.record has no date"
+[ "$(grep -c '^' "$work/date")" -eq 1 ] || fail "install.record has several dates"
+grep '^hostlib ' install.record | LC_ALL=C sort > "$work/hostlib" || fail "install.record has no hostlib records"
+[ "$(grep -c '^' "$work/hostlib")" -eq 2 ] || fail "install.record must hold two hostlib records"
+
+runtimes_records > "$work/runtimes"
+glibc=$(glibc_minimum)
+prefix_records > "$work/prefix"
+gap_records > "$work/gap"
+emit_records > "$work/records"
+
+{
+    printf 'seed 1\n'
+    printf 'name gf2-clang-23.1.7\n'
+    printf 'patchset %s\n' "$patchset"
+    cat "$work/runtimes"
+    printf 'glibc-minimum %s\n' "$glibc"
+    cat "$work/hostlib"
+    cat "$work/date"
+    cat "$work/prefix"
+    cat "$work/gap"
+    cat "$work/records"
+} > "$work/body"
+
+# The identity is the SHA-256 of every line above, each ending in LF, with the
+# date line removed.
+identity=$(grep -v '^date ' "$work/body" | sha256sum | cut -c 1-64)
+cat "$work/body"
+printf 'identity %s\n' "$identity"
