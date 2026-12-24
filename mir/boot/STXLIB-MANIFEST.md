@@ -1,12 +1,12 @@
 # STXlib's manifest: what each construct of its CMake build becomes
 
-Status: draft, 2026-12-24, for MIR.Boot's integrator and the Coordinator. It accompanies `mir.toml` at the root of STXlib's tree, branch `mir/manifest` (commit `cf86f3e1`, over the pin `0b2c5d50`), which describes `stxlib_state`, `stxlib_boundary` and the part of `stxlib_algorithms` MIR stands on as the libraries `state`, `boundary` and `algorithms` of the package `stxlib`, in format 1 of `planning/MANIFEST.md` with the Coordinator's rulings of 2026-12-24 (FOUNDATION.md rulings 26 to 29). Line numbers are those of STXlib's `CMakeLists.txt` at `0b2c5d50`. No reader reads the manifest yet; it was checked against the specification by reading, line by line.
+Status: draft, 2026-12-24, for MIR.Boot's integrator and the Coordinator. It accompanies `mir.toml` at the root of STXlib's tree, branch `mir/manifest` (commit `3184a042`, over the pin `0b2c5d50`), which describes `stxlib_state`, `stxlib_boundary` and the part of `stxlib_algorithms` MIR stands on as the libraries `state`, `boundary` and `algorithms` of the package `stxlib`, in format 1 of `planning/MANIFEST.md` with the Coordinator's rulings of 2026-12-24 (FOUNDATION.md rulings 26 to 29). Line numbers are those of STXlib's `CMakeLists.txt` at `0b2c5d50`. No reader reads the manifest yet; it was checked against the specification by reading, line by line.
 
 ## Inputs
 
 - The owner, relayed by the Coordinator: "stxlib's designed to run inside a membrane. we also run inside that membrane. this allows us to override lots of things very intelligently, and to transparently and intelligently insert upgrades later over functions in our own libc."
 - `planning/FOUNDATION.md` (rulings 17, 26 to 29); `planning/MANIFEST.md` (format 1); `studies/mir-on-stxlib.md` sections 5.2 and 6; `planning/briefs/boot.md` 3.3 and 3.4.2; STXlib's `AGENTS.md` and `CMakeLists.txt` at the pin.
-- The Coordinator's rulings 1 to 5 on format 1 for this piece, and MIR.Core's integrator's statement of R20: `src/core/managed_thread_shape.hpp` holds plain `inline constexpr` values 8 and 256, with no macros, and is included as `"core/managed_thread_shape.hpp"`; the kernels compiled twice become one small source per kernel and variant over a shared private include, names not yet fixed.
+- The Coordinator's rulings 1 to 5 on format 1 for this piece, and MIR.Core's integrator's statement of R20: `src/core/managed_thread_shape.hpp` holds plain `inline constexpr` values 64 and 256, with no macros, and is included as `"core/managed_thread_shape.hpp"`; the kernels compiled twice become one small source per kernel and variant over a shared private include, names not yet fixed.
 - The header lists were computed by following every `#include "..."` from the listed sources and from the header-only headers MIR needs (`heap`, `search`, `inline_vector`, `ascii`, `std_allocator`, `unique`, `shared`, `unique_callback`), resolved as the compiler resolves a quoted include: the includer's directory, then `include/`, then `src/`. Every include of every branch of a conditional was followed, so the lists may hold a header that one target never reads; none is missing that a listed source names.
 
 ## How the manifest is laid out
@@ -23,8 +23,8 @@ Status: draft, 2026-12-24, for MIR.Boot's integrator and the Coordinator. It acc
 
 | Construct | CMake | Manifest |
 |---|---|---|
-| `stx_minmallocpp`: `state.cpp`, `state_calls`, `allocator`, `heap`, `region`, and the host family's `minmallocpp_os_*.cpp` | :570-584 | state `sources`, conditioned on `features.allocator = "minmallocpp"` and, for the OS layer, `os` |
-| The host backend `src/state/allocator.cpp` in place of the four | :593-595 | state `sources`, `features.allocator = "host"` |
+| `stx_minmallocpp`: `state.cpp`, `state_calls`, `allocator`, `heap`, `region`, and the host family's `minmallocpp_os_*.cpp` | :570-584 | state `sources`, conditioned on `instrument = ["none", "profile"]` and, for the OS layer, `os` |
+| The host backend `src/state/allocator.cpp` in place of the four, CMake's choice in sanitizer builds | :510-516, :593-595 | state `sources`, `instrument = ["address_undefined", "thread"]`: CMake's automatic switch exactly, so a sanitized request needs no setting |
 | Thread-exit hook and stack bounds of the host family | :596-609 | state `sources`, `os = "windows"` or `os = ["linux", "macos"]` |
 | Tracing off: `untraced.cpp` | :699-702 | state `sources`, unconditioned |
 | Outline-atomics helpers on AArch64 Linux | :421-447, :727-729 | state `sources`, `when = { os = "linux", arch = "aarch64" }`. CMake also adds the same object to the boundary and the algorithms (:1121-1123, :1513-1515) for shared modules; a path is declared once, and in a static link the state's archive serves every image |
@@ -46,7 +46,7 @@ Status: draft, 2026-12-24, for MIR.Boot's integrator and the Coordinator. It acc
 | Math region switches, 0, 0, 0, 0, 1, every STXlib target | :1336-1346 | state `public_defines`, by ruling 5, so that `include/stxlib/math.hpp` means the same in every consumer |
 | `STXLIB_FLOAT_CHECKS` in Debug | :327 | outside: no profile of format 1 is a Debug build, and `debug` is not a condition slot |
 | `STXLIB_SHADOW`, `STXLIB_ALLOCATION_TAGS`, `STXLIB_LOCK_CHECKS` in sanitizer builds (AUTO) | :111-157, :262-263, :751-754, :1133-1137, :1543 | `defines` `when = { instrument = ["address_undefined", "thread"] }`: SHADOW and TAGS on the state, all three on the boundary, SHADOW on the algorithms, as CMake places them |
-| `STXLIB_ALLOCATION_TAGS` whenever the host backend is chosen | :528-530 | `defines` on the state and the boundary, `when = { features = { allocator = "host" } }` |
+| `STXLIB_ALLOCATION_TAGS` whenever the host backend is chosen | :528-530 | the sanitizer entry above: the host backend is chosen exactly in sanitizer builds |
 | libc++ hardening (`_LIBCPP_HARDENING_MODE_EXTENSIVE`, `_GLIBCXX_ASSERTIONS`) in sanitizer builds. Not in the study | :159-187 | `defines` on all three, `when instrument` as above |
 | `STXLIB_STATE_SHARED` public and `STXLIB_STATE_BUILDING` | :711-713, :751-752 | outside: MIR's state is static |
 | `STXLIB_STATIC_CXX_RUNTIME` | :757-758, :1146-1147 | outside: STXlib's own exception runtime is built only with `STXLIB_EXCEPTIONS=ON` (:635) |
@@ -94,7 +94,7 @@ No compile word appears in the manifest. Every row below is engine policy, set b
 
 | Construct | CMake | Manifest |
 |---|---|---|
-| `stxlib_generated/managed_thread_shape.hpp` (`build_slot_count`, `build_slot_mib`) | :1072-1119 | R20: the committed `src/core/managed_thread_shape.hpp`, internal header of the boundary, values 8 and 256. FOUNDATION.md ruling 17 called for a generate step; R20 replaces it with a committed file, so the manifest has no step |
+| `stxlib_generated/managed_thread_shape.hpp` (`build_slot_count`, `build_slot_mib`) | :1072-1119 | R20: the committed `src/core/managed_thread_shape.hpp`, internal header of the boundary, values 64 and 256, STXlib's defaults. FOUNDATION.md ruling 17 called for a generate step; R20 replaces it with a committed file, so the manifest has no step |
 | glibc against musl | :49-60 | feature `c_library`, default `glibc` |
 | libc++ for the test randomizer | :353-367 | outside (test builds) |
 | Windows arm64 | :410-419 | the target's `arch`, through the house rules' frame pointer |
@@ -103,14 +103,14 @@ No compile word appears in the manifest. Every row below is engine policy, set b
 | The Linux framebuffer headers | :1049-1062 | feature `surface`, default `unsupported` |
 | libc++ on glibc | :1216-1222 | fixed: MIR links libc++ |
 | The `gf` banner | :103-109 | outside: the seed is gf2 |
-| The allocator default (host under sanitizers) | :510-516 | feature `allocator`, default `minmallocpp` (see "Inexpressible", 5) |
+| The allocator default (host under sanitizers) | :510-516 | no feature: `stx_minmallocpp` under `instrument` none or profile, the host backend under address_undefined or thread |
 | Every other generated file (tables `.inc`, `detail/ic/*.hpp`, `*_ic_checks.hpp`) | committed | ordinary headers and private includes; `src/zones/zone_data.inc`, `pow5_table.inc` and the `_ic_checks.hpp` files appear in the lists |
 
 ## What depends on R20
 
-1. `src/core/managed_thread_shape.hpp`, committed, plain `inline constexpr` values 8 and 256, included by `managed_thread.cpp` as `"core/managed_thread_shape.hpp"`; listed among the boundary's internal headers, `# R20`. At the pin CMake's default is **64** slots of 256 MiB (:1086-1088), not 8; MIR's value of 8 departs from STXlib's own default and is MIR.Core's integrator's to confirm in R20.
+1. `src/core/managed_thread_shape.hpp`, committed, plain `inline constexpr` values, included by `managed_thread.cpp` as `"core/managed_thread_shape.hpp"`; listed among the boundary's internal headers, `# R20`. Its values are STXlib's defaults for native targets, 64 slots of 256 MiB (:1086-1088), which MIR follows.
 2. The math kernels: 13 shared kernel texts as private includes and 39 selectors (13 native, 26 x86-64), each setting its variant in its own text. Every name is a placeholder of the form `<kernel>.inc`, `<kernel>_v128.cpp`, `<kernel>_avx2_fma.cpp`, `<kernel>_native.cpp`, marked `# R20 names pending`.
-3. **`constants.cpp` and `dispatch.cpp` also read `STXLIB_MATH_VARIANT`** (both, through `variant.hpp`, which stops the compile without it: `src/algorithms/math/variant.hpp:27-29`). CMake gives them `v128` on x86-64 and `native` on AArch64 target-wide (:1549, :1566). With the variant set in each selector's text, a target-wide definition would collide with the avx2_fma selectors' own. R20 must therefore make these two files select their variant too, as the selectors do; until it says how, the manifest defines no `STXLIB_MATH_VARIANT`, and the algorithms do not compile from it.
+3. **`constants.cpp` and `dispatch.cpp` also read `STXLIB_MATH_VARIANT`** (both, through `variant.hpp`, which stops the compile without it: `src/algorithms/math/variant.hpp:27-29`). CMake gives them `v128` on x86-64 and `native` on AArch64 target-wide (:1549, :1566). With the variant set in each selector's text, a target-wide definition would collide with the avx2_fma selectors' own. These two files go into R20, which makes them select their variant in their own text as the selectors do; the manifest defines no `STXLIB_MATH_VARIANT` and needs no change when R20 lands, beyond the selectors' names.
 
 ## How a MIR program takes the layer (FOUNDATION.md ruling 29)
 
@@ -130,12 +130,21 @@ The library a MIR module uses follows the lower triangle (algorithms uses bounda
 2. **The Windows own-runtime target.** Its CRT and API headers (`src/hosted/windows/crt/include`, `src/hosted/windows/api/include`) are a C library's own headers, the next use of `place = "c_library"`, but they belong to Windows only, and ruling 1 makes `system_headers` entries unconditioned. Its libraries (STXlib's C library, the startup, the MSVC runtime) are STXlib targets outside the three, and libc++ built static against STXlib's own headers is a separate build (`tools/windows_libcxx`). The manifest therefore carries the Windows sources, the definition and the `.def` import libraries of the three libraries, and not the own-runtime layer. Expressing that layer needs a condition on `system_headers` (or a separate library per system) and manifests for STXlib's runtime targets and for libc++.
 3. **`STXLIB_MATH_VARIANT` for `constants.cpp` and `dispatch.cpp`.** See "What depends on R20", 3. Format 1 has no per-source definition, so this is R20's to settle in STXlib's sources.
 4. **Flags that are engine policy and must be stated as such.** `rules = "house"` is described as the warning set as errors, no `errno` from mathematical functions, the strong stack protector, hidden visibility and inlines, position-independent code and the frame pointer where the target needs it. STXlib's build also needs, and the house rules must state: `-ffp-contract=off -fno-fast-math` (format 1's float discipline), STXlib's exact warning set (`-Wpedantic -Wconversion -Wshadow -Wthread-safety` beyond `-Wall -Wextra`, with `-Werror=dangling`), and `-fno-omit-frame-pointer` whenever `STXLIB_SHADOW` is on, which in MIR's configuration means under `instrument`. If the house rules do not include them, no manifest key can, because no compile word may appear in a manifest.
-5. **The allocator under sanitizers.** CMake takes the host backend by default in sanitizer builds (:510-511), because the sanitizers track the host allocator only. A feature's default cannot depend on `instrument`, so the sanitized request must set `allocator = "host"` itself; otherwise a sanitized build keeps `stx_minmallocpp`, which the sanitizers do not see into.
-6. **The spelling of `place`.** The rulings name `place` with two values and say the engine stages the entries "as one directory"; this draft writes it as a key of each `system_headers` entry, `{ tree = "...", place = "first" }`. If the amended text makes `place` a key of the library, the line changes and nothing else does.
-7. **Relative includes of internal headers.** Every header under `src/` that a source includes by its path below `src/` is an internal header; the 18 headers included only by a name relative to the includer's directory are private includes beside their sources, which the block view of `mir/boot/MANIFEST.md` 3.2 serves. A header included both ways would need both, which `duplicate-path` refuses; none is, at the pin.
+5. **The spelling of `place`.** The rulings name `place` with two values and say the engine stages the entries "as one directory"; this draft writes it as a key of each `system_headers` entry, `{ tree = "...", place = "first" }`. If the amended text makes `place` a key of the library, the line changes and nothing else does.
+6. **Relative includes of internal headers.** Every header under `src/` that a source includes by its path below `src/` is an internal header; the 18 headers included only by a name relative to the includer's directory are private includes beside their sources, which the block view of `mir/boot/MANIFEST.md` 3.2 serves. A header included both ways would need both, which `duplicate-path` refuses; none is, at the pin.
 
 ## Discrepancies found
 
 - The brief and the study count 47 sources in `src/core/`; at the pin the boundary's list (:813-862) holds 46 under `src/core/`, plus `c_library.cpp` and the two `cxx_runtime` sources, 49 in all.
-- The ManagedThread default is 64 slots at the pin (:1087), not the 8 the study records; MIR's 8 is R20's value.
+- The ManagedThread default is 64 slots at the pin (:1087), not the 8 the study records; R20's committed header holds 64, STXlib's default.
 - CMake defines the math region switches, the hardening and the AUTO switches directory-wide, for STXlib's own targets only; the manifest makes the region switches public on the state (ruling 5), so they also reach MIR's compiles, where CMake's would not reach a consumer.
+
+## With the Coordinator
+
+These are decided by the Coordinator, not by this manifest, and the draft stands on them as they are:
+
+1. **`when` on `system_headers`**, for the Windows CRT and API layer (`src/hosted/windows/crt/include`, `src/hosted/windows/api/include`, `place = "c_library"`), so that the own-runtime target's headers can be declared on Windows alone ("Inexpressible", 2).
+2. **The exact content of `rules = "house"`**: `-ffp-contract=off -fno-fast-math`; the warning set (`-Wall -Wextra -Wpedantic -Wconversion -Wshadow -Wthread-safety`) and which of those warnings are errors (CMake makes only `thread-safety` and `dangling` errors, the house text says "the warning set as errors"); and `-fno-omit-frame-pointer` in sanitizer builds, where `STXLIB_SHADOW` is on ("Inexpressible", 4).
+3. **`surface_unsupported.cpp` conditioned on the feature `surface` alone**, relying on `framebuffer` being chosen only on Linux ("Inexpressible", 1).
+
+`constants.cpp` and `dispatch.cpp` and their variant go into R20 ("What depends on R20", 3); nothing here waits for that.
