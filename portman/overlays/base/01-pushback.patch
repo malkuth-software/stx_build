@@ -4,19 +4,20 @@ Read the live count once for a bytewise push into available storage.
 
 --- a/llvm/include/llvm/ADT/SmallVector.h
 +++ b/llvm/include/llvm/ADT/SmallVector.h
-@@ -577,10 +577,12 @@
- 
- public:
+@@ -579,6 +579,16 @@
    void push_back(ValueParamT Elt) {
--    if (LLVM_UNLIKELY(this->size() >= this->capacity()))
-+    const size_t Count = (*this).size();
-+    if (LLVM_UNLIKELY(Count >= (*this).capacity()))
+     if (LLVM_UNLIKELY(this->size() >= this->capacity()))
        return growAndPushBack(Elt);
--    std::memcpy(reinterpret_cast<void *>(this->end()), &Elt, sizeof(T));
--    this->set_size(this->size() + 1);
-+    T *const Slot = (*this).begin() + Count;
-+    std::memcpy(static_cast<void *>(Slot), &Elt, sizeof(T));
-+    (*this).set_size(Count + 1);
++    // Taking the address of a class, union or enum can run user code.
++    // Retain the original evaluation and reloads in those cases.
++    if constexpr (std::is_scalar_v<T> && !std::is_enum_v<T> &&
++                  !std::is_volatile_v<T>) {
++      const size_t Count = (*this).size();
++      T *const Slot = (*this).begin() + Count;
++      std::memcpy(static_cast<void *>(Slot), &Elt, sizeof(T));
++      (*this).set_size(Count + 1);
++      return;
++    }
+     std::memcpy(reinterpret_cast<void *>(this->end()), &Elt, sizeof(T));
+     this->set_size(this->size() + 1);
    }
- 
-   void pop_back() { this->set_size(this->size() - 1); }

@@ -4,6 +4,12 @@ Portman replaces pieces of the C and C++ compiler while preserving the ordinary 
 
 The initial target is a macOS Arm64 host producing AArch64 and x86 code. The source retains the upstream driver, language implementations, ABI machinery, optimizer, code generators and linker except for the explicit substitutions below. A successful build on one host only establishes behavior tested there. See the [system designs and acceptance criteria](https://github.com/malkuth-software/notes/tree/stx_build/planning/portman) and [qualification records](https://github.com/malkuth-software/notes/tree/stx_build/results/portman).
 
+## Qualification status
+
+Treat earlier compiler builds B0 and BS as superseded. Their SmallVector changes did not fully preserve the behavior of overloaded address operators. The corrected [base overlays](overlays/base/README.md) retain the reference implementation for affected types. Compare [the address-selection test](tests/vector_address.cpp) against the original, earlier and corrected headers before qualifying the new build. Compiler acceptance requires a fresh self-build, downstream checks and the full matched comparison with this source.
+
+The [resident controller](service/README.md), [private client](client/README.md), [independent tools](components/README.md), [downstream checks](downstream.md), [packaging](distribution/README.md), [trace check](trace_check.py) and [compiler accounting](counters.py) are under qualification. The M4 runs for these additions are pending. A source revision on this branch is a development snapshot. Consult the linked qualification records for the exact tested revision before relying on a result.
+
 ## What changes
 
 | Area | Implementation and ownership |
