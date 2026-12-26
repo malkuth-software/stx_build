@@ -222,6 +222,44 @@ def raw(service, tools, cwd, log):
             raise
 
 
+def late_controls(process, cwd, words):
+    # Deliberately withhold acknowledgement until the first job settles.
+    # During the second job, its predecessor's late controls must neither
+    # cancel the new child nor satisfy its own outstanding heartbeat.
+    args = words + [b"heartbeat-ok"]
+    ping = HEADER.pack(8, 1, 130, 0)
+    write_frame(process.stdin, submission(cwd, 1, args))
+    require(exact(process.stdout, 16) == frame(128, 1), "missing first acceptance")
+    require(exact(process.stdout, 16) == ping, "missing first heartbeat")
+    retired = exact(process.stdout, 8)
+    sequence, = struct.unpack("<Q", retired)
+    require(sequence > 0, "zero heartbeat")
+    require(exact(process.stdout, 32) == frame(129, 1, bytes(16)), "first job did not settle")
+    write_frame(process.stdin, submission(cwd, 2, args))
+    require(exact(process.stdout, 16) == frame(128, 2), "missing next acceptance")
+    answered = 0
+    while True:
+        header = exact(process.stdout, 16)
+        if header == HEADER.pack(16, 1, 129, 2):
+            require(exact(process.stdout, 16) == bytes(16), "late control changed second result")
+            break
+        require(header == ping and answered < 6, "missing new heartbeat")
+        current = exact(process.stdout, 8)
+        number, = struct.unpack("<Q", current)
+        require(number > sequence, "old heartbeat reused")
+        sequence = number
+        if not answered:
+            write_frame(process.stdin, frame(4, 0, retired) + frame(2, 1))
+        write_frame(process.stdin, frame(4, 0, current))
+        answered += 1
+    require(answered > 0, "new job lost heartbeat")
+    write_frame(process.stdin, frame(2, 2) + frame(5, 0))
+    counts = frame(131, 0, struct.pack("<6Q", 2, 2, 2, 0, 0, 0))
+    require(exact(process.stdout, len(counts)) == counts, "late cancellation changed counters")
+    write_frame(process.stdin, frame(3, 0))
+    require(process.wait(timeout=10) == 0, "late controls broke shutdown")
+
+
 def adverse(service, tools, cwd, log):
     # Invalid framing must never start an application or await a claimed body.
     observations = {}
@@ -262,6 +300,10 @@ def adverse(service, tools, cwd, log):
         require(observations["idle-eof"] == 0, "idle EOF")
 
     words = [os.fsencode(arg) for arg in FIXTURE_ARGS]
+    with raw(service, tools, cwd, log) as process:
+        late_controls(process, cwd, words)
+        observations["late-controls"] = process.returncode
+
     for label, code in (("active-stop", 0), ("active-eof", 4), ("no-ack", 4),
                         ("closed-reader", 4), ("stalled-reader", 4)):
         print("transport", label, flush=True)

@@ -20,9 +20,9 @@ elif mode == "duplex":
     sys.stdout.buffer.write(sys.stdin.buffer.read())
 elif mode == "signal":
     os.kill(os.getpid(), signal.SIGTERM)
-elif mode == "heartbeat":
+elif mode in ("heartbeat", "heartbeat-ok"):
     time.sleep(2.3)
-    sys.exit(7)
+    sys.exit(7 if mode == "heartbeat" else 0)
 elif mode == "closed":
     os.close(1)
     os.close(2)
