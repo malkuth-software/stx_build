@@ -1,0 +1,198 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Index sparse inclusion keys, reuse local offsets and release the bucket before lazy loads.
+
+--- a/clang/include/clang/Basic/SourceManager.h
++++ b/clang/include/clang/Basic/SourceManager.h
+@@ -52,6 +52,7 @@
+ #include "llvm/Support/MemoryBuffer.h"
+ #include <cassert>
+ #include <cstddef>
++#include <cstdint>
+ #include <map>
+ #include <memory>
+ #include <optional>
+@@ -800,12 +801,23 @@
+   mutable unsigned NumLinearScans = 0;
+   mutable unsigned NumBinaryProbes = 0;
+ 
++  // Expansion runs leave large holes in the keys. Spread these runs
++  // before masking to a bucket, retaining equality on the full FileID.
++  struct IncludedLocInfo : llvm::DenseMapInfo<FileID> {
++    static unsigned getHashValue(FileID ID) {
++      const std::uint64_t Key = ID.getHashValue();
++      const unsigned Hash = llvm::DenseMapInfo<std::uint64_t>::getHashValue(Key);
++      return Hash;
++    }
++  };
++
+   /// Associates a FileID with its "included/expanded in" decomposed
+   /// location.
+   ///
+   /// Used to cache results from and speed-up \c getDecomposedIncludedLoc
+   /// function.
+-  mutable llvm::DenseMap<FileID, FileIDAndOffset> IncludedLocMap;
++  using IncludedLocations = llvm::DenseMap<FileID, FileIDAndOffset, IncludedLocInfo>;
++  mutable IncludedLocations IncludedLocMap;
+ 
+   /// The key value into the IsBeforeInTUCache table.
+   using IsBeforeInTUCacheKey = std::pair<FileID, FileID>;
+@@ -1280,11 +1292,20 @@
+   /// The first element is the FileID, the second is the offset from the
+   /// start of the buffer of the location.
+   FileIDAndOffset getDecomposedLoc(SourceLocation Loc) const {
+-    FileID FID = getFileID(Loc);
+-    auto *Entry = getSLocEntryOrNull(FID);
++    const SourceLocation::UIntTy Offset = Loc.getOffset();
++    if (Offset >= LastLookupStartOffset && Offset < LastLookupEndOffset) {
++      // The reserved expansion at index zero also occupies an interval.
++      if (LastFileIDLookup.isInvalid())
++        return FileIDAndOffset{};
++      const unsigned Relative = Offset - LastLookupStartOffset;
++      return FileIDAndOffset(LastFileIDLookup, Relative);
++    }
++    const FileID FID = getFileIDSlow(Offset);
++    const SrcMgr::SLocEntry *const Entry = getSLocEntryOrNull(FID);
+     if (!Entry)
+-      return std::make_pair(FileID(), 0);
+-    return std::make_pair(FID, Loc.getOffset() - Entry->getOffset());
++      return FileIDAndOffset{};
++    const unsigned Relative = Offset - (*Entry).getOffset();
++    return FileIDAndOffset(FID, Relative);
+   }
+ 
+   /// Decompose the specified location into a raw FileID + Offset pair.
+--- a/clang/lib/Basic/SourceManager.cpp
++++ b/clang/lib/Basic/SourceManager.cpp
+@@ -1893,15 +1893,16 @@
+   if (FID.isInvalid())
+     return std::make_pair(FileID(), 0);
+ 
+-  // Uses IncludedLocMap to retrieve/cache the decomposed loc.
+-
+-  using DecompTy = FileIDAndOffset;
+-  auto InsertOp = IncludedLocMap.try_emplace(FID);
+-  DecompTy &DecompLoc = InsertOp.first->second;
+-  if (!InsertOp.second)
+-    return DecompLoc; // already in map.
+-
+-  SourceLocation UpperLoc;
++  // Keep the placeholder visible to a recursive lookup. Loading an
++  // external entry can insert more keys and move the original bucket.
++  {
++    const std::pair<IncludedLocations::iterator, bool> Inserted =
++        IncludedLocMap.try_emplace(FID);
++    if (!Inserted.second)
++      return (*Inserted.first).second;
++  }
++
++  SourceLocation UpperLoc{};
+   bool Invalid = false;
+   const SrcMgr::SLocEntry &Entry = getSLocEntry(FID, &Invalid);
+   if (!Invalid) {
+@@ -1911,9 +1912,11 @@
+       UpperLoc = Entry.getFile().getIncludeLoc();
+   }
+ 
+-  if (UpperLoc.isValid())
+-    DecompLoc = getDecomposedLoc(UpperLoc);
+-
++  if (UpperLoc.isInvalid())
++    return FileIDAndOffset{};
++
++  const FileIDAndOffset DecompLoc = getDecomposedLoc(UpperLoc);
++  IncludedLocMap[FID] = DecompLoc;
+   return DecompLoc;
+ }
+ 
+--- a/clang/unittests/Basic/SourceManagerTest.cpp
++++ b/clang/unittests/Basic/SourceManagerTest.cpp
+@@ -549,6 +549,88 @@
+     return {};
+   }
+ };
++
++TEST_F(SourceManagerTest, PortmanLocalIntervalBoundaries) {
++  const SourceLocation Reserved = SourceLocation::getFromRawEncoding(1);
++  const FileIDAndOffset Invalid{};
++  EXPECT_EQ(Invalid, SourceMgr.getDecomposedLoc(Reserved));
++  EXPECT_EQ(Invalid, SourceMgr.getDecomposedLoc(Reserved));
++  EXPECT_EQ(Invalid, SourceMgr.getDecomposedLoc(SourceLocation{}));
++
++  const FileID First = SourceMgr.createFileID(llvm::MemoryBuffer::getMemBuffer("abc"));
++  const FileID Empty = SourceMgr.createFileID(llvm::MemoryBuffer::getMemBuffer(""));
++  const SourceLocation Start = SourceMgr.getLocForStartOfFile(First);
++  const SourceLocation End = SourceMgr.getLocForEndOfFile(First);
++  const SourceLocation Next = SourceMgr.getLocForStartOfFile(Empty);
++  EXPECT_EQ(FileIDAndOffset(First, 0), SourceMgr.getDecomposedLoc(Start));
++  EXPECT_EQ(FileIDAndOffset(First, 3), SourceMgr.getDecomposedLoc(End));
++  EXPECT_EQ(FileIDAndOffset(Empty, 0), SourceMgr.getDecomposedLoc(Next));
++  EXPECT_EQ(FileIDAndOffset(First, 3), SourceMgr.getDecomposedLoc(End));
++}
++
++// A deferred entry can ask the manager for other includes while its own
++// include record is being resolved. Force growth during that callback.
++class PortmanLazySource final : public FakeExternalSLocEntrySource {
++  SourceManager &Manager;
++  const SourceLocation Parent;
++  std::pair<int, SourceLocation::UIntTy> Reservation{};
++
++public:
++  unsigned Reads = 0;
++
++  PortmanLazySource(SourceManager &Manager, SourceLocation Parent)
++      : Manager(Manager), Parent(Parent) {
++    Manager.setExternalSLocEntrySource(this);
++    Reservation = Manager.AllocateLoadedSLocEntries(1, 2);
++  }
++
++  PortmanLazySource(const PortmanLazySource &) = delete;
++  PortmanLazySource &operator=(const PortmanLazySource &) = delete;
++
++  ~PortmanLazySource() override {
++    Manager.clearIDTables();
++    Manager.setExternalSLocEntrySource(nullptr);
++  }
++
++  FileID file() const {
++    const FileID ID = SourceManagerTestHelper::makeFileID(Reservation.first);
++    return ID;
++  }
++
++  int getSLocEntryID(SourceLocation::UIntTy Offset) override {
++    if (Offset < Reservation.second || Offset - Reservation.second >= 2)
++      return 0;
++    return Reservation.first;
++  }
++
++  bool ReadSLocEntry(int ID) override {
++    ++Reads;
++    if (ID != Reservation.first)
++      return true;
++    for (unsigned I = 0; I < 256; ++I) {
++      const SourceLocation Macro = Manager.createExpansionLoc(Parent, Parent, Parent, 1);
++      const FileID Nested = Manager.getFileID(Macro);
++      const FileIDAndOffset Found = Manager.getDecomposedIncludedLoc(Nested);
++      EXPECT_EQ(Manager.getDecomposedLoc(Parent), Found);
++    }
++    const FileID Loaded = Manager.createFileID(llvm::MemoryBuffer::getMemBuffer("x"),
++                                               SrcMgr::C_User, ID, Reservation.second, Parent);
++    return Loaded.isInvalid();
++  }
++};
++
++TEST_F(SourceManagerTest, PortmanLazyIncludedLocation) {
++  const FileID Main = SourceMgr.createFileID(llvm::MemoryBuffer::getMemBuffer("abcdefgh"));
++  const SourceLocation Start = SourceMgr.getLocForStartOfFile(Main);
++  PortmanLazySource Lazy(SourceMgr, Start.getLocWithOffset(3));
++  const FileID Loaded = Lazy.file();
++  ASSERT_TRUE(SourceMgr.isLoadedFileID(Loaded));
++  EXPECT_EQ(FileIDAndOffset(Main, 3), SourceMgr.getDecomposedIncludedLoc(Loaded));
++  EXPECT_EQ(FileIDAndOffset(Main, 3), SourceMgr.getDecomposedIncludedLoc(Loaded));
++  const SourceLocation End = SourceMgr.getLocForEndOfFile(Loaded);
++  EXPECT_EQ(FileIDAndOffset(Loaded, 1), SourceMgr.getDecomposedLoc(End));
++  EXPECT_EQ(1U, Lazy.Reads);
++}
+ 
+ TEST_F(SourceManagerTest, loadedSLocEntryIsInTheSameTranslationUnit) {
+   auto InSameTU = [=](int LID, int RID) {

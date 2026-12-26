@@ -1,0 +1,78 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Obtain both attribute-range endpoints and the owning AST context once.
+
+--- a/clang/include/clang/AST/DeclBase.h
++++ b/clang/include/clang/AST/DeclBase.h
+@@ -541,7 +541,11 @@
+   using attr_range = llvm::iterator_range<attr_iterator>;
+ 
+   attr_range attrs() const {
+-    return attr_range(attr_begin(), attr_end());
++    if (!hasAttrs())
++      return attr_range(nullptr, nullptr);
++    // Both endpoints belong to one vector in the AST context's side table.
++    const AttrVec &Attributes = getAttrs();
++    return attr_range(Attributes.begin(), Attributes.end());
+   }
+ 
+   attr_iterator attr_begin() const {
+@@ -565,7 +569,10 @@
+ 
+   template <typename T>
+   llvm::iterator_range<specific_attr_iterator<T>> specific_attrs() const {
+-    return llvm::make_range(specific_attr_begin<T>(), specific_attr_end<T>());
++    const attr_range All = attrs();
++    const specific_attr_iterator<T> First(All.begin());
++    const specific_attr_iterator<T> Last(All.end());
++    return llvm::iterator_range<specific_attr_iterator<T>>(First, Last);
+   }
+ 
+   template <typename T>
+--- a/clang/lib/AST/DeclBase.cpp
++++ b/clang/lib/AST/DeclBase.cpp
+@@ -566,8 +566,8 @@
+     return 0;
+ 
+   unsigned Align = 0;
+-  const AttrVec &V = getAttrs();
+   ASTContext &Ctx = getASTContext();
++  const AttrVec &V = Ctx.getDeclAttrs(this);
+   specific_attr_iterator<AlignedAttr> I(V.begin()), E(V.end());
+   for (; I != E; ++I) {
+     if (!I->isAlignmentErrorDependent())
+--- a/clang/unittests/AST/AttrTest.cpp
++++ b/clang/unittests/AST/AttrTest.cpp
+@@ -52,6 +52,32 @@
+   auto Result = match(varDecl(hasName(Name)).bind("var"), AST->getASTContext());
+   EXPECT_EQ(Result.size(), 1u);
+   return Result[0].getNodeAs<VarDecl>("var");
++}
++
++TEST(Attr, PortmanBorrowedAttributeRange) {
++  const std::unique_ptr<ASTUnit> AST = buildASTFromCode(
++      "int plain; int marked __attribute__((aligned(8), used, aligned(16)));");
++  ASSERT_NE(AST, nullptr);
++  ASTContext &Context = (*AST).getASTContext();
++  const VarDecl *const Plain = getVariableNode(AST.get(), "plain");
++  const VarDecl *const Marked = getVariableNode(AST.get(), "marked");
++  ASSERT_NE(Plain, nullptr);
++  ASSERT_NE(Marked, nullptr);
++  const Decl::attr_range Empty = (*Plain).attrs();
++  EXPECT_EQ(Empty.begin(), nullptr);
++  EXPECT_EQ(Empty.end(), nullptr);
++  EXPECT_TRUE((*Plain).specific_attrs<AlignedAttr>().empty());
++  EXPECT_EQ(0U, (*Plain).getMaxAlignment());
++  const Decl::attr_range All = (*Marked).attrs();
++  EXPECT_EQ((*Marked).attr_begin(), All.begin());
++  EXPECT_EQ((*Marked).attr_end(), All.end());
++  const llvm::iterator_range<specific_attr_iterator<AlignedAttr>> Alignments =
++      (*Marked).specific_attrs<AlignedAttr>();
++  EXPECT_EQ((*Marked).specific_attr_begin<AlignedAttr>(), Alignments.begin());
++  EXPECT_EQ((*Marked).specific_attr_end<AlignedAttr>(), Alignments.end());
++  EXPECT_FALSE(Alignments.empty());
++  EXPECT_TRUE((*Marked).specific_attrs<DeprecatedAttr>().empty());
++  EXPECT_EQ(16U * Context.getCharWidth(), (*Marked).getMaxAlignment());
+ }
+ 
+ template <class ModifiedTypeLoc>

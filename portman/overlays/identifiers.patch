@@ -1,0 +1,77 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Recognize complete ASCII identifier runs through STXlib baseline lanes on AArch64.
+
+--- a/clang/lib/Lex/CMakeLists.txt
++++ b/clang/lib/Lex/CMakeLists.txt
+@@ -4,6 +4,13 @@
+   Support
+   TargetParser
+   )
++
++if(NOT IS_ABSOLUTE "${PORTMAN_STXLIB_ROOT}")
++  message(FATAL_ERROR "Expected an absolute PORTMAN_STXLIB_ROOT")
++endif()
++set_property(SOURCE Lexer.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
++  "${PORTMAN_STXLIB_ROOT}/include"
++  "${PORTMAN_STXLIB_ROOT}/src/algorithms/portman")
+ 
+ add_clang_library(clangLex
+   DependencyDirectivesScanner.cpp
+--- a/clang/lib/Lex/Lexer.cpp
++++ b/clang/lib/Lex/Lexer.cpp
+@@ -45,6 +45,10 @@
+ #include <limits>
+ #include <optional>
+ #include <string>
++
++#if defined(__aarch64__) || defined(_M_ARM64)
++#include "identifier.hpp"
++#endif
+ 
+ #ifdef __SSE4_2__
+ #include <nmmintrin.h>
+@@ -1990,7 +1994,16 @@
+ static const char *
+ fastParseASCIIIdentifier(const char *CurPtr,
+                          [[maybe_unused]] const char *BufferEnd) {
+-#ifdef __SSE4_2__
++#if defined(__aarch64__) || defined(_M_ARM64)
++  // The caller handles '$', escapes, non-ASCII and completion at this cursor.
++  constexpr std::ptrdiff_t Width = stxlib::portman::Lanes16::width;
++  while (BufferEnd - CurPtr >= Width) {
++    const unsigned Count = stxlib::portman::identifier_prefix(CurPtr);
++    CurPtr += Count;
++    if (Count != stxlib::portman::Lanes16::width)
++      return CurPtr;
++  }
++#elif defined(__SSE4_2__)
+   alignas(16) static constexpr char AsciiIdentifierRange[16] = {
+       '_', '_', 'A', 'Z', 'a', 'z', '0', '9',
+   };
+--- a/clang/unittests/Lex/LexerTest.cpp
++++ b/clang/unittests/Lex/LexerTest.cpp
+@@ -851,6 +851,23 @@
+   }
+ }
+ 
++TEST_F(LexerTest, PortmanIdentifierBoundaries) {
++  for (unsigned Length = 0; Length <= 65; ++Length) {
++    std::string Code(Length, 'a');
++    Code.append("$0123456789_ABCDEFG");
++    const FileID ID = SourceMgr.createFileID(llvm::MemoryBuffer::getMemBufferCopy(Code));
++    const SourceLocation Start = SourceMgr.getLocForStartOfFile(ID);
++    LangOpts.DollarIdents = false;
++    const SourceLocation Stop =
++        Lexer::findEndOfIdentifierContinuation(Start, SourceMgr, LangOpts);
++    EXPECT_EQ(Length, SourceMgr.getFileOffset(Stop));
++    LangOpts.DollarIdents = true;
++    const SourceLocation End =
++        Lexer::findEndOfIdentifierContinuation(Start, SourceMgr, LangOpts);
++    EXPECT_EQ(Code.size(), SourceMgr.getFileOffset(End));
++  }
++}
++
+ TEST_F(LexerTest, FindEndOfIdentifierContinuation) {
+   const auto Measure = [&](const StringRef Code,
+                            const unsigned Offset) -> unsigned {
