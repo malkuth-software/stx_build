@@ -67,6 +67,24 @@ class Preflight(unittest.TestCase):
         self.git("add", "-u")
         self.run_gate()
 
+    def test_module_and_fragment_checks_on_files_and_overlays(self) -> None:
+        suffixes = ("ccm", "cppm", "CXXM", "c++m", "ixx", "mpp", "iim", "iih", "cp",
+                    "c++", "h++", "hxx", "inl", "ipp", "tcc", "tpp", "txx")
+        source = ("auto forbidden = 1;\n"
+                  "const Entry &item(const TablesSnapshot &source);\n"
+                  "EntryFn entry = reinterpret_cast<EntryFn>(dlsym(lib, name));\n")
+        body = "".join("+" + line for line in source.splitlines(keepends=True))
+        for ext in suffixes:
+            self.write("portman/direct." + ext, source)
+            self.write(f"portman/{ext}.patch", f"--- /dev/null\n+++ b/new.{ext}\n@@ -0,0 +1,3 @@\n{body}")
+        output = self.run_gate("--all", fails=True)
+        for ext in suffixes:
+            with self.subTest(ext=ext):
+                for line, rule in enumerate(("explicit-type", "borrow-refuses-temporaries",
+                                             "foreign-type-from-declaration"), start=1):
+                    self.assertIn(f"direct.{ext}:{line}: {rule}", output)
+                    self.assertIn(f"{ext}.patch (b/new.{ext}):{line+3}: {rule}", output)
+
     def test_committed_and_whole_scope(self) -> None:
         self.write("portman/example.inc", "const int& first(const std::vector<int>& source);\n")
         self.git("add", "portman")

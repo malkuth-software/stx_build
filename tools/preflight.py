@@ -29,6 +29,12 @@ PINS = {
     "check_lifetime_rules": "7ad1c02acd80759b941aefc9bc67db29d7a1215e2d6b29f6c3c39c18ed715bef",
 }
 PATCHES = {".patch", ".diff"}
+# Include Clang's module source and preprocessed module/header-unit spellings,
+# and the alternative .ixx and .mpp names used by other build systems.
+EXTRA_SOURCES = {
+    ".c", ".c++", ".cp", ".h++", ".hxx", ".inl", ".ipp", ".tcc", ".tpp", ".txx",
+    ".ccm", ".cppm", ".cxxm", ".c++m", ".ixx", ".mpp", ".iim", ".iih",
+}
 HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 
@@ -159,6 +165,8 @@ def check_sources(sources: list[Source], spelling: ModuleType, lifetime: ModuleT
                 if line is not None:
                     print(f"{source.display}:{line}: {item.rule}")
                     findings += 1
+        # Pass the explicit files. The harness's directory walker would skip
+        # module units and other suffixes outside its default set.
         for item in lifetime.inspect_paths(list(inputs)):
             source = inputs[Path(item.path)]
             line = source.additions.get(item.line) if source.additions is not None else item.line
@@ -175,14 +183,15 @@ def main() -> int:
     scope.add_argument("--all", action="store_true")
     args = parser.parse_args()
     spelling, lifetime = harness()
-    extensions = set(spelling.EXTENSIONS) | {".c", ".c++", ".hxx", ".inl", ".ipp", ".tpp"}
+    extensions = set(spelling.EXTENSIONS) | EXTRA_SOURCES
+    selected = extensions | PATCHES | {".py"}
     findings = 0
     count = 0
     for staged, paths in enumerate(selection(args.since, args.all)):
         sources = []
         for path in sorted(paths):
             suffix = path.suffix.lower()
-            if suffix not in extensions | PATCHES | {".py"}:
+            if suffix not in selected:
                 continue
             display = ("index:" if staged else "") + str(path)
             if not staged and (ROOT / path).is_symlink():
