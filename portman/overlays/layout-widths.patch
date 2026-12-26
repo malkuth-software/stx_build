@@ -1,0 +1,65 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Read the space-zero widths directly from the first pointer specification.
+
+--- a/llvm/include/llvm/IR/DataLayout.h
++++ b/llvm/include/llvm/IR/DataLayout.h
+@@ -499,6 +499,10 @@
+   /// FIXME: The defaults need to be removed once all of
+   /// the backends/clients are updated.
+   unsigned getPointerSizeInBits(unsigned AS = 0) const {
++    if (AS == 0) {
++      assert(PointerSpecs[0].AddrSpace == 0);
++      return PointerSpecs[0].BitWidth;
++    }
+     return getPointerSpec(AS).BitWidth;
+   }
+ 
+@@ -507,6 +511,10 @@
+   /// information.
+   /// \sa DataLayout::getAddressSizeInBits()
+   unsigned getIndexSizeInBits(unsigned AS) const {
++    if (AS == 0) {
++      assert(PointerSpecs[0].AddrSpace == 0);
++      return PointerSpecs[0].IndexBitWidth;
++    }
+     return getPointerSpec(AS).IndexBitWidth;
+   }
+ 
+--- a/llvm/unittests/IR/DataLayoutTest.cpp
++++ b/llvm/unittests/IR/DataLayoutTest.cpp
+@@ -488,8 +488,34 @@
+   };
+   for (auto [Layout, Val] : Cases) {
+     DataLayout DL = cantFail(DataLayout::parse(Layout));
+     EXPECT_EQ(DL.getStackAlignment(), Val) << Layout;
++  }
++}
++
++TEST(DataLayout, PortmanAddressWidths) {
++  DataLayout Layout("P3-G2-A1-p0:64:64:64:32-p3:32:32:32:16");
++  EXPECT_EQ(64u, Layout.getPointerSizeInBits());
++  EXPECT_EQ(32u, Layout.getIndexSizeInBits(0));
++  EXPECT_EQ(32u, Layout.getPointerSizeInBits(3));
++  EXPECT_EQ(16u, Layout.getIndexSizeInBits(3));
++  EXPECT_EQ(64u, Layout.getPointerSizeInBits(7));
++  EXPECT_EQ(32u, Layout.getIndexSizeInBits(7));
++
++  const DataLayout Other("p3:64:64:64:48-p0:32:32:32:24");
++  Layout = Other;
++  EXPECT_EQ(32u, Layout.getPointerSizeInBits());
++  EXPECT_EQ(24u, Layout.getIndexSizeInBits(0));
++  EXPECT_EQ(64u, Layout.getPointerSizeInBits(3));
++  EXPECT_EQ(48u, Layout.getIndexSizeInBits(3));
++  EXPECT_EQ(32u, Layout.getPointerSizeInBits(7));
++  EXPECT_EQ(24u, Layout.getIndexSizeInBits(7));
++
++  // The byte queries still use the out-of-line specification lookup.
++  for (const unsigned Space : {0u, 3u, 7u}) {
++    EXPECT_EQ(Layout.getPointerSize(Space) * 8,
++              Layout.getPointerSizeInBits(Space));
++    EXPECT_EQ(Layout.getIndexSize(Space) * 8, Layout.getIndexSizeInBits(Space));
+   }
+ }
+ 
+ TEST(DataLayout, GetPointerSizeInBits) {

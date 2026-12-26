@@ -6,6 +6,7 @@ The design, with the owner's words first, is `planning/DESIGN.md` on the [`stx_b
 
 | Folder | What |
 |---|---|
+| [`portman/`](portman/README.md) | The Portman Project, Clang3, its compiler replacements, build recipe and checks |
 | [`priroda/`](priroda/README.md) | Priroda, the cost engine and orderer (formerly stx_priroda) |
 | [`scheduler/`](scheduler/README.md) | the passes inside LLVM: scheduling, the allocator, early loads |
 | [`bootstrap/`](bootstrap/README.md) | the private compiler build, the patched base, the function order and the judges |

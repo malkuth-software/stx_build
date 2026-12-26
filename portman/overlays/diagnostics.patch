@@ -1,0 +1,70 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Use a single map insertion probe and a direct final-transition lookup.
+
+--- a/clang/lib/Basic/Diagnostic.cpp
++++ b/clang/lib/Basic/Diagnostic.cpp
+@@ -207,6 +207,10 @@
+ 
+ DiagnosticsEngine::DiagState *
+ DiagnosticsEngine::DiagStateMap::File::lookup(unsigned Offset) const {
++  // A later pragma can still ask about an earlier source offset.
++  if (!StateTransitions.empty() && StateTransitions.back().Offset <= Offset)
++    return StateTransitions.back().State;
++
+   auto OnePastIt =
+       llvm::partition_point(StateTransitions, [=](const DiagStatePoint &P) {
+         return P.Offset <= Offset;
+@@ -219,10 +223,11 @@
+ DiagnosticsEngine::DiagStateMap::getFile(SourceManager &SrcMgr,
+                                          FileID ID) const {
+   // Get or insert the File for this ID.
+-  auto Range = Files.equal_range(ID);
+-  if (Range.first != Range.second)
+-    return &Range.first->second;
+-  auto &F = Files.insert(Range.first, std::make_pair(ID, File()))->second;
++  using FileIterator = std::map<FileID, File>::iterator;
++  const std::pair<FileIterator, bool> Inserted = Files.try_emplace(ID);
++  File &F = (*Inserted.first).second;
++  if (!Inserted.second)
++    return &F;
+ 
+   // We created a new File; look up the diagnostic state at the start of it and
+   // initialize it.
+--- a/clang/unittests/Basic/DiagnosticTest.cpp
++++ b/clang/unittests/Basic/DiagnosticTest.cpp
+@@ -153,6 +153,34 @@
+   EXPECT_TRUE(Diags.isLastDiagnosticIgnored());
+ }
+ 
++TEST(DiagnosticTest, PortmanDiagnosticStateByOffset) {
++  DiagnosticOptions Options{};
++  DiagnosticsEngine Diags(DiagnosticIDs::create(), Options);
++  FileSystemOptions FileOptions{};
++  FileManager Files(FileOptions);
++  SourceManager Source(Diags, Files);
++  const FileID Main = Source.createFileID(MemoryBuffer::getMemBuffer("0123456789"));
++  Source.setMainFileID(Main);
++  const SourceLocation Start = Source.getLocForStartOfFile(Main);
++  const SourceLocation First = Start.getLocWithOffset(2);
++  const SourceLocation Last = Start.getLocWithOffset(6);
++  constexpr diag::kind Warning = diag::warn_unused_function;
++  Diags.setSeverity(Warning, diag::Severity::Warning, SourceLocation{});
++  Diags.setSeverity(Warning, diag::Severity::Ignored, First);
++  Diags.setSeverity(Warning, diag::Severity::Warning, Last);
++  EXPECT_FALSE(Diags.isIgnored(Warning, Last));
++  EXPECT_TRUE(Diags.isIgnored(Warning, First));
++  EXPECT_FALSE(Diags.isIgnored(Warning, Start));
++  EXPECT_TRUE(Diags.isIgnored(Warning, Start.getLocWithOffset(5)));
++  Diags.setSeverity(Warning, diag::Severity::Ignored, Last);
++  EXPECT_TRUE(Diags.isIgnored(Warning, Last));
++  EXPECT_TRUE(Diags.isIgnored(Warning, Start.getLocWithOffset(9)));
++  Diags.ResetPragmas();
++  EXPECT_FALSE(Diags.isIgnored(Warning, Last));
++  Diags.Reset();
++  Diags.setSourceManager(nullptr);
++}
++
+ TEST(DiagnosticTest, diagnosticError) {
+   DiagnosticOptions DiagOpts;
+   DiagnosticsEngine Diags(DiagnosticIDs::create(), DiagOpts,

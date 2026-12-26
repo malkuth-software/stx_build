@@ -1,0 +1,211 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Skip the erasure sweep when all directly and transitively queried analyses survive.
+
+--- a/llvm/include/llvm/IR/PassManagerImpl.h
++++ b/llvm/include/llvm/IR/PassManagerImpl.h
+@@ -172,33 +172,34 @@
+   SmallDenseMap<AnalysisKey *, bool, 8> IsResultInvalidated;
+   Invalidator Inv(IsResultInvalidated, AnalysisResults);
+   AnalysisResultListT &ResultsList = AnalysisResultLists[&IR];
+-  for (auto &AnalysisResultPair : ResultsList) {
++  bool AnyInvalidated = false;
++  using Entry = typename AnalysisResultListT::value_type;
++  for (Entry &AnalysisResultPair : ResultsList) {
+     // This is basically the same thing as Invalidator::invalidate, but we
+     // can't call it here because we're operating on the type-erased result.
+     // Moreover if we instead called invalidate() directly, it would do an
+     // unnecessary look up in ResultsList.
+     AnalysisKey *ID = AnalysisResultPair.first;
+-    auto &Result = *AnalysisResultPair.second;
+-
+-    auto IMapI = IsResultInvalidated.find(ID);
+-    if (IMapI != IsResultInvalidated.end())
+-      // This result was already handled via the Invalidator.
++    // A surviving result may already have invalidated this dependency.
++    // Finish with the iterator before any callback can grow the map.
++    using Iterator = SmallDenseMap<AnalysisKey *, bool, 8>::iterator;
++    if (const Iterator It = IsResultInvalidated.find(ID);
++        It != IsResultInvalidated.end()) {
++      AnyInvalidated = AnyInvalidated || (*It).second;
+       continue;
+-
+-    // Try to invalidate the result, giving it the Invalidator so it can
+-    // recursively query for any dependencies it has and record the result.
+-    // Note that we cannot reuse 'IMapI' here or pre-insert the ID, as
+-    // Result.invalidate may insert things into the map, invalidating our
+-    // iterator.
+-    bool Inserted =
+-        IsResultInvalidated.insert({ID, Result.invalidate(IR, PA, Inv)}).second;
++    }
++
++    ResultConceptT &Result = *AnalysisResultPair.second;
++    const bool Invalidated = Result.invalidate(IR, PA, Inv);
++    const bool Inserted = IsResultInvalidated.insert({ID, Invalidated}).second;
++    AnyInvalidated = AnyInvalidated || Invalidated;
+     (void)Inserted;
+     assert(Inserted && "Should never have already inserted this ID, likely "
+                        "indicates a cycle!");
+   }
+ 
+-  // Now erase the results that were marked above as invalidated.
+-  if (!IsResultInvalidated.empty()) {
++  // With only negative answers the second walk would perform lookups alone.
++  if (AnyInvalidated) {
+     for (auto I = ResultsList.begin(), E = ResultsList.end(); I != E;) {
+       AnalysisKey *ID = I->first;
+       if (!IsResultInvalidated.lookup(ID)) {
+--- a/llvm/unittests/IR/PassManagerTest.cpp
++++ b/llvm/unittests/IR/PassManagerTest.cpp
+@@ -191,6 +191,151 @@
+                            "  ret void\n"
+                            "}\n")) {}
+ };
++
++// Probe zero consults the next nine results in reverse order without keeping
++// any of them. This exceeds the invalidator's eight inline buckets. The last
++// probe must still run after a positive answer has been found.
++struct PortmanTrace {
++  AnalysisKey *Dependencies[9] = {};
++  unsigned Checks[11] = {};
++  bool Drop[11] = {};
++  StringRef Expected[3] = {};
++  unsigned Notifications = 0;
++};
++
++struct PortmanResult {
++  PortmanTrace &Trace;
++  unsigned Slot;
++
++  bool invalidate(Function &F, const PreservedAnalyses &PA,
++                  FunctionAnalysisManager::Invalidator &Inv) {
++    ++Trace.Checks[Slot];
++    if (Slot == 0) {
++      for (AnalysisKey *Key : Trace.Dependencies)
++        (void)Inv.invalidate(Key, F, PA);
++    }
++    return Trace.Drop[Slot];
++  }
++};
++
++template <unsigned Slot>
++struct PortmanProbe : AnalysisInfoMixin<PortmanProbe<Slot>> {
++  static_assert(Slot < 11);
++  inline static AnalysisKey Key{};
++  using Result = PortmanResult;
++  PortmanTrace &Trace;
++
++  explicit PortmanProbe(PortmanTrace &State) : Trace(State) {}
++  Result run(Function &, FunctionAnalysisManager &) {
++    const Result Answer{Trace, Slot};
++    return Answer;
++  }
++};
++
++template <unsigned Slot> struct PortmanProbeBuilder {
++  PortmanTrace &Trace;
++
++  PortmanProbe<Slot> operator()() const {
++    PortmanProbe<Slot> Probe(Trace);
++    return Probe;
++  }
++};
++
++template <unsigned Slot>
++void cachePortmanProbe(FunctionAnalysisManager &Manager, Function &F,
++                       PortmanTrace &Trace) {
++  const PortmanProbeBuilder<Slot> Builder{Trace};
++  ASSERT_TRUE(Manager.registerPass(Builder));
++  (void)Manager.getResult<PortmanProbe<Slot>>(F);
++  if constexpr (Slot >= 1 && Slot <= 9)
++    Trace.Dependencies[9 - Slot] = PortmanProbe<Slot>::ID();
++}
++
++struct PortmanNotifications {
++  PortmanTrace &Trace;
++
++  void operator()(StringRef Name, Any) const {
++    ASSERT_LT(Trace.Notifications, 3u);
++    EXPECT_EQ(Trace.Expected[Trace.Notifications], Name);
++    ++Trace.Notifications;
++  }
++};
++
++struct PortmanInstrumentationBuilder {
++  PassInstrumentationCallbacks &Callbacks;
++
++  PassInstrumentationAnalysis operator()() const {
++    PassInstrumentationAnalysis Instrumentation(&Callbacks);
++    return Instrumentation;
++  }
++};
++
++TEST_F(PassManagerTest, PortmanNestedInvalidation) {
++  ASSERT_TRUE(M);
++  ASSERT_FALSE((*M).empty());
++  Function &F = (*M).front();
++  PortmanTrace Trace{};
++  Trace.Expected[0] = PortmanProbe<1>::name();
++  Trace.Expected[1] = PortmanProbe<9>::name();
++  Trace.Expected[2] = PortmanProbe<10>::name();
++  PassInstrumentationCallbacks Callbacks{};
++  Callbacks.registerAnalysisInvalidatedCallback(PortmanNotifications{Trace});
++  const PortmanInstrumentationBuilder Builder{Callbacks};
++  FunctionAnalysisManager Manager{};
++  ASSERT_TRUE(Manager.registerPass(Builder));
++  PreservedAnalyses Partial = PreservedAnalyses::none();
++  Partial.preserve<PassInstrumentationAnalysis>();
++  Manager.invalidate(F, Partial);
++  EXPECT_TRUE(Manager.empty());
++
++  cachePortmanProbe<0>(Manager, F, Trace);
++  cachePortmanProbe<1>(Manager, F, Trace);
++  cachePortmanProbe<2>(Manager, F, Trace);
++  cachePortmanProbe<3>(Manager, F, Trace);
++  cachePortmanProbe<4>(Manager, F, Trace);
++  cachePortmanProbe<5>(Manager, F, Trace);
++  cachePortmanProbe<6>(Manager, F, Trace);
++  cachePortmanProbe<7>(Manager, F, Trace);
++  cachePortmanProbe<8>(Manager, F, Trace);
++  cachePortmanProbe<9>(Manager, F, Trace);
++  cachePortmanProbe<10>(Manager, F, Trace);
++  ASSERT_FALSE(HasFatalFailure());
++
++  Manager.invalidate(F, PreservedAnalyses::all());
++  for (const unsigned Count : Trace.Checks)
++    EXPECT_EQ(0u, Count);
++  Manager.invalidate(F, Partial);
++  for (const unsigned Count : Trace.Checks)
++    EXPECT_EQ(1u, Count);
++  EXPECT_EQ(0u, Trace.Notifications);
++  EXPECT_NE(nullptr, Manager.getCachedResult<PortmanProbe<9>>(F));
++
++  // The only true answers are nested. Erasure follows the result list,
++  // independently of the reverse order in which the answers were computed.
++  Trace.Drop[1] = true;
++  Trace.Drop[9] = true;
++  Manager.invalidate(F, Partial);
++  for (const unsigned Count : Trace.Checks)
++    EXPECT_EQ(2u, Count);
++  EXPECT_EQ(2u, Trace.Notifications);
++  EXPECT_EQ(nullptr, Manager.getCachedResult<PortmanProbe<1>>(F));
++  EXPECT_EQ(nullptr, Manager.getCachedResult<PortmanProbe<9>>(F));
++  EXPECT_NE(nullptr, Manager.getCachedResult<PortmanProbe<0>>(F));
++
++  // Restore both dependencies before their next query. Now only the final
++  // direct probe changes, with no positive answer in the nested queries.
++  (void)Manager.getResult<PortmanProbe<1>>(F);
++  (void)Manager.getResult<PortmanProbe<9>>(F);
++  Trace.Drop[1] = false;
++  Trace.Drop[9] = false;
++  Trace.Drop[10] = true;
++  Manager.invalidate(F, Partial);
++  for (const unsigned Count : Trace.Checks)
++    EXPECT_EQ(3u, Count);
++  EXPECT_EQ(3u, Trace.Notifications);
++  EXPECT_EQ(nullptr, Manager.getCachedResult<PortmanProbe<10>>(F));
++  EXPECT_NE(nullptr, Manager.getCachedResult<PortmanProbe<1>>(F));
++}
+ 
+ TEST(PreservedAnalysesTest, Basic) {
+   PreservedAnalyses PA1 = PreservedAnalyses();
