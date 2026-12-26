@@ -1,0 +1,41 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Reuse the extent for scalar range and fill appends that fit.
+
+--- a/llvm/include/llvm/ADT/SmallVector.h
++++ b/llvm/include/llvm/ADT/SmallVector.h
+@@ -703,6 +703,18 @@
+     if constexpr (HasIteratorTag<ItTy, std::forward_iterator_tag>::value) {
+       this->assertSafeToAddRange(in_start, in_end);
+       size_type NumInputs = std::distance(in_start, in_end);
++      // Pointer iteration and scalar copies cannot call a user iterator or
++      // constructor. Keep the usual growth and reference checks otherwise.
++      if constexpr (std::is_scalar_v<T> && !std::is_volatile_v<T> &&
++                    (std::is_same_v<ItTy, T *> || std::is_same_v<ItTy, const T *>)) {
++        const size_t Count = (*this).size();
++        if (NumInputs <= (*this).capacity() - Count) {
++          T *const First = (*this).begin() + Count;
++          (*this).uninitialized_copy(in_start, in_end, First);
++          (*this).set_size(Count + NumInputs);
++          return;
++        }
++      }
+       this->reserve(this->size() + NumInputs);
+       this->uninitialized_copy(in_start, in_end, this->end());
+       this->set_size(this->size() + NumInputs);
+@@ -715,6 +727,15 @@
+ 
+   /// Append \p NumInputs copies of \p Elt to the end.
+   void append(size_type NumInputs, ValueParamT Elt) {
++    if constexpr (std::is_scalar_v<T> && !std::is_volatile_v<T>) {
++      const size_t Count = (*this).size();
++      if (NumInputs <= (*this).capacity() - Count) {
++        T *const First = (*this).begin() + Count;
++        std::uninitialized_fill_n(First, NumInputs, Elt);
++        (*this).set_size(Count + NumInputs);
++        return;
++      }
++    }
+     const T *EltPtr = this->reserveForParamAndGetAddress(Elt, NumInputs);
+     std::uninitialized_fill_n(this->end(), NumInputs, *EltPtr);
+     this->set_size(this->size() + NumInputs);

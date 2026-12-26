@@ -1,0 +1,40 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Keep stable buffers after reserve for inline swaps of arithmetic elements.
+
+--- a/llvm/include/llvm/ADT/SmallVector.h
++++ b/llvm/include/llvm/ADT/SmallVector.h
+@@ -1017,6 +1017,33 @@
+   }
+   this->reserve(RHS.size());
+   RHS.reserve(this->size());
++
++  // Both reserves are complete. Arithmetic elements have no user-defined
++  // swap, copy constructor or destructor that could mutate either vector.
++  if constexpr (std::is_arithmetic_v<T> && !std::is_volatile_v<T>) {
++    const size_t LHSSize = (*this).size();
++    const size_t RHSSize = RHS.size();
++    T *const LHSBegin = (*this).begin();
++    T *const RHSBegin = RHS.begin();
++    const size_t Shared = std::min(LHSSize, RHSSize);
++    for (size_t I = 0; I != Shared; ++I)
++      std::swap(LHSBegin[I], RHSBegin[I]);
++
++    if (LHSSize > RHSSize) {
++      (*this).uninitialized_copy(LHSBegin + Shared, LHSBegin + LHSSize,
++                                 RHSBegin + Shared);
++      RHS.set_size(LHSSize);
++      (*this).destroy_range(LHSBegin + Shared, LHSBegin + LHSSize);
++      (*this).set_size(Shared);
++    } else if (RHSSize > LHSSize) {
++      (*this).uninitialized_copy(RHSBegin + Shared, RHSBegin + RHSSize,
++                                 LHSBegin + Shared);
++      (*this).set_size(RHSSize);
++      (*this).destroy_range(RHSBegin + Shared, RHSBegin + RHSSize);
++      RHS.set_size(Shared);
++    }
++    return;
++  }
+ 
+   // Swap the shared elements.
+   size_t NumShared = this->size();

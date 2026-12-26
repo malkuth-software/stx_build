@@ -1,0 +1,22 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Read the live count once for a bytewise push into available storage.
+
+--- a/llvm/include/llvm/ADT/SmallVector.h
++++ b/llvm/include/llvm/ADT/SmallVector.h
+@@ -577,10 +577,12 @@
+ 
+ public:
+   void push_back(ValueParamT Elt) {
+-    if (LLVM_UNLIKELY(this->size() >= this->capacity()))
++    const size_t Count = (*this).size();
++    if (LLVM_UNLIKELY(Count >= (*this).capacity()))
+       return growAndPushBack(Elt);
+-    std::memcpy(reinterpret_cast<void *>(this->end()), &Elt, sizeof(T));
+-    this->set_size(this->size() + 1);
++    T *const Slot = (*this).begin() + Count;
++    std::memcpy(static_cast<void *>(Slot), &Elt, sizeof(T));
++    (*this).set_size(Count + 1);
+   }
+ 
+   void pop_back() { this->set_size(this->size() - 1); }

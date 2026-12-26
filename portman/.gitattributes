@@ -1,0 +1,3 @@
+# Unified diffs encode an empty context line as one space. Check new source
+# whitespace while applying the patch with git apply --whitespace=error.
+*.patch whitespace=-blank-at-eol

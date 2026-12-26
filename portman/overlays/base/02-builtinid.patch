@@ -1,0 +1,47 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Keep alias priority and classify overloads only on the ordinary builtin path.
+
+--- a/clang/lib/AST/Decl.cpp
++++ b/clang/lib/AST/Decl.cpp
+@@ -3740,23 +3740,25 @@
+ /// functions as their wrapped builtins. This shouldn't be done in general, but
+ /// it's useful in Sema to diagnose calls to wrappers based on their semantics.
+ unsigned FunctionDecl::getBuiltinID(bool ConsiderWrapperFunctions) const {
++  if (!hasAttrs())
++    return 0;
++
++  const AttrVec &Attrs = getAttrs();
+   unsigned BuiltinID = 0;
+-
+-  if (const auto *ABAA = getAttr<ArmBuiltinAliasAttr>()) {
+-    BuiltinID = ABAA->getBuiltinName()->getBuiltinID();
+-  } else if (const auto *BAA = getAttr<BuiltinAliasAttr>()) {
+-    BuiltinID = BAA->getBuiltinName()->getBuiltinID();
+-  } else if (const auto *A = getAttr<BuiltinAttr>()) {
+-    BuiltinID = A->getID();
+-  }
+-
++  if (const ArmBuiltinAliasAttr *ARM = getSpecificAttr<ArmBuiltinAliasAttr>(Attrs)) {
++    const IdentifierInfo &Name = *(*ARM).getBuiltinName();
++    BuiltinID = Name.getBuiltinID();
++  } else if (const BuiltinAliasAttr *Alias = getSpecificAttr<BuiltinAliasAttr>(Attrs)) {
++    const IdentifierInfo &Name = *(*Alias).getBuiltinName();
++    BuiltinID = Name.getBuiltinID();
++  } else if (const BuiltinAttr *Builtin = getSpecificAttr<BuiltinAttr>(Attrs)) {
++    BuiltinID = (*Builtin).getID();
++    // Only ordinary overloads lose builtin status. Aliases above retain it.
++    if (BuiltinID && !ConsiderWrapperFunctions &&
++        hasSpecificAttr<OverloadableAttr>(Attrs))
++      return 0;
++  }
+   if (!BuiltinID)
+-    return 0;
+-
+-  // If the function is marked "overloadable", it has a different mangled name
+-  // and is not the C library function.
+-  if (!ConsiderWrapperFunctions && hasAttr<OverloadableAttr>() &&
+-      (!hasAttr<ArmBuiltinAliasAttr>() && !hasAttr<BuiltinAliasAttr>()))
+     return 0;
+ 
+   if (getASTContext().getLangOpts().CPlusPlus &&

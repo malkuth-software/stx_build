@@ -1,0 +1,23 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Reuse the live count and new element for scalar emplacement.
+
+--- a/llvm/include/llvm/ADT/SmallVector.h
++++ b/llvm/include/llvm/ADT/SmallVector.h
+@@ -977,6 +977,16 @@
+   template <typename... ArgTypes> reference emplace_back(ArgTypes &&... Args) {
+     if (LLVM_UNLIKELY(this->size() >= this->capacity()))
+       return this->growAndEmplaceBack(std::forward<ArgTypes>(Args)...);
++
++    // Exclude conversions and constructors that can call back into the owner.
++    if constexpr (std::is_scalar_v<T> && !std::is_volatile_v<T> &&
++                  (std::is_scalar_v<std::remove_reference_t<ArgTypes>> && ...)) {
++      const size_t Count = (*this).size();
++      void *const Slot = (*this).begin() + Count;
++      T *const Inserted = ::new (Slot) T(std::forward<ArgTypes>(Args)...);
++      (*this).set_size(Count + 1);
++      return *Inserted;
++    }
+ 
+     ::new ((void *)this->end()) T(std::forward<ArgTypes>(Args)...);
+     this->set_size(this->size() + 1);
