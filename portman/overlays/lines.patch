@@ -1,0 +1,85 @@
+diff --git a/clang/lib/Basic/CMakeLists.txt b/clang/lib/Basic/CMakeLists.txt
+index 21851e79b9d1574e002b17f61f3c21d255110c66..e70b6ba91230c7ba480108b115790167ac304928 100644
+--- a/clang/lib/Basic/CMakeLists.txt
++++ b/clang/lib/Basic/CMakeLists.txt
+@@ -56,2 +56,21 @@ endif()
+ 
++# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++# Use the same source list for the archive and the combined Clang library.
++# Keep the kernel's C++20 dialect and STX vocabulary local to its translation unit.
++if(NOT IS_ABSOLUTE "${PORTMAN_STXLIB_ROOT}")
++  message(FATAL_ERROR "Expected an absolute PORTMAN_STXLIB_ROOT")
++endif()
++set(portman_scan "${PORTMAN_STXLIB_ROOT}/src/algorithms/portman")
++set(portman_lines "${portman_scan}/lines.cpp")
++set_property(SOURCE SourceManager.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${portman_scan}")
++set_source_files_properties("${portman_lines}" PROPERTIES
++  INCLUDE_DIRECTORIES "${PORTMAN_STXLIB_ROOT}/include"
++  SKIP_PRECOMPILE_HEADERS ON
++  SKIP_UNITY_BUILD_INCLUSION ON)
++if(MSVC)
++  set_property(SOURCE "${portman_lines}" APPEND PROPERTY COMPILE_OPTIONS "/std:c++20")
++else()
++  set_property(SOURCE "${portman_lines}" APPEND PROPERTY COMPILE_OPTIONS "-std=c++20" "-fvisibility=hidden")
++endif()
++
+ add_clang_library(clangBasic
+@@ -91,2 +110,3 @@ add_clang_library(clangBasic
+   SourceManager.cpp
++  "${portman_lines}"
+   SourceMgrAdapter.cpp
+diff --git a/clang/lib/Basic/SourceManager.cpp b/clang/lib/Basic/SourceManager.cpp
+index 5540aade05ef58aa6dccbcd40cd09a6ce7990d77..b3bc5b00490618fcb2eb3930ed9c1bc52cb0eb43 100644
+--- a/clang/lib/Basic/SourceManager.cpp
++++ b/clang/lib/Basic/SourceManager.cpp
+@@ -34,2 +34,3 @@
+ #include "llvm/Support/raw_ostream.h"
++#include "portman_lines.h"
+ #include <algorithm>
+@@ -1216,2 +1217,38 @@ static constexpr inline T likelyhasbetween(T x, unsigned char m,
+ 
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Offsets starts with the first line at zero. The caller publishes its
++// contents only on success. Keep the original scan for wider foreign spans.
++static bool appendPhysicalLines(llvm::MemoryBufferRef Buffer,
++                                llvm::SmallVectorImpl<unsigned> &Offsets) {
++  static_assert(sizeof(unsigned) == sizeof(uint32_t));
++  const size_t Bytes = Buffer.getBufferSize();
++  if (Bytes >= Offsets.max_size() || Bytes >= UINT32_MAX)
++    return false;
++  const uint32_t Length = static_cast<uint32_t>(Bytes);
++  const char *const Input = Buffer.getBufferStart();
++  uint32_t Start = 0;
++  while (Start < Length) {
++    // A line consumes at least one byte. Thus Size <= Start + 1 and even
++    // an input of only LFs fits within Bytes + 1, checked above.
++    const size_t Size = Offsets.size();
++    if (Size == Offsets.capacity())
++      Offsets.reserve(Size + 1);
++    const size_t Free = Offsets.capacity() - Size;
++    const size_t Remaining = Bytes - Start;
++    const size_t Available = std::min(Free, Remaining);
++    const size_t Slots = std::min<size_t>(4096, Available);
++    Offsets.resize_for_overwrite(Size + Slots);
++    const PortmanLineBatch Batch = portman_line_batch(
++        Input, Length, Start, Offsets.data() + Size, static_cast<uint32_t>(Slots));
++    if (Batch.consumed == 0 || Batch.consumed > Remaining ||
++        Batch.written > Slots || Batch.written > Batch.consumed) {
++      Offsets.truncate(Size);
++      return false;
++    }
++    Offsets.truncate(Size + Batch.written);
++    Start += Batch.consumed;
++  }
++  return true;
++}
++
+ LineOffsetMapping LineOffsetMapping::get(llvm::MemoryBufferRef Buffer,
+@@ -1225,2 +1262,7 @@ LineOffsetMapping LineOffsetMapping::get(llvm::MemoryBufferRef Buffer,
+   LineOffsets.push_back(0);
++  if (appendPhysicalLines(Buffer, LineOffsets)) {
++    const LineOffsetMapping Result(LineOffsets, Alloc);
++    return Result;
++  }
++  LineOffsets.truncate(1);
+ 
