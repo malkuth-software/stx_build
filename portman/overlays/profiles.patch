@@ -1,0 +1,88 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Append the two significance-ordered profile words together when both fit.
+
+--- a/llvm/include/llvm/ADT/FoldingSet.h
++++ b/llvm/include/llvm/ADT/FoldingSet.h
+@@ -213,9 +213,26 @@
+   template <typename T> void AddIntegerImpl(T I) {
+     static_assert(std::is_integral_v<T> && sizeof(T) <= sizeof(unsigned) * 2,
+                   "T must be an integer type no wider than 64 bits");
+-    Bits.push_back(static_cast<unsigned>(I));
+-    if constexpr (sizeof(unsigned) < sizeof(T))
+-      Bits.push_back(static_cast<unsigned long long>(I) >> 32);
++    const unsigned Low = static_cast<unsigned>(I);
++    if constexpr (sizeof(unsigned) < sizeof(T)) {
++      const unsigned long long Wide = static_cast<unsigned long long>(I);
++      const unsigned High = static_cast<unsigned>(Wide >> 32);
++      if constexpr (sizeof(size_t) > sizeof(unsigned)) {
++        // Preserve low word first on either host byte order. Bits stores a
++        // 32-bit count, so a pair admitted here also fits the append extent.
++        const size_t Spare = Bits.capacity() - Bits.size();
++        if (LLVM_LIKELY(Spare >= 2)) {
++          const unsigned Words[2] = {Low, High};
++          Bits.append(Words, Words + 2);
++          return;
++        }
++      }
++      // Grow at the same word as two individual additions.
++      Bits.push_back(Low);
++      Bits.push_back(High);
++    } else {
++      Bits.push_back(Low);
++    }
+   }
+ 
+ public:
+--- a/llvm/unittests/ADT/FoldingSet.cpp
++++ b/llvm/unittests/ADT/FoldingSet.cpp
+@@ -32,6 +32,49 @@
+   b.AddString(str2.c_str() + 1);
+ 
+   EXPECT_EQ(a.ComputeHash(), b.ComputeHash());
++}
++
++TEST(FoldingSetTest, PortmanProfileWords) {
++  // A fresh ID holds 32 words inline and first grows to 65. Repeat on
++  // retained storage to exercise a different capacity with the same prefix.
++  for (const unsigned Prefix : {0u, 30u, 31u, 32u, 33u, 63u, 64u, 65u, 66u}) {
++    FoldingSetNodeID Actual{};
++    FoldingSetNodeID Reference{};
++    for (unsigned Round = 0; Round != 2; ++Round) {
++      Actual.clear();
++      Reference.clear();
++      for (unsigned I = 0; I != Prefix; ++I) {
++        Actual.AddInteger(I);
++        Reference.AddInteger(I);
++      }
++      Actual.AddInteger(0x76543210fedcba98ULL);
++      Reference.AddInteger(0xfedcba98u);
++      Reference.AddInteger(0x76543210u);
++      EXPECT_EQ(Reference, Actual);
++
++      Actual.AddInteger(-1LL);
++      Reference.AddInteger(~0u);
++      Reference.AddInteger(~0u);
++      Actual.AddInteger(0x8000000000000000ULL);
++      Reference.AddInteger(0u);
++      Reference.AddInteger(0x80000000u);
++      Actual.AddInteger(-2L);
++      Reference.AddInteger(~1u);
++      if constexpr (sizeof(long) > sizeof(unsigned))
++        Reference.AddInteger(~0u);
++
++      const uintptr_t Address = reinterpret_cast<uintptr_t>(&Prefix);
++      const unsigned long long Wide = static_cast<unsigned long long>(Address);
++      Actual.AddPointer(&Prefix);
++      Reference.AddInteger(static_cast<unsigned>(Wide));
++      if constexpr (sizeof(uintptr_t) > sizeof(unsigned))
++        Reference.AddInteger(static_cast<unsigned>(Wide >> 32));
++
++      EXPECT_EQ(Reference, Actual);
++      EXPECT_EQ(Reference.ComputeHash(), Actual.ComputeHash());
++      EXPECT_EQ(Reference.computeStableHash(), Actual.computeStableHash());
++    }
++  }
+ }
+ 
+ TEST(FoldingSetTest, LongLongComparison) {
