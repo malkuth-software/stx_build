@@ -1,0 +1,2456 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+Portman changes over the STXlib child-process extension at 75a124fb.
+STXlib code retains its original license. See STXlib-LICENSE.txt.
+
+diff --git a/docs/dev/io_layer.md b/docs/dev/io_layer.md
+index 9e1a2dd34ed74aed556d97188a2263412c492bdc..1cfeb7ea307575b3bc4cb528ee3f6b1df6223b63 100644
+--- a/docs/dev/io_layer.md
++++ b/docs/dev/io_layer.md
+@@ -839,8 +839,11 @@ poller. `BlockingEdge` gives the loop two ordinary streams in its place:
+   `LoopThread::stop()` or the loop's destruction); `Loop::run` delivers the
+   far ends' `ended` events as it shuts down.
+ - Callers: MCP over `PipeReader`/`PipeWriter` (`Server::start`), the attach
+-  bridge's standard streams, and `Child::read_output`, whose captured pipe
+-  an edge reads on a loop of the call's own; the overload with a `Context`
++  bridge's standard streams, and `Child::read_output` and
++  `Child::read_outputs`. Each captured pipe is read by an edge. A separate
++  STXlib thread writes the child's input directly through the cancellable
++  host calls of that same layer. Finishing both readers cannot truncate
++  a pending input. The overload with a `Context`
+   ends the read when the context ends, so a grandchild holding the pipe
+   holds only a caller who chose none. It blocks on the read's condition
+   with the context's deadline as its timeout (none when the context has
+@@ -860,7 +863,8 @@ poller. `BlockingEdge` gives the loop two ordinary streams in its place:
+   context's waiter lock. The end is sticky and read after registering,
+   so no wake is lost (GenMC: `proofs/genmc/stxlib_context_wake.c`, with
+   the broken order that checks first). Channel sends and receives,
+-  `select_receivable` and `Child::read_output` block on their own event
++  `select_receivable`, `Child::read_output` and `Child::read_outputs` block
++  on their own event
+   plus that wake; the deadline, where a caller set one, is the wait's
+   timeout. `context_poll_interval` is no longer used.
+ 
+diff --git a/docs/modules/platform.md b/docs/modules/platform.md
+index d652450631320d728117e0600c18b894716b4d6c..7d6d8189d886d5b99d69745839531711525ea71f 100644
+--- a/docs/modules/platform.md
++++ b/docs/modules/platform.md
+@@ -44,7 +44,17 @@ kept as the foreign code.
+ - **Child processes** (`children.hpp`): a child starts from a program and an
+   argument list, never through a shell, so arguments cannot inject commands.
+   On Windows, `.bat` and `.cmd` programs are refused, since the host would
+-  reinterpret their arguments.
++  reinterpret their arguments. A request names the child's environment
++  (inherited, or exactly a list), its working directory, its standard input
++  (the null device, or bytes the parent writes), its output and error
++  (inherited, discarded, captured together, or captured apart), and whether
++  it leads a new process group or job, which `kill_group` ends whole.
++  Signal a group before waiting for its leader. A completed wait revokes
++  the group operation.
++  `read_outputs` writes the input and drains both captured pipes at once, so
++  a child that fills one pipe never stalls on the other. The program is
++  found before the spawn on every host, so a missing one is refused by
++  `start`, under emulation too.
+ - **Exit tasks** (`process.hpp`): `atexit` with a context; a task
+   registered in any module runs once.
+ - **Raw terminal** (`terminal.hpp`): the terminal's size, and raw mode for
+diff --git a/include/stxlib/children.hpp b/include/stxlib/children.hpp
+index 0a635604273b0307aa38427d5fdd5b4544ef7053..125728bcedfe593ec769897aee9bc79b365e7d17 100644
+--- a/include/stxlib/children.hpp
++++ b/include/stxlib/children.hpp
+@@ -25,13 +25,30 @@
+ //   and the host's other default places are not searched, and PATH entries
+ //   that are not absolute are skipped.
+ // - Failure to start (a missing program, no permission) is reported by
+-//   start, never by a child that exits at once with status 127 (posix_spawn
+-//   reports a failed exec to the parent on macOS and on glibc 2.24 and
+-//   later; musl's posix_spawn does too).
+-// - Every child's standard input is the null device; its output and error
+-//   are inherited, discarded or captured together through one pipe.
++//   start, never by a child that exits at once with status 127. On POSIX
++//   hosts start finds the program itself before anything starts (a name
++//   with a '/' is that file, made absolute against the parent's directory;
++//   a bare name is the first regular, executable file of that name in
++//   the parent's PATH, whatever the child's environment, an empty entry
++//   being the current directory and an unset PATH "/bin:/usr/bin", as
++//   execvp has it) and spawns that file, so a missing program is refused
++//   the same way where the spawn could not say (qemu-user emulates
++//   posix_spawn's vfork as fork); posix_spawn's own report stays the
++//   second line of defence. A program removed between the
++//   check and the start may still fail in the child with status 127.
++// - A child's standard input is the null device, or bytes the parent
++//   writes through a pipe (ChildInput); its output and error are
++//   inherited, discarded, captured together through one pipe, or captured
++//   apart through two.
++// - A child's environment is the parent's, or exactly a given list
++//   (ChildEnvironment); its working directory is the parent's or a named
++//   one; it may start leading a new process group or in a new job object
++//   (own_group), which kill_group ends whole.
+ // - No other descriptor or handle of the parent's reaches the child where
+-//   the host can say so: Windows lists the handles it passes; macOS
++//   the host can say so: Windows lists the handles it passes, and STXlib's
++//   starts make their inheritable handles and call CreateProcessW one at a
++//   time (under the environment's lock), so no child inherits a handle meant
++//   for another started concurrently; macOS
+ //   (POSIX_SPAWN_CLOEXEC_DEFAULT), glibc 2.34 and later and FreeBSD 13.1
+ //   and later (posix_spawn_file_actions_addclosefrom_np) close every
+ //   descriptor past 2. Elsewhere (musl, older C libraries) a descriptor
+@@ -45,7 +62,9 @@
+ //   it is reaped later, without blocking, by the next start or wait.
+ //
+ // Changes from stx_auxlib: a Child keeps its host state inline (no heap
+-// block), so it may be moved to and destroyed in another module; the
++// block but the copy of its input bytes, from STXlib's allocator, which
++// every module shares), so it may be moved to and destroyed in another
++// module; the
+ // children abandoned before being waited for are listed in stxlib_state, a
+ // fixed table of 256 shared by every module (a child abandoned while the
+ // table is full and nothing in it has ended is left until the process ends,
+@@ -61,11 +80,15 @@
+ // Failures (stx_auxlib's CapabilityStatus as capabilities.hpp maps it):
+ // invalid_argument with HostCode::empty_request (no program) or
+ // HostCode::invalid_value (a NUL, or on a POSIX host a surrogate that is not
+-// a byte's escape); not_found; permission_denied;
++// a byte's escape; an environment entry without a name; input bytes without
++// a capturing ChildStreams); unsupported (a working directory where the C
++// library cannot set one); not_found; permission_denied;
+ // out_of_memory or limit_exceeded (process or descriptor limits);
+ // limit_exceeded with HostCode::timed_out from wait; invalid_argument with
+ // HostCode::invalid_state for a Child that is empty, already waited for, or
+-// not capturing; limit_exceeded with HostCode::too_long from read_output;
++// not capturing (as the call needs), without a group for kill_group,
++// or starting own_group with automatic child reaping on POSIX;
++// limit_exceeded with HostCode::too_long from read_output and read_outputs;
+ // io_failure; the host's code as the foreign code.
+ 
+ #include "stxlib/buffer.hpp"
+@@ -81,9 +104,75 @@ namespace stxlib {
+ class Context;
+ 
+ enum class ChildStreams : u8 {
+-    inherit = 0, // output and error are the parent's
+-    discard = 1, // output and error go to the null device
+-    capture = 2, // output and error go to one pipe that read_output reads
++    inherit = 0,       // output and error are the parent's
++    discard = 1,       // output and error go to the null device
++    capture = 2,       // output and error go to one pipe that read_output reads
++    capture_apart = 3, // output and error go to two pipes that read_outputs reads
++};
++
++// The child's environment, a tagged choice (appendix A4): inherited, the
++// parent's as it is when the child starts (read under the environment's
++// lock, environment.hpp), or exactly the entries given and nothing else.
++class ChildEnvironment final {
++public:
++    [[nodiscard]] static constexpr ChildEnvironment inherited() noexcept {
++        const ChildEnvironment result(false, View<PathText>());
++        return result;
++    }
++    // Exactly `listed`, each "NAME=value" with a non-empty NAME (an entry
++    // whose first '=' is its first unit, or that has none, is refused with
++    // invalid_argument, HostCode::invalid_value, as a NUL is). An empty view
++    // gives the child an empty environment. Read during start only.
++    [[nodiscard]] static constexpr ChildEnvironment exactly(const View<PathText> listed) noexcept {
++        const ChildEnvironment result(true, listed);
++        return result;
++    }
++
++    [[nodiscard]] constexpr bool is_inherited() const noexcept { return !exact_; }
++    // The entries; null when inherited. Borrowed from this value.
++    [[nodiscard]] constexpr const View<PathText>* entries() const& noexcept { return exact_ ? &entries_ : nullptr; }
++    const View<PathText>* entries() const&& = delete;
++
++private:
++    constexpr ChildEnvironment(const bool exact, const View<PathText> listed) noexcept
++        : exact_(exact), entries_(listed) {}
++
++    bool exact_;
++    View<PathText> entries_;
++};
++
++// What the child reads on its standard input, a tagged choice (appendix
++// A4): the null device, or bytes given through a pipe. The bytes are
++// copied at start (into the Child, STXlib's allocator) and written to the
++// pipe by read_output or read_outputs while they read, after which the pipe
++// is closed so the child reads its end; they need a capturing ChildStreams
++// (capture or capture_apart; others are refused with invalid_argument,
++// HostCode::invalid_value). A child that stops reading early leaves the
++// rest unwritten, and the read goes on. Without that read the child reads
++// nothing, and the input's end only once the Child is released.
++class ChildInput final {
++public:
++    [[nodiscard]] static constexpr ChildInput null_device() noexcept {
++        const ChildInput result(false, View<Byte>());
++        return result;
++    }
++    // `given` (empty: the child reads the end at once). Read during start
++    // only.
++    [[nodiscard]] static constexpr ChildInput bytes(const View<Byte> given) noexcept {
++        const ChildInput result(true, given);
++        return result;
++    }
++
++    [[nodiscard]] constexpr bool is_null_device() const noexcept { return !piped_; }
++    // The bytes; null for the null device. Borrowed from this value.
++    [[nodiscard]] constexpr const View<Byte>* content() const& noexcept { return piped_ ? &content_ : nullptr; }
++    const View<Byte>* content() const&& = delete;
++
++private:
++    constexpr ChildInput(const bool piped, const View<Byte> given) noexcept : piped_(piped), content_(given) {}
++
++    bool piped_;
++    View<Byte> content_;
+ };
+ 
+ // Designated initializers name the parts: ChildRequest{.program = "ls",
+@@ -100,6 +189,29 @@ struct ChildRequest final {
+     // console (Windows), so that terminal signals and the parent's console do
+     // not reach it. For programs that outlive the parent.
+     bool detached{false};
++    ChildEnvironment environment{ChildEnvironment::inherited()};
++    // The child's working directory, a Path's text as the program's is; empty
++    // keeps the parent's. A relative program (one with a '/' that does not
++    // start with one) is named relative to the parent's directory on every
++    // host, whatever this names. POSIX: posix_spawn_file_actions_addchdir_np
++    // (glibc 2.29, macOS 10.15, FreeBSD 13.1; elsewhere unsupported);
++    // Windows: CreateProcessW's lpCurrentDirectory.
++    PathText working_directory{};
++    ChildInput input{ChildInput::null_device()};
++    // Starts the child as the leader of a new process group (POSIX:
++    // POSIX_SPAWN_SETPGROUP with group 0; a detached child leads its session
++    // and so its group already) or in a new job object (Windows: started
++    // suspended, assigned to the job, then resumed, so every process it
++    // starts begins in the job), so that kill_group ends it and every
++    // descendant that stayed in the group or job.
++    bool own_group{false};
++};
++
++// Both captured streams of a child started with ChildStreams::capture_apart,
++// each the caller's to keep.
++struct ChildOutputs final {
++    Buffer<Byte> output{};
++    Buffer<Byte> error{};
+ };
+ 
+ // How a child ended: an exit status, or (POSIX hosts) the number of the
+@@ -162,6 +274,16 @@ public:
+     [[nodiscard]] OperationResult<ChildEnd> wait(Duration timeout) noexcept;
+     // Ends the child forcibly (SIGKILL, TerminateProcess). Still wait for it.
+     [[nodiscard]] OperationStatus kill() noexcept;
++    // Ends every process of the child's group or job, the child and the
++    // descendants that stayed in it (POSIX: kill(-group, SIGKILL), a group
++    // already empty counting as ended; Windows: TerminateJobObject with exit
++    // code 1). Only while this Child still owns the uncollected leader of
++    // a group it started with own_group. A timeout leaves it available.
++    // A completed wait, including ECHILD, revokes this operation. No other
++    // waiter may reap the process or enable automatic reaping. Terminate the
++    // group before waiting, then collect the leader. A descendant that moves
++    // out of the group or job is outside this operation.
++    [[nodiscard]] OperationStatus kill_group() noexcept;
+     // The child's captured output and error, read until the child closes
+     // them. More than `limit` bytes: limit_exceeded with HostCode::too_long,
+     // after the rest is drained and discarded. Read before waiting: a child
+@@ -176,17 +298,34 @@ public:
+     // pipe open holds only a caller who chose no context. Failures also:
+     // what Loop::create, LoopThread::start and BlockingEdge::start report
+     // (the pipe is closed); io_failure when the pipe's read fails.
++    // The input bytes, when the request gave some, are written to the child
++    // while the pipe is read (ChildInput). Reading completes when the
++    // output closes and the pending input was written or the child closed
++    // its reader. An early close does not convert a normal exit to an I/O
++    // error. A bounded context interrupts both the reads and the writer.
+     [[nodiscard]] OperationResult<Buffer<Byte>> read_output(usize limit) noexcept;
+     [[nodiscard]] OperationResult<Buffer<Byte>> read_output(usize limit, const Context& context) noexcept;
++    // read_output for a child started with ChildStreams::capture_apart:
++    // writes the input bytes, if any, and drains both pipes concurrently on
++    // a loop of the call's own (one io::BlockingEdge per pipe), so a
++    // child filling one pipe need not wait on the other. The writer runs
++    // independently even if the child closes both outputs first. Each
++    // is bounded by its own limit as read_output bounds its one: more is
++    // limit_exceeded with HostCode::too_long, after both pipes are drained.
++    // Once only; HostCode::invalid_state unless started with capture_apart.
++    // The same failures and the same context rule as read_output.
++    [[nodiscard]] OperationResult<ChildOutputs> read_outputs(usize output_limit, usize error_limit) noexcept;
++    [[nodiscard]] OperationResult<ChildOutputs> read_outputs(usize output_limit, usize error_limit,
++                                                             const Context& context) noexcept;
+ 
+ private:
+     static constexpr i64 none = -1;
+ 
+     // The child's state (audit A, X3: one enum in place of a flag beside the
+     // process): empty, no process and process_ is none; running, process_
+-    // holds it; waited, it ended and was waited for, and process_ still
+-    // holds the Windows handle until release. Only start, wait, release and
+-    // the moves write it, together with process_.
++    // holds it; waited, it ended and was waited for. On Windows the process
++    // and job handles remain owned until release. A waited Child cannot
++    // signal either a process or a group.
+     enum class Phase : u8 {
+         empty = 0,
+         running = 1,
+@@ -200,6 +339,18 @@ private:
+     // The read end of the captured output pipe (descriptor or HANDLE), or -1;
+     // a resource of its own, released by read_output or release.
+     i64 output_{none};
++    // The read end of the captured error pipe (capture_apart), or -1; as
++    // output_, released by read_outputs or release.
++    i64 error_{none};
++    // The write end of the child's input pipe (ChildInput::bytes), or -1;
++    // released by the read that writes input_bytes_, or by release.
++    i64 input_{none};
++    // The input bytes, owned, written by that read.
++    Buffer<Byte> input_bytes_{};
++    // POSIX: the child's process group (its own id) when it leads one;
++    // Windows: the job object's HANDLE; -1 otherwise. The job handle is
++    // released by release; a group id is only a number.
++    i64 group_{none};
+     Phase phase_{Phase::empty};
+ };
+ 
+diff --git a/include/stxlib/prefer.hpp b/include/stxlib/prefer.hpp
+index d2ffa72924be5ea82f6028f4521691c06d00a836..b9c2050cf544b7fa55b88689b11d72ab58d05c87 100644
+--- a/include/stxlib/prefer.hpp
++++ b/include/stxlib/prefer.hpp
+@@ -168,6 +168,9 @@ using ::stxlib::ChannelNotifier;
+ using ::stxlib::ChannelStatus;
+ using ::stxlib::Child;
+ using ::stxlib::ChildEnd;
++using ::stxlib::ChildEnvironment;
++using ::stxlib::ChildInput;
++using ::stxlib::ChildOutputs;
+ using ::stxlib::ChildRequest;
+ using ::stxlib::ChildStreams;
+ using ::stxlib::CivilTime;
+diff --git a/proofs/REPORT.md b/proofs/REPORT.md
+index 5274c710af232e3de0481b60fdc2c73f9a4c18cf..d535342aab9a9000501e769b79d84ec215f21ac2 100644
+--- a/proofs/REPORT.md
++++ b/proofs/REPORT.md
+@@ -41,6 +41,7 @@ evidence, not proof.
+ | `src/core/files.cpp`, `src/hosted/*/file_*.cpp` | each operation maps host errors as files.hpp's table; write_file leaves the old content or the new, and no temporary file; read_file and list_directory refuse over-limit content | not yet proved; tested on one scratch directory per host. Atomicity of the Windows replace is the host's and is not promised (batch 2b2: Capability::atomic_replace is false there) | `tests/files_tests.cpp` |
+ | `src/core/files.cpp` (`remove_tree`) | removes the tree without following links and counts what it removed; terminates (each pass removes an entry or fails, absent concurrent writers) | not yet proved; tested on a nested tree and on a link to a file outside it | the same |
+ | `src/hosted/*/children_*.cpp` | arguments reach the child unchanged (no shell; Windows quoting for CommandLineToArgvW); start reports a missing program; abandoned children are reaped; a PathText argument reaches the child as the host spelling it stands for (POSIX: escapes become their bytes, any other surrogate is refused with invalid_value; Windows: lone surrogates become their units) | not yet proved; tested with seven argument shapes, exit codes, a signal, timeouts, four abandoned children, and the child's hex echo of one escaped POSIX argument (invalid bytes, ':' and '\'), one Windows argument with two lone surrogates, and one refused surrogate | `tests/children_tests.cpp` |
++| `src/core/children.cpp`, `src/hosted/*/children_*.cpp` (Portman R8) | exact environment, working directory, simultaneous input and independent output bounds, group lifetime before reap, post-wait refusal, concurrent starts | not proved. Assumes exclusive child ownership, no automatic reaping, cancellable host I/O and no descendant leaving the group. Fixtures exercise early close, stalled input, output-first saturation, group termination and refusal after reap. | `tests/children_tests.cpp` |
+ | `src/core/desktop.cpp` | only http, https and mailto links and absolute paths without control characters reach the helper; reveal passes a path that is not valid Unicode as the host spells it | not yet proved; tested on seven refused targets; nothing is opened in tests | the same |
+ 
+ ## stxlib::boundary, batch 2b2 (owner decision D13 a: lossless names, durability levels, atomic replace)
+diff --git a/src/core/children.cpp b/src/core/children.cpp
+index 422a011eb6afbcfb5fd7a94cafa4837d0cc7bb51..75f1d99c0a10b26e8a3536bf860d4aa7275d2db5 100644
+--- a/src/core/children.cpp
++++ b/src/core/children.cpp
+@@ -1,17 +1,22 @@
+ // The host-independent parts of child processes (include/stxlib/children.hpp):
+-// request validation, moving a Child, and the captured-output helpers both
+-// family modules use, and read_output, whose pipe an io::BlockingEdge reads. Ported from stx_auxlib's src/hosted/children_common.cpp
+-// at b6e330a.
++// request validation, moving a Child, the captured-output helpers both
++// family modules use, and the reads (read_output and read_outputs), whose
++// pipes io::BlockingEdges read. A separate writer owns the input pipe.
++// Ported from stx_auxlib's src/hosted/children_common.cpp at b6e330a.
+ 
+ #include "stxlib/children.hpp"
+ 
+ #include "core/host_failure.hpp"
+ #include "hosted/children_common.hpp"
++#include "hosted/io_blocking.hpp"
+ #include "stxlib/channels.hpp"
+ #include "stxlib/io.hpp"
+ #include "stxlib/pipes.hpp"
++#include "stxlib/require.hpp"
+ #include "stxlib/threads.hpp"
+ 
++#include <cstring>
++
+ namespace stxlib {
+ 
+ namespace children_detail {
+@@ -19,20 +24,40 @@ namespace children_detail {
+ namespace {
+ 
+ bool holds_nul(const PathText text) noexcept {
+-    for (usize index = 0; index < text.count(); ++index) {
+-        if (text.data()[index] == '\0') return true;
+-    }
+-    return false;
++    if (text.empty()) return false;
++    const bool found = std::memchr(text.data(), 0, text.count()) != nullptr;
++    return found;
++}
++
++// "NAME=value" with a non-empty name.
++bool names_a_variable(const PathText entry) noexcept {
++    if (entry.empty() || entry.data()[0] == '=') return false;
++    const bool found = std::memchr(entry.data(), '=', entry.count()) != nullptr;
++    return found;
++}
++
++bool captures(const ChildStreams streams) noexcept {
++    const bool result = streams == ChildStreams::capture || streams == ChildStreams::capture_apart;
++    return result;
+ }
+ 
+ } // namespace
+ 
+ OperationStatus check_request(const ChildRequest& request) noexcept {
+     const Operation operation = "stxlib.children.start";
++    switch (request.streams) {
++    case ChildStreams::inherit:
++    case ChildStreams::discard:
++    case ChildStreams::capture:
++    case ChildStreams::capture_apart:
++        break;
++    default:
++        return host_failure::failed(ErrorKind::invalid_argument, operation, HostCode::invalid_value);
++    }
+     if (request.program.empty()) {
+         return host_failure::failed(ErrorKind::invalid_argument, operation, HostCode::empty_request);
+     }
+-    if (holds_nul(request.program)) {
++    if (holds_nul(request.program) || holds_nul(request.working_directory)) {
+         return host_failure::failed(ErrorKind::invalid_argument, operation, HostCode::invalid_value);
+     }
+     for (usize index = 0; index < request.arguments.count(); ++index) {
+@@ -40,9 +65,30 @@ OperationStatus check_request(const ChildRequest& request) noexcept {
+             return host_failure::failed(ErrorKind::invalid_argument, operation, HostCode::invalid_value);
+         }
+     }
++    const View<PathText>* const entries = request.environment.entries();
++    if (entries != nullptr) {
++        for (usize index = 0; index < (*entries).count(); ++index) {
++            const PathText entry = (*entries)[index];
++            if (holds_nul(entry) || !names_a_variable(entry)) {
++                return host_failure::failed(ErrorKind::invalid_argument, operation, HostCode::invalid_value);
++            }
++        }
++    }
++    if (!request.input.is_null_device() && !captures(request.streams)) {
++        return host_failure::failed(ErrorKind::invalid_argument, operation, HostCode::invalid_value);
++    }
+     return OperationStatus::success();
+ }
+ 
++OperationResult<Buffer<Byte>> copy_input(const ChildRequest& request) noexcept {
++    const View<Byte>* const content = request.input.content();
++    if (content == nullptr || (*content).count() == 0) return OperationResult<Buffer<Byte>>::success(Buffer<Byte>());
++    OperationResult<Buffer<Byte>> made = Buffer<Byte>::allocate_zeroed((*content).count());
++    if (made.failed()) return made;
++    std::memcpy((*made.value()).mutable_view().data(), (*content).data(), (*content).count());
++    return made;
++}
++
+ ErrorRecord invalid_state(const Operation operation) noexcept {
+     const ErrorRecord result = host_failure::record(ErrorKind::invalid_argument, operation, HostCode::invalid_state);
+     return result;
+@@ -73,11 +119,13 @@ OperationResult<Buffer<Byte>> finish_output(Growable<Byte>& output, const bool o
+ 
+ namespace {
+ 
+-// read_output's state: the edge's input stream delivers into `output` on
+-// the loop's thread; the caller waits for the stream's end.
+-struct OutputRead final {
+-    Mutex mutex{};
+-    ConditionVariable changed{};
++// The reads' state. Each pipe's edge delivers into its PipeRead on the
++// loop's thread. The input writer and both readers publish completion
++// under the same mutex. Only the caller acts on cancellation.
++struct ReadsState;
++
++struct PipeRead final {
++    ReadsState* shared{nullptr};
+     Growable<Byte> output{};
+     usize limit{0};
+     bool over_limit{false};
+@@ -86,9 +134,22 @@ struct OutputRead final {
+     bool failed{false};
+ };
+ 
+-io::Take output_message(void* const context, const io::Message& message) noexcept {
+-    OutputRead& read = *static_cast<OutputRead*>(context);
+-    ScopedLock lock(read.mutex);
++// At most two pipes: the output (or the one captured stream) and the error.
++constexpr usize most_pipes = 2;
++
++enum class InputState : u8 { done, writing, failed };
++
++struct ReadsState final {
++    Mutex mutex{};
++    ConditionVariable changed{};
++    PipeRead reads[most_pipes]{};
++    usize count{0};
++    InputState input{InputState::done};
++};
++
++io::Take pipe_message(void* const context, const io::Message& message) noexcept {
++    PipeRead& read = *static_cast<PipeRead*>(context);
++    ScopedLock lock((*read.shared).mutex);
+     if (!read.exhausted &&
+         !children_detail::keep_output(message.bytes.data(), message.bytes.count(), read.limit, read.output,
+                                       read.over_limit)) {
+@@ -97,47 +158,249 @@ io::Take output_message(void* const context, const io::Message& message) noexcep
+     return io::Take::taken;
+ }
+ 
+-void output_ended(void* const context, const io::StreamId stream, const io::StreamEnd& end) noexcept {
++void pipe_ended(void* const context, const io::StreamId stream, const io::StreamEnd& end) noexcept {
+     static_cast<void>(stream);
+-    OutputRead& read = *static_cast<OutputRead*>(context);
++    PipeRead& read = *static_cast<PipeRead*>(context);
++    ReadsState& shared = *read.shared;
+     {
+-        ScopedLock lock(read.mutex);
++        ScopedLock lock(shared.mutex);
+         read.ended = true;
+         read.failed = end.reason() == io::StreamEnd::Reason::failed;
+     }
+-    read.changed.notify_all();
++    shared.changed.notify_all();
+ }
+ 
+-// read_output's wait: the stream's end, or its caller's context's end.
+-struct OutputWait final {
+-    const OutputRead* read;
++// The child can close both output streams and still be consuming input.
++// The writer reports completion only after its last physical write and close,
++// independently of the two output EOFs. A reader that stops early is normal.
++// The host layer provides both the interruptible write and SIGPIPE handling.
++struct InputWrite final {
++    io::blocking::Call call{};
++    ReadsState& state;
++    View<Byte> bytes{};
++};
++
++void write_input(const StopSignal&, void* const context) noexcept {
++    InputWrite& write = *static_cast<InputWrite*>(context);
++    STXLIB_EARLY_EXIT_WHOLE("The writer is the only user of its call and holds no lock");
++    const OperationStatus bound = io::blocking::bind_thread(write.call);
++    InputState final_state = bound.succeeded() ? InputState::done : InputState::failed;
++    usize sent = 0;
++    const usize count = bound.succeeded() ? write.bytes.count() : 0;
++    while (sent < count) {
++        const View<Byte> suffix(write.bytes.data() + sent, count - sent);
++        STXLIB_EARLY_EXIT_WHOLE("The preceding bytes are final and the suffix is still owned");
++        // stxc-wait: io-backend the owner interrupts this call on cancellation
++        const io::blocking::Step step = io::blocking::write(write.call, suffix);
++        if (step.kind == io::blocking::Step::Kind::ended) break;
++        if (step.kind != io::blocking::Step::Kind::bytes || step.count == 0 || step.count > suffix.count()) {
++            final_state = InputState::failed;
++            break;
++        }
++        sent += step.count;
++    }
++    STXLIB_EARLY_EXIT_WHOLE("The writer no longer uses its borrowed buffer");
++    io::blocking::close_handle(write.call);
++    {
++        ScopedLock lock(write.state.mutex);
++        write.state.input = final_state;
++    }
++    write.state.changed.notify_all();
++}
++
++// Wait for every pipe or the caller's context.
++struct ReadsWait final {
++    const ReadsState* state;
+     const Context* context;
+ };
+ 
+-bool output_done(const void* const state) noexcept {
+-    const OutputWait& wait = *static_cast<const OutputWait*>(state);
+-    const bool result = (*wait.read).ended || (*wait.context).done();
++bool all_ended(const ReadsState& state) noexcept {
++    if (state.input == InputState::writing) return false;
++    for (usize index = 0; index < state.count; ++index) {
++        if (!state.reads[index].ended) return false;
++    }
++    return true;
++}
++
++bool reads_done(const void* const waited) noexcept {
++    const ReadsWait& wait = *static_cast<const ReadsWait*>(waited);
++    const bool result = all_ended(*wait.state) || (*wait.state).input == InputState::failed || (*wait.context).done();
+     return result;
+ }
+ 
+-// The context's wake (ContextWaiter): notifies under the read's mutex, so a
+-// waiter between its look and its sleep cannot miss it.
+-void wake_output_read(void* const target) noexcept {
+-    OutputRead& read = *static_cast<OutputRead*>(target);
++// The context's wake (ContextWaiter): notifies under the state's mutex, so
++// a waiter between its look and its sleep cannot miss it.
++void wake_reads(void* const target) noexcept {
++    ReadsState& state = *static_cast<ReadsState*>(target);
+     {
+-        const ScopedLock lock(read.mutex);
++        const ScopedLock lock(state.mutex);
+     }
+-    read.changed.notify_all();
++    state.changed.notify_all();
+ }
+ 
+-} // namespace
++// Waits on `state` until `done` holds, bounded by the context's deadline
++// when it has one. Called with `lock` held.
++void wait_for(ReadsState& state, ScopedLock& lock, const WaitPredicate done, const ReadsWait& wait,
++              const Context& context) noexcept {
++    const IntervalTime deadline = context.deadline();
++    if (deadline.count_nanoseconds() == i64_max) {
++        // stxc-wait: peer the pipes' ends or the caller's context's wake end it
++        state.changed.wait(lock, done, &wait);
++    } else {
++        // stxc-wait: peer bounded by the caller's context deadline; the pipes' ends or its wake end it sooner
++        static_cast<void>(state.changed.wait_until(lock, done, &wait, deadline));
++    }
++}
++
++// Closes a handle the reads were given and could not hand to an edge.
++void close_reader(const i64 handle) noexcept {
++    if (handle != -1) static_cast<void>(PipeReader::adopt(handle));
++}
++
++OperationResult<io::BlockingEdge> start_edge(io::LoopThread& thread, const i64 pipe, PipeRead& read,
++                                             const io::StreamOptions& options) noexcept {
++    io::StreamEvents events{};
++    events.context = &read;
++    events.message = &pipe_message;
++    events.ended = &pipe_ended;
++    OperationResult<io::BlockingEdge> result =
++        io::BlockingEdge::start(thread.loop(), pipe, options, events, -1, io::StreamOptions(), io::StreamEvents());
++    return result;
++}
++
++// The loop is running before this call, including its broken-pipe policy.
++// An empty input closes immediately. The caller keeps the storage alive until
++// the writer has either completed or been interrupted and joined.
++OperationStatus exchange(PipeWriter& writer, const View<Byte> bytes, ReadsState& state,
++                         const Context& context, const Operation operation) noexcept {
++    InputWrite input{.state = state, .bytes = bytes};
++    Thread sender{};
++    const bool writes = writer.is_open() && !bytes.empty();
++    if (writes) {
++        const i64 handle = writer.release();
++        STXLIB_EARLY_EXIT_WHOLE("Ownership has left the writer and no lock is held");
++        const OperationStatus opened = io::blocking::open(input.call, handle);
++        if (opened.failed()) {
++            io::blocking::close_handle(input.call);
++            io::blocking::close(input.call);
++            return opened;
++        }
++        state.input = InputState::writing;
++        OperationResult<Thread> started = Thread::start(&write_input, &input);
++        if (started.failed()) {
++            io::blocking::close_handle(input.call);
++            io::blocking::close(input.call);
++            return OperationStatus::failure(*started.error());
++        }
++        sender = static_cast<OperationResult<Thread>&&>(started).take_value();
++    } else {
++        writer.close();
++    }
++    bool cancelled = false;
++    {
++        const ContextWaiter waiter(&context, ContextWake{&state, &wake_reads});
++        const ReadsWait wait{&state, &context};
++        ScopedLock lock(state.mutex);
++        wait_for(state, lock, &reads_done, wait, context);
++        cancelled = !all_ended(state) && state.input != InputState::failed;
++    }
++    if (writes) {
++        if (cancelled) {
++            STXLIB_EARLY_EXIT_WHOLE("The owner and writer remain alive, outside the wait lock");
++            io::blocking::cancel(input.call);
++        }
++        // stxc-wait: join writer already ended or interrupted above
++        static_cast<void>(sender.join());
++        io::blocking::close(input.call);
++    }
++    if (cancelled) return host_failure::failed(ErrorKind::interrupted, operation, HostCode::none);
++    if (state.input == InputState::failed) return host_failure::failed(ErrorKind::io_failure, operation, HostCode::none);
++    return OperationStatus::success();
++}
++
++// The one read of both entry points: reads `pipes` (one or two, owned
++// from here; their count is the view's) to their ends into state.reads on a loop of its own, one
++// io::BlockingEdge per pipe. A writer feeds the child's input pipe
++// (owned from here, -1 for none) and then closes it, so the
++// child reads its end. Every handle is closed on every path. The status is
++// interrupted when the context ended first, or the loop's or an edge's
++// failure; a pipe's own failure or exhaustion is left in state.reads.
++OperationStatus run_reads(const View<i64> pipes, const i64 input_pipe, const View<Byte> input, ReadsState& state,
++                          const Context& context, const Operation operation) noexcept {
++    PipeWriter writer = input_pipe == -1 ? PipeWriter() : PipeWriter::adopt(input_pipe);
++    const usize count = pipes.count();
++    // state.reads holds most_pipes; both callers pass one or two.
++    STXLIB_REQUIRE(count >= 1 && count <= most_pipes, "children: a read of one or two pipes");
++    state.count = count;
++    for (usize index = 0; index < count; ++index) state.reads[index].shared = &state;
++    io::LoopLimits limits{};
++    // Each blocking reader needs one stream pair.
++    limits.streams = 4;
++    limits.listeners = 0;
++    // The readers read into one lane at a time, 4 KiB.
++    limits.lanes = 4;
++    limits.lane_bytes = 4096;
++    OperationResult<io::LoopThread> started = io::LoopThread::start(limits, io::UiWake{});
++    if (started.failed()) {
++        for (usize index = 0; index < count; ++index) close_reader(pipes[index]);
++        return OperationStatus::failure(*started.error());
++    }
++    io::LoopThread thread = static_cast<OperationResult<io::LoopThread>&&>(started).take_value();
++    io::StreamOptions options{};
++    options.framing = io::Framing::bytes;
++    options.delivery = io::Delivery::in_place;
++    // The edges take ownership of the readers, including on failure.
++    OperationResult<io::BlockingEdge> first_made = start_edge(thread, pipes[0], state.reads[0], options);
++    if (first_made.failed()) {
++        if (count > 1) close_reader(pipes[1]);
++        io::Stopping stopping = thread.stop();
++        // stxc-wait: join stop then join: the loop's stop bit, set just above
++        static_cast<void>(stopping.join());
++        return OperationStatus::failure(*first_made.error());
++    }
++    io::BlockingEdge first = static_cast<OperationResult<io::BlockingEdge>&&>(first_made).take_value();
++    OperationResult<io::BlockingEdge> second_made =
++        count > 1 ? start_edge(thread, pipes[1], state.reads[1], options)
++                  : OperationResult<io::BlockingEdge>::success(io::BlockingEdge());
++    if (second_made.failed()) {
++        first.stop();
++        io::Stopping stopping = thread.stop();
++        // stxc-wait: join stop then join: the loop's stop bit, set just above
++        static_cast<void>(stopping.join());
++        return OperationStatus::failure(*second_made.error());
++    }
++    io::BlockingEdge second = static_cast<OperationResult<io::BlockingEdge>&&>(second_made).take_value();
++    const OperationStatus exchanged = exchange(writer, input, state, context, operation);
++    // Stop, then join: the edges' readers first (each closes its pipe),
++    // then the loop, whose shutdown delivers the streams' last events.
++    first.stop();
++    second.stop();
++    io::Stopping stopping = thread.stop();
++    // stxc-wait: join stop then join: the loop's stop bit, set just above
++    static_cast<void>(stopping.join());
++    return exchanged;
++}
++
++// The failure a finished read reports for one pipe, if any: io_failure for
++// a failed read, out_of_memory for exhaustion.
++OperationStatus pipe_status(const PipeRead& read, const Operation operation) noexcept {
++    if (read.failed) return host_failure::failed(ErrorKind::io_failure, operation, HostCode::none);
++    if (read.exhausted) return host_failure::failed(ErrorKind::out_of_memory, operation, HostCode::none);
++    return OperationStatus::success();
++}
+ 
++} // namespace
+ 
+ Child::~Child() { release(); }
+ 
+-Child::Child(Child&& other) noexcept : process_(other.process_), output_(other.output_), phase_(other.phase_) {
++Child::Child(Child&& other) noexcept
++    : process_(other.process_), output_(other.output_), error_(other.error_), input_(other.input_),
++      input_bytes_(static_cast<Buffer<Byte>&&>(other.input_bytes_)), group_(other.group_), phase_(other.phase_) {
+     other.process_ = none;
+     other.output_ = none;
++    other.error_ = none;
++    other.input_ = none;
++    other.group_ = none;
+     other.phase_ = Phase::empty;
+ }
+ 
+@@ -146,9 +409,16 @@ Child& Child::operator=(Child&& other) noexcept {
+     release();
+     process_ = other.process_;
+     output_ = other.output_;
++    error_ = other.error_;
++    input_ = other.input_;
++    input_bytes_ = static_cast<Buffer<Byte>&&>(other.input_bytes_);
++    group_ = other.group_;
+     phase_ = other.phase_;
+     other.process_ = none;
+     other.output_ = none;
++    other.error_ = none;
++    other.input_ = none;
++    other.group_ = none;
+     other.phase_ = Phase::empty;
+     return *this;
+ }
+@@ -162,79 +432,64 @@ OperationResult<Buffer<Byte>> Child::read_output(const usize limit) noexcept {
+ 
+ OperationResult<Buffer<Byte>> Child::read_output(const usize limit, const Context& context) noexcept {
+     const Operation operation = "stxlib.children.read_output";
+-    if (output_ == none) return OperationResult<Buffer<Byte>>::failure(children_detail::invalid_state(operation));
+-    const i64 pipe = output_;
+-    output_ = none; // let go before handing it on (AGENTS.md, rule 1)
+-    // Declared before the loop, so it outlives the loop's last event.
+-    OutputRead read;
+-    read.limit = limit;
+-    io::LoopLimits limits;
+-    limits.streams = 2; // the edge's input pair
+-    limits.listeners = 0;
+-    // The edge's reader reads into one lane at a time: 4 KiB, as the
+-    // direct read did.
+-    limits.lanes = 2;
+-    limits.lane_bytes = 4096;
+-    OperationResult<io::LoopThread> started = io::LoopThread::start(limits, io::UiWake{});
+-    if (started.failed()) {
+-        // The pipe is closed here: a PipeReader owns and closes it.
+-        static_cast<void>(PipeReader::adopt(pipe));
+-        return OperationResult<Buffer<Byte>>::failure(*started.error());
++    if (output_ == none || error_ != none) {
++        return OperationResult<Buffer<Byte>>::failure(children_detail::invalid_state(operation));
+     }
+-    io::LoopThread thread = static_cast<OperationResult<io::LoopThread>&&>(started).take_value();
+-    io::StreamOptions options;
+-    options.framing = io::Framing::bytes;
+-    options.delivery = io::Delivery::in_place;
+-    io::StreamEvents events;
+-    events.context = &read;
+-    events.message = &output_message;
+-    events.ended = &output_ended;
+-    // The edge owns the pipe from here, and closes it on failure.
+-    OperationResult<io::BlockingEdge> edge_made =
+-        io::BlockingEdge::start(thread.loop(), pipe, options, events, -1, io::StreamOptions(), io::StreamEvents());
+-    if (edge_made.failed()) {
+-        io::Stopping stopping = thread.stop();
+-        // stxc-wait: join stop then join: the loop's stop bit, set just above
+-        static_cast<void>(stopping.join());
+-        return OperationResult<Buffer<Byte>>::failure(*edge_made.error());
+-    }
+-    io::BlockingEdge edge = static_cast<OperationResult<io::BlockingEdge>&&>(edge_made).take_value();
+-    bool cancelled = false;
+-    {
+-        // Registered before the look: a cancel after it wakes the wait. The
+-        // context's deadline, if it has one, is the wait's timeout.
+-        const ContextWaiter waiter(&context, ContextWake{&read, &wake_output_read});
+-        const OutputWait wait{&read, &context};
+-        const IntervalTime deadline = context.deadline();
+-        ScopedLock lock(read.mutex);
+-        if (deadline.count_nanoseconds() == i64_max) {
+-            // stxc-wait: peer the pipe's end, or the caller's context's wake, ends it
+-            read.changed.wait(lock, &output_done, &wait);
+-        } else {
+-            // stxc-wait: peer bounded by the caller's context deadline; the pipe's end or its wake ends it sooner
+-            static_cast<void>(read.changed.wait_until(lock, &output_done, &wait, deadline));
+-        }
+-        cancelled = !read.ended;
+-    }
+-    // Stop, then join: the edge's reader first (it closes the pipe), then
+-    // the loop, whose shutdown delivers the stream's last events.
+-    edge.stop();
+-    io::Stopping stopping = thread.stop();
+-    // stxc-wait: join stop then join: the loop's stop bit, set just above
+-    static_cast<void>(stopping.join());
+-    if (cancelled) {
+-        return OperationResult<Buffer<Byte>>::failure(
+-            host_failure::record(ErrorKind::interrupted, operation, HostCode::none));
+-    }
+-    if (read.failed) {
+-        return OperationResult<Buffer<Byte>>::failure(
+-            host_failure::record(ErrorKind::io_failure, operation, HostCode::none));
++    // Let go before handing them on (AGENTS.md, rule 1).
++    const i64 pipes[1] = {output_};
++    const i64 input = input_;
++    output_ = none;
++    input_ = none;
++    const Buffer<Byte> bytes = static_cast<Buffer<Byte>&&>(input_bytes_);
++    // Declared before the loop, so it outlives the loop's last event.
++    ReadsState state;
++    state.reads[0].limit = limit;
++    const OperationStatus ran = run_reads(View<i64>(pipes), input, bytes.view(), state, context, operation);
++    if (ran.failed()) return OperationResult<Buffer<Byte>>::failure(*ran.error());
++    const OperationStatus read = pipe_status(state.reads[0], operation);
++    if (read.failed()) return OperationResult<Buffer<Byte>>::failure(*read.error());
++    OperationResult<Buffer<Byte>> result =
++        children_detail::finish_output(state.reads[0].output, state.reads[0].over_limit, operation);
++    return result;
++}
++
++OperationResult<ChildOutputs> Child::read_outputs(const usize output_limit, const usize error_limit) noexcept {
++    const Context never;
++    OperationResult<ChildOutputs> result = read_outputs(output_limit, error_limit, never);
++    return result;
++}
++
++OperationResult<ChildOutputs> Child::read_outputs(const usize output_limit, const usize error_limit,
++                                                  const Context& context) noexcept {
++    const Operation operation = "stxlib.children.read_outputs";
++    if (output_ == none || error_ == none) {
++        return OperationResult<ChildOutputs>::failure(children_detail::invalid_state(operation));
+     }
+-    if (read.exhausted) {
+-        return OperationResult<Buffer<Byte>>::failure(
+-            host_failure::record(ErrorKind::out_of_memory, operation, HostCode::none));
++    const i64 pipes[most_pipes] = {output_, error_};
++    const i64 input = input_;
++    output_ = none;
++    error_ = none;
++    input_ = none;
++    const Buffer<Byte> bytes = static_cast<Buffer<Byte>&&>(input_bytes_);
++    ReadsState state;
++    state.reads[0].limit = output_limit;
++    state.reads[1].limit = error_limit;
++    const OperationStatus ran = run_reads(View<i64>(pipes), input, bytes.view(), state, context, operation);
++    if (ran.failed()) return OperationResult<ChildOutputs>::failure(*ran.error());
++    for (usize index = 0; index < most_pipes; ++index) {
++        const OperationStatus read = pipe_status(state.reads[index], operation);
++        if (read.failed()) return OperationResult<ChildOutputs>::failure(*read.error());
+     }
+-    OperationResult<Buffer<Byte>> result = children_detail::finish_output(read.output, read.over_limit, operation);
++    OperationResult<Buffer<Byte>> output =
++        children_detail::finish_output(state.reads[0].output, state.reads[0].over_limit, operation);
++    if (output.failed()) return OperationResult<ChildOutputs>::failure(*output.error());
++    OperationResult<Buffer<Byte>> error =
++        children_detail::finish_output(state.reads[1].output, state.reads[1].over_limit, operation);
++    if (error.failed()) return OperationResult<ChildOutputs>::failure(*error.error());
++    ChildOutputs outputs;
++    outputs.output = static_cast<OperationResult<Buffer<Byte>>&&>(output).take_value();
++    outputs.error = static_cast<OperationResult<Buffer<Byte>>&&>(error).take_value();
++    OperationResult<ChildOutputs> result = OperationResult<ChildOutputs>::success(static_cast<ChildOutputs&&>(outputs));
+     return result;
+ }
+ 
+diff --git a/src/hosted/children_common.hpp b/src/hosted/children_common.hpp
+index 55658a05e0f74d72694191cf04c13274f943af6c..6784e34e3d89293da1b7fa38e7ef7e88c3a60d97 100644
+--- a/src/hosted/children_common.hpp
++++ b/src/hosted/children_common.hpp
+@@ -11,11 +11,17 @@
+ 
+ namespace stxlib::children_detail {
+ 
+-// A non-empty program, and a program and arguments without NUL (a PathText
+-// is well-formed WTF-8 already). Fails with invalid_argument and HostCode::empty_request
+-// or HostCode::invalid_value.
++// A non-empty program; a program, arguments, working directory and exact
++// environment entries without NUL (a PathText is well-formed WTF-8
++// already); each entry "NAME=value" with a non-empty NAME; input bytes only
++// with a capturing ChildStreams. Fails with invalid_argument and
++// HostCode::empty_request or HostCode::invalid_value.
+ [[nodiscard]] OperationStatus check_request(const ChildRequest& request) noexcept;
+ 
++// The request's input bytes as the Child's own buffer (STXlib's allocator);
++// empty for the null device or no bytes. Fails as Buffer::allocate_zeroed.
++[[nodiscard]] OperationResult<Buffer<Byte>> copy_input(const ChildRequest& request) noexcept;
++
+ // The record for a Child that cannot take the call: empty, already waited
+ // for, or not capturing.
+ [[nodiscard]] ErrorRecord invalid_state(Operation operation) noexcept;
+diff --git a/src/hosted/posix/children_posix.cpp b/src/hosted/posix/children_posix.cpp
+index a603326f3340122405fb8bab2f6ababc84386b75..2bb0ba8bd69b62af4d8d871199028054d05fde47 100644
+--- a/src/hosted/posix/children_posix.cpp
++++ b/src/hosted/posix/children_posix.cpp
+@@ -15,6 +15,15 @@
+ //   shared library has no direct access to environ (macOS environ(7):
+ //   "Shared libraries and bundles don't have direct access to environ";
+ //   read in the man page on macOS 26, not proved).
++// - The program's file is found before the spawn (find_program), and the
++//   spawn is posix_spawn of that file, never posix_spawnp: qemu-user
++//   emulates the vfork inside posix_spawn as a fork, so an exec that fails
++//   there can appear as a child exiting with 127.
++//   The file is also absolute, so a
++//   working directory given to the child cannot change which file runs.
++// - Standard input from bytes, output and error apart, a working directory,
++//   an exact environment and a new process group (children.hpp), after
++//   MIR.Core's os spawn (stx_build d7d0de4, src/os_posix.cpp).
+ 
+ #include "stxlib/children.hpp"
+ 
+@@ -29,11 +38,13 @@
+ 
+ #include <cerrno>
+ #include <csignal>
++#include <cstdlib>
+ #include <ctime>
+ 
+ #include <fcntl.h>
+ #include <signal.h>
+ #include <spawn.h>
++#include <sys/stat.h>
+ #include <sys/types.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+@@ -65,6 +76,19 @@
+ #define STXLIB_SPAWN_CLOSEFROM 0
+ #endif
+ 
++// The child's working directory: posix_spawn_file_actions_addchdir_np,
++// in glibc 2.29 and later, macOS 10.15 and later, FreeBSD 13.1 and later
++// and musl 1.1.24 and later (Linux without glibc is taken to be musl of that
++// age). Elsewhere (Emscripten, Haiku, older C libraries) a request that names
++// a directory is unsupported.
++#if defined(__APPLE__) || (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 29))) || \
++    (defined(__FreeBSD__) && defined(__FreeBSD_version) && __FreeBSD_version >= 1301000) ||                \
++    (defined(__linux__) && !defined(__GLIBC__) && !defined(__EMSCRIPTEN__))
++#define STXLIB_SPAWN_CHDIR 1
++#else
++#define STXLIB_SPAWN_CHDIR 0
++#endif
++
+ #if defined(__APPLE__)
+ #include <crt_externs.h>
+ #else
+@@ -190,15 +214,16 @@ public:
+ #define STXLIB_HAS_PIPE2 1
+ #endif
+ 
+-// Opens the capture pipe with both ends closing on exec (audit A, H5): the
+-// parent's ends must not leak into this or any other child (the child
+-// receives the writer through dup2, which clears the flag). With pipe2 the
+-// flag is set as the pipe is made. Without it (Apple hosts), pipe and the
+-// two fcntl calls run under the environment lock, which every STXlib spawn
+-// holds, so no STXlib child can inherit an end; a fork by foreign code in
+-// another thread between pipe and fcntl still can, and its child then holds
+-// the writer until it closes it or execs. Yields 0 or the errno.
+-int open_capture_pipe(Descriptor& reader, Descriptor& writer) noexcept {
++// Opens one of a child's pipes (input, output or error) with both ends
++// closing on exec (audit A, H5): the parent's ends must not leak into this
++// or any other child (the child receives its end through dup2, which clears
++// the flag). With pipe2 the flag is set as the pipe is made. Without it
++// (Apple hosts), pipe and the two fcntl calls run under the environment
++// lock, which every STXlib spawn holds, so no STXlib child can inherit an
++// end; a fork by foreign code in another thread between pipe and fcntl
++// still can, and its child then holds the end until it closes it or execs.
++// Yields 0 or the errno.
++int open_pipe(Descriptor& reader, Descriptor& writer) noexcept {
+     int ends[2] = {-1, -1};
+ #if defined(STXLIB_HAS_PIPE2)
+     if (::pipe2(ends, O_CLOEXEC) != 0) return errno;
+@@ -220,21 +245,39 @@ int open_capture_pipe(Descriptor& reader, Descriptor& writer) noexcept {
+ // Signals whose disposition the child resets to the default.
+ constexpr int reset_signals[] = {SIGPIPE, SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP, SIGWINCH};
+ 
+-int prepare(SpawnSetup& setup, const ChildRequest& request, const int output_writer) noexcept {
++// The child's ends of its pipes, -1 where it has none: the input pipe's
++// reader, the output pipe's writer, the error pipe's writer.
++struct ChildEnds final {
++    int input{-1};
++    int output{-1};
++    int error{-1};
++};
++
++// `directory` is the working directory's terminated host bytes, or null.
++int prepare(SpawnSetup& setup, const ChildRequest& request, const ChildEnds& ends,
++            const char* const directory) noexcept {
+     int error = posix_spawn_file_actions_init(&setup.actions);
+     if (error != 0) return error;
+     setup.actions_ready = true;
+     error = posix_spawnattr_init(&setup.attributes);
+     if (error != 0) return error;
+     setup.attributes_ready = true;
+-    error = posix_spawn_file_actions_addopen(&setup.actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
++    if (ends.input >= 0) {
++        error = posix_spawn_file_actions_adddup2(&setup.actions, ends.input, STDIN_FILENO);
++    } else {
++        error = posix_spawn_file_actions_addopen(&setup.actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
++    }
+     if (error == 0 && request.streams == ChildStreams::discard) {
+         error = posix_spawn_file_actions_addopen(&setup.actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+         if (error == 0) error = posix_spawn_file_actions_adddup2(&setup.actions, STDOUT_FILENO, STDERR_FILENO);
+     }
+     if (error == 0 && request.streams == ChildStreams::capture) {
+-        error = posix_spawn_file_actions_adddup2(&setup.actions, output_writer, STDOUT_FILENO);
+-        if (error == 0) error = posix_spawn_file_actions_adddup2(&setup.actions, output_writer, STDERR_FILENO);
++        error = posix_spawn_file_actions_adddup2(&setup.actions, ends.output, STDOUT_FILENO);
++        if (error == 0) error = posix_spawn_file_actions_adddup2(&setup.actions, ends.output, STDERR_FILENO);
++    }
++    if (error == 0 && request.streams == ChildStreams::capture_apart) {
++        error = posix_spawn_file_actions_adddup2(&setup.actions, ends.output, STDOUT_FILENO);
++        if (error == 0) error = posix_spawn_file_actions_adddup2(&setup.actions, ends.error, STDERR_FILENO);
+     }
+ #if STXLIB_SPAWN_CLOEXEC_DEFAULT
+     // Under POSIX_SPAWN_CLOEXEC_DEFAULT the parent's output and error
+@@ -248,6 +291,13 @@ int prepare(SpawnSetup& setup, const ChildRequest& request, const int output_wri
+     // After the dup2s above, so the pipe's writer (close-on-exec in any
+     // case) has already been copied to 1 and 2.
+     if (error == 0) error = posix_spawn_file_actions_addclosefrom_np(&setup.actions, STDERR_FILENO + 1);
++#endif
++#if STXLIB_SPAWN_CHDIR
++    // Last: every path the actions name before it is absolute, and the
++    // program's file is absolute (find_program).
++    if (error == 0 && directory != nullptr) error = posix_spawn_file_actions_addchdir_np(&setup.actions, directory);
++#else
++    if (error == 0 && directory != nullptr) error = ENOSYS;
+ #endif
+     if (error != 0) return error;
+     sigset_t defaults{};
+@@ -269,7 +319,12 @@ int prepare(SpawnSetup& setup, const ChildRequest& request, const int output_wri
+     // signals from reaching a detached child.
+     if (request.detached) flags = static_cast<short>(flags | POSIX_SPAWN_SETPGROUP);
+ #endif
+-    error = posix_spawnattr_setflags(&setup.attributes, flags);
++    // A new process group led by the child (group 0: its own id). A
++    // detached child leads its session, and so its group, already; setpgid
++    // on a session leader would fail.
++    if (request.own_group && !request.detached) flags = static_cast<short>(flags | POSIX_SPAWN_SETPGROUP);
++    if ((flags & POSIX_SPAWN_SETPGROUP) != 0) error = posix_spawnattr_setpgroup(&setup.attributes, 0);
++    if (error == 0) error = posix_spawnattr_setflags(&setup.attributes, flags);
+     return error;
+ }
+ 
+@@ -311,6 +366,101 @@ bool contains_slash(const PathText text) noexcept {
+     return false;
+ }
+ 
++// Whether `path` names a file exec would run: 0, or the errno exec would
++// give (ENOENT, ENOTDIR, ELOOP, ENAMETOOLONG; EACCES for a directory or
++// other non-regular file and for one without execute permission).
++int check_program_file(const char* const path) noexcept {
++    struct stat status{};
++    if (::stat(path, &status) != 0) return errno;
++    if (!S_ISREG(status.st_mode)) return EACCES;
++    if (::access(path, X_OK) != 0) return errno;
++    return 0;
++}
++
++// Appends the current directory and a '/' to `file`. False with the errno
++// in `error` when the host cannot say it or memory runs out.
++bool append_current_directory(Growable<char>& file, int& error) noexcept {
++    Growable<char> directory;
++    usize size = 256;
++    for (;;) {
++        if (!directory.resize(size)) {
++            error = ENOMEM;
++            return false;
++        }
++        if (::getcwd(directory.data(), size) != nullptr) break;
++        if (errno != ERANGE) {
++            error = errno;
++            return false;
++        }
++        if (size > usize_max / 2) {
++            error = ENOMEM;
++            return false;
++        }
++        size = size * 2;
++    }
++    usize length = 0;
++    while (length < size && directory[length] != '\0') length = length + 1;
++    if (!file.append(directory.data(), length) || !file.push('/')) {
++        error = ENOMEM;
++        return false;
++    }
++    return true;
++}
++
++// `directory` (count units, "" for the current one), a '/' and `name`,
++// made absolute and terminated, in `file`. 0 or the errno.
++int join_candidate(const char* const directory, const usize count, const char* const name, const usize name_count,
++                   Growable<char>& file) noexcept {
++    file.clear();
++    int error = 0;
++    if ((count == 0 || directory[0] != '/') && !append_current_directory(file, error)) return error;
++    if (count != 0 && (!file.append(directory, count) || !file.push('/'))) return ENOMEM;
++    if (!file.append(name, name_count) || !file.push('\0')) return ENOMEM;
++    return 0;
++}
++
++// The program's file (children.hpp), absolute and terminated, in `file`:
++// a name with a '/' is that file, made absolute against the current
++// directory; a bare name is the first entry of the parent's PATH (read under
++// the environment's lock; unset is "/bin:/usr/bin"; an empty entry is the
++// current directory) holding a regular, executable file of that name. 0,
++// or the errno exec would give: EACCES when a file was found but none could
++// run, ENOENT when none was found.
++int find_program(const char* const name, const usize count, const bool has_slash, Growable<char>& file) noexcept {
++    if (has_slash) {
++        file.clear();
++        int error = 0;
++        if (name[0] != '/' && !append_current_directory(file, error)) return error;
++        if (!file.append(name, count) || !file.push('\0')) return ENOMEM;
++        const int result = check_program_file(file.data());
++        return result;
++    }
++    Growable<char> search;
++    {
++        state::ProcessState& process = state::current_process();
++        const spin::Guard lock(process.environment_lock);
++        const char* const listed = std::getenv("PATH");
++        const char* const path = listed == nullptr ? "/bin:/usr/bin" : listed;
++        usize length = 0;
++        while (path[length] != '\0') length = length + 1;
++        if (!search.append(path, length)) return ENOMEM;
++    }
++    bool denied = false;
++    usize start = 0;
++    while (start <= search.count()) {
++        usize stop = start;
++        while (stop < search.count() && search[stop] != ':') stop = stop + 1;
++        const int joined = join_candidate(search.data() + start, stop - start, name, count, file);
++        if (joined != 0) return joined;
++        const int checked = check_program_file(file.data());
++        if (checked == 0) return 0;
++        if (checked == EACCES) denied = true;
++        start = stop + 1;
++    }
++    file.clear();
++    return denied ? EACCES : ENOENT;
++}
++
+ // Sleeps for `interval` (at least 0), retrying interrupted sleeps.
+ void sleep_retrying(const Duration interval) noexcept {
+     const i64 nanoseconds = interval.count_nanoseconds() < 0 ? 0 : interval.count_nanoseconds();
+@@ -321,13 +471,43 @@ void sleep_retrying(const Duration interval) noexcept {
+     }
+ }
+ 
++// Appends each text's host bytes, terminated, to `strings`, its start to
++// `starts`; then the pointers into `strings` (made after the last append,
++// which may move it) and a null to `pointers`.
++Appended terminated_list(const PathText* const texts, const usize count, Growable<char>& strings,
++                         Growable<usize>& starts, Growable<char*>& pointers) noexcept {
++    for (usize index = 0; index < count; ++index) {
++        if (!starts.push(strings.count())) return Appended::exhausted;
++        const Appended appended = append_host_bytes(texts[index], strings);
++        if (appended != Appended::ok) return appended;
++        if (!strings.push('\0')) return Appended::exhausted;
++    }
++    for (usize index = 0; index < starts.count(); ++index) {
++        if (!pointers.push(strings.data() + starts[index])) return Appended::exhausted;
++    }
++    if (!pointers.push(nullptr)) return Appended::exhausted;
++    return Appended::ok;
++}
++
++void close_descriptor(const i64 descriptor) noexcept {
++    if (descriptor != -1) (void)::close(static_cast<int>(descriptor));
++}
++
+ } // namespace
+ 
+ void Child::release() noexcept {
+     // Lets go of each handle before closing or reaping it (AGENTS.md, rule 1).
+     const i64 output = output_;
++    const i64 error = error_;
++    const i64 input = input_;
+     output_ = none;
+-    if (output != none) (void)::close(static_cast<int>(output));
++    error_ = none;
++    input_ = none;
++    group_ = none;
++    input_bytes_ = Buffer<Byte>();
++    close_descriptor(output);
++    close_descriptor(error);
++    close_descriptor(input);
+     const i64 process = process_;
+     const Phase phase = phase_;
+     process_ = none;
+@@ -335,45 +515,94 @@ void Child::release() noexcept {
+     if (phase != Phase::running) return;
+     // A child that has ended is reaped now; a running one is listed.
+     int status = 0;
+-    if (::waitpid(child_pid(process), &status, WNOHANG) != 0) return;
+-    abandon(process);
++    pid_t reaped = -1;
++    do {
++        reaped = ::waitpid(child_pid(process), &status, WNOHANG);
++    } while (reaped < 0 && errno == EINTR);
++    if (reaped == 0) abandon(process);
+ }
+ 
+ OperationResult<Child> Child::start(const ChildRequest& request) noexcept {
+     const Operation operation = "stxlib.children.start";
+     const OperationStatus checked = children_detail::check_request(request);
+     if (checked.failed()) return OperationResult<Child>::failure(*checked.error());
++    if (request.own_group) {
++        // A zombie leader reserves its group number until this owner waits.
++        // Refuse a disposition that gives the number away behind our back.
++        struct sigaction disposition {};
++        if (::sigaction(SIGCHLD, nullptr, &disposition) != 0) {
++            return OperationResult<Child>::failure(record_of_errno(errno, operation));
++        }
++        if (disposition.sa_handler == SIG_IGN || (disposition.sa_flags & SA_NOCLDWAIT) != 0) {
++            return OperationResult<Child>::failure(children_detail::invalid_state(operation));
++        }
++    }
+     reap_abandoned();
+-    // The program and arguments as NUL-terminated strings in one buffer,
+-    // then the argv pointers into it (made after the last append, which may
+-    // move the buffer).
+-    // Each string is its host bytes (append_host_bytes).
+-    Growable<char> strings;
+-    Growable<usize> starts;
+     const ErrorRecord exhausted = host_failure::record(ErrorKind::out_of_memory, operation, HostCode::none);
+     const ErrorRecord unrepresentable =
+         host_failure::record(ErrorKind::invalid_argument, operation, HostCode::invalid_value);
+-    for (usize index = 0; index <= request.arguments.count(); ++index) {
+-        const PathText text = index == 0 ? request.program : request.arguments[index - 1];
+-        if (!starts.push(strings.count())) return OperationResult<Child>::failure(exhausted);
+-        const Appended appended = append_host_bytes(text, strings);
+-        if (appended == Appended::unrepresentable) return OperationResult<Child>::failure(unrepresentable);
+-        if (appended != Appended::ok || !strings.push('\0')) return OperationResult<Child>::failure(exhausted);
++    // The program and arguments as NUL-terminated strings in one buffer,
++    // then the argv pointers into it. Each string is its host bytes
++    // (append_host_bytes).
++    Growable<PathText> words;
++    if (!words.push(request.program)) return OperationResult<Child>::failure(exhausted);
++    for (usize index = 0; index < request.arguments.count(); ++index) {
++        if (!words.push(request.arguments[index])) return OperationResult<Child>::failure(exhausted);
+     }
++    Growable<char> strings;
++    Growable<usize> starts;
+     Growable<char*> argv;
+-    for (usize index = 0; index < starts.count(); ++index) {
+-        if (!argv.push(strings.data() + starts[index])) return OperationResult<Child>::failure(exhausted);
++    const Appended listed = terminated_list(words.data(), words.count(), strings, starts, argv);
++    if (listed == Appended::unrepresentable) return OperationResult<Child>::failure(unrepresentable);
++    if (listed != Appended::ok) return OperationResult<Child>::failure(exhausted);
++    // The exact environment, the same way; inherited, it is read at the spawn.
++    Growable<char> environment_strings;
++    Growable<usize> environment_starts;
++    Growable<char*> environment;
++    const View<PathText>* const entries = request.environment.entries();
++    if (entries != nullptr) {
++        const Appended made = terminated_list((*entries).data(), (*entries).count(), environment_strings,
++                                              environment_starts, environment);
++        if (made == Appended::unrepresentable) return OperationResult<Child>::failure(unrepresentable);
++        if (made != Appended::ok) return OperationResult<Child>::failure(exhausted);
+     }
+-    if (!argv.push(nullptr)) return OperationResult<Child>::failure(exhausted);
+-
+-    Descriptor reader;
+-    Descriptor writer;
+-    if (request.streams == ChildStreams::capture) {
+-        const int opened = open_capture_pipe(reader, writer);
+-        if (opened != 0) return OperationResult<Child>::failure(record_of_errno(opened, operation));
++    Growable<char> directory;
++    if (!request.working_directory.empty()) {
++        const Appended made = append_host_bytes(request.working_directory, directory);
++        if (made == Appended::unrepresentable) return OperationResult<Child>::failure(unrepresentable);
++        if (made != Appended::ok || !directory.push('\0')) return OperationResult<Child>::failure(exhausted);
+     }
++#if !STXLIB_SPAWN_CHDIR
++    if (!request.working_directory.empty()) {
++        return OperationResult<Child>::failure(
++            host_failure::record(ErrorKind::unsupported, operation, HostCode::none));
++    }
++#endif
++    // The program's file, found before anything starts (file comment).
++    Growable<char> program_file;
++    const usize program_count = starts.count() > 1 ? starts[1] - 1 : strings.count() - 1;
++    const int found = find_program(argv[0], program_count, contains_slash(request.program), program_file);
++    if (found != 0) return OperationResult<Child>::failure(record_of_errno(found, operation));
++    // The input bytes are the Child's own from here (children.hpp).
++    OperationResult<Buffer<Byte>> input_copy = children_detail::copy_input(request);
++    if (input_copy.failed()) return OperationResult<Child>::failure(*input_copy.error());
++
++    Descriptor input_reader;
++    Descriptor input_writer;
++    Descriptor output_reader;
++    Descriptor output_writer;
++    Descriptor error_reader;
++    Descriptor error_writer;
++    int opened = 0;
++    if (!request.input.is_null_device()) opened = open_pipe(input_reader, input_writer);
++    if (opened == 0 && (request.streams == ChildStreams::capture || request.streams == ChildStreams::capture_apart)) {
++        opened = open_pipe(output_reader, output_writer);
++    }
++    if (opened == 0 && request.streams == ChildStreams::capture_apart) opened = open_pipe(error_reader, error_writer);
++    if (opened != 0) return OperationResult<Child>::failure(record_of_errno(opened, operation));
+     SpawnSetup setup;
+-    const int prepared = prepare(setup, request, writer.value);
++    const ChildEnds ends{.input = input_reader.value, .output = output_writer.value, .error = error_writer.value};
++    const int prepared = prepare(setup, request, ends, directory.empty() ? nullptr : directory.data());
+     if (prepared != 0) return OperationResult<Child>::failure(record_of_errno(prepared, operation));
+ 
+     pid_t pid = -1;
+@@ -383,18 +612,25 @@ OperationResult<Child> Child::start(const ChildRequest& request) noexcept {
+         // POSIX lets posix_spawn be a cancellation point (audit E, 4.2).
+         const detail::CancellationHold no_cancel;
+         const spin::Guard lock(process.environment_lock);
+-        char* const* const environment = environment_block();
+-        if (contains_slash(request.program)) {
+-            error = posix_spawn(&pid, argv[0], &setup.actions, &setup.attributes, argv.data(), environment);
+-        } else {
+-            error = posix_spawnp(&pid, argv[0], &setup.actions, &setup.attributes, argv.data(), environment);
+-        }
++        char* const* const passed = entries != nullptr ? environment.data() : environment_block();
++        // The found file, never posix_spawnp (file comment); argv[0] stays
++        // the program as given.
++        error = posix_spawn(&pid, program_file.data(), &setup.actions, &setup.attributes, argv.data(), passed);
+     }
+     if (error != 0) return OperationResult<Child>::failure(record_of_errno(error, operation));
++    // The child's ends are closed as the Descriptors go out of scope, so the
++    // parent's reads see the child's end and the child sees the input's.
+     Child child;
+     child.process_ = static_cast<i64>(pid);
+     child.phase_ = Phase::running;
+-    child.output_ = request.streams == ChildStreams::capture ? static_cast<i64>(reader.release()) : none;
++    const bool captures = request.streams == ChildStreams::capture || request.streams == ChildStreams::capture_apart;
++    child.output_ = captures ? static_cast<i64>(output_reader.release()) : none;
++    child.error_ = request.streams == ChildStreams::capture_apart ? static_cast<i64>(error_reader.release()) : none;
++    child.input_ = request.input.is_null_device() ? none : static_cast<i64>(input_writer.release());
++    child.input_bytes_ = static_cast<OperationResult<Buffer<Byte>>&&>(input_copy).take_value();
++    // The child leads its own group when asked, and when detached (its own
++    // session); kill_group is admitted only with own_group (children.hpp).
++    child.group_ = request.own_group ? static_cast<i64>(pid) : none;
+     OperationResult<Child> result = OperationResult<Child>::success(static_cast<Child&&>(child));
+     return result;
+ }
+@@ -416,10 +652,14 @@ OperationResult<ChildEnd> Child::wait(const Duration timeout) noexcept {
+             // already name another process. The Child leaves the running
+             // phase, its end unknown, so kill can never signal that id
+             // (A-stxlib-hosted-01-F5).
+-            if (error == ECHILD) phase_ = Phase::waited;
++            if (error == ECHILD) {
++                group_ = none;
++                phase_ = Phase::waited;
++            }
+             return OperationResult<ChildEnd>::failure(record_of_errno(error, operation));
+         }
+         if (reaped == child_pid(process_)) {
++            group_ = none;
+             phase_ = Phase::waited;
+             if (WIFSIGNALED(status)) {
+                 return OperationResult<ChildEnd>::success(ChildEnd::signalled(static_cast<u32>(WTERMSIG(status))));
+@@ -444,8 +684,21 @@ OperationStatus Child::kill() noexcept {
+     return OperationStatus::success();
+ }
+ 
+-// Child::read_output is the families' shared part (core/children.cpp): the
+-// read end goes to an io::BlockingEdge.
++OperationStatus Child::kill_group() noexcept {
++    const Operation operation = "stxlib.children.kill_group";
++    if (phase_ != Phase::running || group_ == none) {
++        return OperationStatus::failure(children_detail::invalid_state(operation));
++    }
++    // The whole group; ESRCH: it is empty, every process of it has ended.
++    // The owner still holds the unreaped leader. A completed wait would
++    // leave only a number that another group could acquire.
++    if (::kill(-child_pid(group_), SIGKILL) != 0 && errno != ESRCH) {
++        return OperationStatus::failure(record_of_errno(errno, operation));
++    }
++    return OperationStatus::success();
++}
+ 
++// Child::read_output and Child::read_outputs are the families' shared part
++// (core/children.cpp). It owns the pipe readers and the input writer.
+ 
+ } // namespace stxlib
+diff --git a/src/hosted/windows/children_windows.cpp b/src/hosted/windows/children_windows.cpp
+index 4d82ab3785fadd138fbc48b439015a428e29e70c..243221c3417a7fb2256fd0caf32cce5f37e84a5d 100644
+--- a/src/hosted/windows/children_windows.cpp
++++ b/src/hosted/windows/children_windows.cpp
+@@ -32,14 +32,28 @@
+ // Changes from stx_auxlib: the child state is inline in Child (no heap
+ // block, so no child is terminated for want of memory after it started);
+ // the command line and attribute list are Growable buffers.
++//
++// The inheritance window (children.hpp). Every handle a start makes is made
++// not inheritable; its child's handles are made inheritable, CreateProcessW
++// runs and they are made not inheritable again, all under the environment's
++// lock, so no child of a concurrent STXlib start inherits a handle meant
++// for another, and the inherited environment does not change mid-start.
++// Foreign code that calls
++// CreateProcessW inheriting every inheritable handle, without a handle
++// list, can still meet that short window: the lock is STXlib's.
++// A new job (ChildRequest::own_group) is joined while the child is
++// suspended, after MIR.Core's os spawn (stx_build d7d0de4,
++// src/os_windows.cpp).
+ 
+ #include "stxlib/children.hpp"
+ 
+ #include "core/growable.hpp"
+ #include "core/host_failure.hpp"
++#include "core/spin_lock.hpp"
+ #include "core/wtf8.hpp"
+ #include "hosted/children_common.hpp"
+ #include "hosted/windows/utf16.hpp"
++#include "state/state.hpp"
+ 
+ #include <cstdint>
+ 
+@@ -298,16 +312,121 @@ public:
+     bool ready{false};
+ };
+ 
++// The name part of an environment entry: the units before its first '=',
++// past the first unit (a name may start with '=' on Windows, as the
++// per-drive "=C:" entries do; check_request admits only names that do not).
++usize name_length(const wchar_t* const entry, const usize count) noexcept {
++    for (usize index = 1; index < count; ++index) {
++        if (entry[index] == L'=') return index;
++    }
++    return count;
++}
++
++// Whether entry `left` sorts before entry `right` by name, case ignored, in
++// ordinal (Unicode, not locale) order, as CreateProcessW's block wants
++// (Microsoft's "Changing Environment Variables" page asks for the block
++// sorted by name, case ignored, in Unicode order without regard to locale;
++// from the published page, not re-read).
++bool sorts_before(const Growable<wchar_t>& units, const usize left_start, const usize left_count,
++                  const usize right_start, const usize right_count) noexcept {
++    const usize left_name = name_length(units.data() + left_start, left_count);
++    const usize right_name = name_length(units.data() + right_start, right_count);
++    const int order = CompareStringOrdinal(units.data() + left_start, static_cast<int>(left_name),
++                                           units.data() + right_start, static_cast<int>(right_name), TRUE);
++    const bool result = order == CSTR_LESS_THAN;
++    return result;
++}
++
++// The exact environment as CreateProcessW's Unicode block: each entry
++// terminated, sorted by name (sorts_before), then one more terminator; an
++// empty list is two terminators. False when memory runs out.
++bool environment_block_of(const View<PathText> entries, Growable<wchar_t>& block) noexcept {
++    Growable<wchar_t> units;
++    Growable<usize> starts;
++    Growable<usize> counts;
++    for (usize index = 0; index < entries.count(); ++index) {
++        const usize start = units.count();
++        if (!wtf8::to_utf16(entries[index].data(), entries[index].count(), units)) return false;
++        if (!starts.push(start) || !counts.push(units.count() - start)) return false;
++    }
++    // Insertion sort of the entries' indices: lists are short, and stable,
++    // so an exact duplicate name keeps the caller's order.
++    Growable<usize> order;
++    for (usize index = 0; index < starts.count(); ++index) {
++        if (!order.push(index)) return false;
++        usize place = index;
++        while (place > 0 && sorts_before(units, starts[order[place]], counts[order[place]], starts[order[place - 1]],
++                                         counts[order[place - 1]])) {
++            const usize moved = order[place - 1];
++            order[place - 1] = order[place];
++            order[place] = moved;
++            place = place - 1;
++        }
++    }
++    block.clear();
++    for (usize index = 0; index < order.count(); ++index) {
++        const usize entry = order[index];
++        if (!block.append(units.data() + starts[entry], counts[entry]) || !block.push(L'\0')) return false;
++    }
++    if (block.empty() && !block.push(L'\0')) return false;
++    const bool result = block.push(L'\0');
++    return result;
++}
++
++// Makes the listed handles inheritable, or not again. Only under the
++// environment's lock (Child::start): the window in which a handle of this
++// start is inheritable is the window in which this start's CreateProcessW
++// runs and no other STXlib start's does.
++bool set_inheritable(const HANDLE* const handles, const usize count, const bool inheritable) noexcept {
++    bool result = true;
++    for (usize index = 0; index < count; ++index) {
++        if (!SetHandleInformation(handles[index], HANDLE_FLAG_INHERIT, inheritable ? HANDLE_FLAG_INHERIT : 0)) {
++            result = false;
++        }
++    }
++    return result;
++}
++
++// Opens the null device, not inheritable (set_inheritable makes it so for
++// the spawn).
++HANDLE open_null_device(const DWORD access) noexcept {
++    const HANDLE result =
++        CreateFileW(L"NUL", access, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
++    return result;
++}
++
++// Adds `handle` to the inherited list unless it is null, invalid or listed.
++void list_handle(HANDLE* const handles, usize& count, const HANDLE handle) noexcept {
++    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) return;
++    for (usize index = 0; index < count; ++index) {
++        if (handles[index] == handle) return;
++    }
++    handles[count] = handle;
++    count = count + 1;
++}
++
+ } // namespace
+ 
+ void Child::release() noexcept {
+     // Lets go of each handle before closing it (AGENTS.md, rule 1).
+     const i64 output = output_;
++    const i64 error = error_;
++    const i64 input = input_;
++    const i64 group = group_;
+     const i64 process = process_;
+     output_ = none;
++    error_ = none;
++    input_ = none;
++    group_ = none;
+     process_ = none;
+     phase_ = Phase::empty;
++    input_bytes_ = Buffer<Byte>();
+     if (output != none) (void)CloseHandle(handle_of(output));
++    if (error != none) (void)CloseHandle(handle_of(error));
++    if (input != none) (void)CloseHandle(handle_of(input));
++    // Closing the job handle ends no process: the job has no kill-on-close
++    // limit, so its processes run on as a Child's do.
++    if (group != none) (void)CloseHandle(handle_of(group));
+     if (process != none) (void)CloseHandle(handle_of(process));
+ }
+ 
+@@ -324,45 +443,83 @@ OperationResult<Child> Child::start(const ChildRequest& request) noexcept {
+         return OperationResult<Child>::failure(host_failure::record(ErrorKind::invalid_argument, operation,
+                                                                     HostCode::invalid_value));
+     }
+-
+-    SECURITY_ATTRIBUTES inheritable{};
+-    inheritable.nLength = sizeof inheritable;
+-    inheritable.bInheritHandle = TRUE;
+-    OwnedHandle null_input;
+-    null_input.value = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable,
+-                                   OPEN_EXISTING, 0, nullptr);
+-    if (null_input.value == INVALID_HANDLE_VALUE) return OperationResult<Child>::failure(last_error(operation));
++    const View<PathText>* const entries = request.environment.entries();
++    // CompareStringOrdinal takes signed int lengths. Each decoded UTF-16
++    // word has no more units than its encoded byte count.
++    if (entries != nullptr) {
++        constexpr usize maximum_name_units = 0x7fffffffU;
++        for (usize index = 0; index < (*entries).count(); ++index) {
++            if ((*entries)[index].count() > maximum_name_units) {
++                return OperationResult<Child>::failure(
++                    host_failure::record(ErrorKind::limit_exceeded, operation, HostCode::too_long));
++            }
++        }
++    }
++    Growable<wchar_t> environment;
++    if (entries != nullptr && !environment_block_of(*entries, environment)) {
++        return OperationResult<Child>::failure(exhausted);
++    }
++    Growable<wchar_t> directory;
++    if (!request.working_directory.empty()) {
++        if (!wtf8::to_utf16(request.working_directory.data(), request.working_directory.count(), directory) ||
++            !utf16::terminate(directory)) {
++            return OperationResult<Child>::failure(exhausted);
++        }
++    }
++    OperationResult<Buffer<Byte>> input_copy = children_detail::copy_input(request);
++    if (input_copy.failed()) return OperationResult<Child>::failure(*input_copy.error());
++
++    // Every handle is made not inheritable; the child's are made inheritable
++    // only for the spawn, under the lock (set_inheritable).
++    OwnedHandle input_reader;
++    OwnedHandle input_writer;
++    if (request.input.is_null_device()) {
++        input_reader.value = open_null_device(GENERIC_READ);
++        if (input_reader.value == INVALID_HANDLE_VALUE) return OperationResult<Child>::failure(last_error(operation));
++    } else {
++        HANDLE reader = nullptr;
++        HANDLE writer = nullptr;
++        if (!CreatePipe(&reader, &writer, nullptr, 0)) return OperationResult<Child>::failure(last_error(operation));
++        input_reader.value = reader;
++        input_writer.value = writer;
++    }
+     OwnedHandle output_reader;
+     OwnedHandle output_writer;
+-    if (request.streams == ChildStreams::capture) {
++    OwnedHandle error_reader;
++    OwnedHandle error_writer;
++    if (request.streams == ChildStreams::capture || request.streams == ChildStreams::capture_apart) {
+         HANDLE reader = nullptr;
+         HANDLE writer = nullptr;
+-        if (!CreatePipe(&reader, &writer, &inheritable,
+-                        0)) return OperationResult<Child>::failure(last_error(operation));
++        if (!CreatePipe(&reader, &writer, nullptr, 0)) return OperationResult<Child>::failure(last_error(operation));
+         output_reader.value = reader;
+         output_writer.value = writer;
+-        (void)SetHandleInformation(reader, HANDLE_FLAG_INHERIT, 0);
+     } else if (request.streams == ChildStreams::discard) {
+-        output_writer.value = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable,
+-                                          OPEN_EXISTING, 0, nullptr);
++        output_writer.value = open_null_device(GENERIC_WRITE);
+         if (output_writer.value == INVALID_HANDLE_VALUE) return OperationResult<Child>::failure(last_error(operation));
+     }
++    if (request.streams == ChildStreams::capture_apart) {
++        HANDLE reader = nullptr;
++        HANDLE writer = nullptr;
++        if (!CreatePipe(&reader, &writer, nullptr, 0)) return OperationResult<Child>::failure(last_error(operation));
++        error_reader.value = reader;
++        error_writer.value = writer;
++    }
+     STARTUPINFOEXW startup{};
+     startup.StartupInfo.cb = sizeof startup;
+     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+-    startup.StartupInfo.hStdInput = null_input.value;
++    startup.StartupInfo.hStdInput = input_reader.value;
+     const bool inherit = request.streams == ChildStreams::inherit;
+     // Inherit mode (A-stxlib-hosted-01-F3). With PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+     // only the listed handles are inherited (Microsoft's
+     // UpdateProcThreadAttribute page), so the parent's output and error are
+-    // duplicated as inheritable and listed, as Python's subprocess and Go's
+-    // os/exec do; the duplicates are closed when start returns, the child
+-    // having its own. A missing or unduplicable standard handle is passed
+-    // as it is and not listed (the child then has none, as before).
++    // duplicated and listed, as Python's subprocess and Go's os/exec do; the
++    // duplicates are closed when start returns, the child having its own. A
++    // missing or unduplicable standard handle is passed as it is and not
++    // listed (the child then has none, as before).
+     OwnedHandle inherited_output;
+     OwnedHandle inherited_error;
+     HANDLE child_output = output_writer.value;
+-    HANDLE child_error = output_writer.value;
++    HANDLE child_error = request.streams == ChildStreams::capture_apart ? error_writer.value : output_writer.value;
+     if (inherit) {
+         const HANDLE own_output = GetStdHandle(STD_OUTPUT_HANDLE);
+         const HANDLE own_error = GetStdHandle(STD_ERROR_HANDLE);
+@@ -371,14 +528,14 @@ OperationResult<Child> Child::start(const ChildRequest& request) noexcept {
+         const HANDLE self = GetCurrentProcess();
+         HANDLE duplicate = nullptr;
+         if (own_output != nullptr && own_output != INVALID_HANDLE_VALUE &&
+-            DuplicateHandle(self, own_output, self, &duplicate, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
++            DuplicateHandle(self, own_output, self, &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+             inherited_output.value = duplicate;
+             child_output = duplicate;
+         }
+         if (own_error == own_output) {
+             child_error = child_output;
+         } else if (own_error != nullptr && own_error != INVALID_HANDLE_VALUE &&
+-                   DuplicateHandle(self, own_error, self, &duplicate, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
++                   DuplicateHandle(self, own_error, self, &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+             inherited_error.value = duplicate;
+             child_error = duplicate;
+         }
+@@ -386,21 +543,16 @@ OperationResult<Child> Child::start(const ChildRequest& request) noexcept {
+     startup.StartupInfo.hStdOutput = child_output;
+     startup.StartupInfo.hStdError = child_error;
+     // Restrict inheritance to the child's own standard handles, each listed
+-    // once.
+-    HANDLE handles[3] = {null_input.value, nullptr, nullptr};
+-    usize handle_count = 1;
++    // once; in inherit mode only the duplicates are listed.
++    HANDLE handles[3] = {nullptr, nullptr, nullptr};
++    usize handle_count = 0;
++    list_handle(handles, handle_count, input_reader.value);
+     if (!inherit) {
+-        handles[handle_count] = output_writer.value;
+-        handle_count = handle_count + 1;
++        list_handle(handles, handle_count, child_output);
++        list_handle(handles, handle_count, child_error);
+     } else {
+-        if (inherited_output.value != nullptr) {
+-            handles[handle_count] = inherited_output.value;
+-            handle_count = handle_count + 1;
+-        }
+-        if (inherited_error.value != nullptr) {
+-            handles[handle_count] = inherited_error.value;
+-            handle_count = handle_count + 1;
+-        }
++        list_handle(handles, handle_count, inherited_output.value);
++        list_handle(handles, handle_count, inherited_error.value);
+     }
+     AttributeList attributes;
+     SIZE_T list_bytes = 0;
+@@ -424,20 +576,63 @@ OperationResult<Child> Child::start(const ChildRequest& request) noexcept {
+         }
+     }
+     if (!utf16::terminate(command_line)) return OperationResult<Child>::failure(exhausted);
++    // A new job (own_group): made first, so a failure starts nothing; the
++    // child starts suspended, joins it, and only then runs, so every process
++    // it starts begins in the job.
++    OwnedHandle job;
++    if (request.own_group) {
++        job.value = CreateJobObjectW(nullptr, nullptr);
++        if (job.value == nullptr) return OperationResult<Child>::failure(last_error(operation));
++    }
+     DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+     if (request.detached) flags = flags | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
++    if (request.own_group) flags = flags | CREATE_SUSPENDED;
+     PROCESS_INFORMATION information{};
+-    // The resolved absolute name, so CreateProcessW searches nothing (the
+-    // file comment); the command line still begins with the program as given.
+-    if (!CreateProcessW(application.data(), command_line.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr,
+-                        &startup.StartupInfo, &information)) {
+-        return OperationResult<Child>::failure(last_error(operation));
++    bool created = false;
++    DWORD create_error = ERROR_SUCCESS;
++    {
++        // The inheritance window, serialized (children.hpp): only here are
++        // this start's handles inheritable, and no other STXlib start (and no
++        // change of the inherited environment, environment.cpp) runs inside
++        // it.
++        state::ProcessState& process = state::current_process();
++        const spin::Guard lock(process.environment_lock);
++        if (!set_inheritable(handles, handle_count, true)) {
++            create_error = GetLastError();
++        } else {
++            // The resolved absolute name, so CreateProcessW searches nothing
++            // (the file comment); the command line still begins with the
++            // program as given.
++            created = CreateProcessW(application.data(), command_line.data(), nullptr, nullptr, TRUE, flags,
++                                     entries != nullptr ? environment.data() : nullptr,
++                                     directory.empty() ? nullptr : directory.data(), &startup.StartupInfo,
++                                     &information) != 0;
++            if (!created) create_error = GetLastError();
++        }
++        static_cast<void>(set_inheritable(handles, handle_count, false));
++    }
++    if (!created) return OperationResult<Child>::failure(record_of_error(create_error, operation));
++    if (request.own_group) {
++        if (!AssignProcessToJobObject(job.value, information.hProcess) ||
++            ResumeThread(information.hThread) == static_cast<DWORD>(-1)) {
++            const ErrorRecord refused = last_error(operation);
++            // Never left suspended: it has run no code of its own yet.
++            (void)TerminateProcess(information.hProcess, 1);
++            (void)CloseHandle(information.hThread);
++            (void)CloseHandle(information.hProcess);
++            return OperationResult<Child>::failure(refused);
++        }
+     }
+     (void)CloseHandle(information.hThread);
+     Child child;
+     child.process_ = value_of(information.hProcess);
+     child.phase_ = Phase::running;
+-    child.output_ = request.streams == ChildStreams::capture ? value_of(output_reader.release()) : none;
++    const bool captures = request.streams == ChildStreams::capture || request.streams == ChildStreams::capture_apart;
++    child.output_ = captures ? value_of(output_reader.release()) : none;
++    child.error_ = request.streams == ChildStreams::capture_apart ? value_of(error_reader.release()) : none;
++    child.input_ = request.input.is_null_device() ? none : value_of(input_writer.release());
++    child.input_bytes_ = static_cast<OperationResult<Buffer<Byte>>&&>(input_copy).take_value();
++    child.group_ = request.own_group ? value_of(job.release()) : none;
+     OperationResult<Child> result = OperationResult<Child>::success(static_cast<Child&&>(child));
+     return result;
+ }
+@@ -486,8 +681,18 @@ OperationStatus Child::kill() noexcept {
+     return OperationStatus::success();
+ }
+ 
+-// Child::read_output is the families' shared part (core/children.cpp): the
+-// read end goes to an io::BlockingEdge.
++OperationStatus Child::kill_group() noexcept {
++    const Operation operation = "stxlib.children.kill_group";
++    if (phase_ != Phase::running || group_ == none) {
++        return OperationStatus::failure(children_detail::invalid_state(operation));
++    }
++    // Every process of the job, the child's descendants that did not break
++    // away included; a job already empty ends nothing and succeeds.
++    if (!TerminateJobObject(handle_of(group_), 1)) return OperationStatus::failure(last_error(operation));
++    return OperationStatus::success();
++}
+ 
++// Child::read_output and Child::read_outputs are the families' shared part
++// (core/children.cpp). It owns the pipe readers and the input writer.
+ 
+ } // namespace stxlib
+diff --git a/tests/children_tests.cpp b/tests/children_tests.cpp
+index 8255cc43bab3ab210ec30a4c636d622e8e7d537e..3181505672fe1819157543081cd806b6c2f5bba2 100644
+--- a/tests/children_tests.cpp
++++ b/tests/children_tests.cpp
+@@ -11,6 +11,13 @@
+ //   descriptor <n>        prints whether descriptor n is open (POSIX)
+ //   relay                 starts "echo relayed" with ChildStreams::inherit
+ //                         and exits with 0 when it ran and exited with 0
++//   cat                   copies standard input to standard output
++//   flood                 reads standard input, writes it to standard
++//                         error, then to standard output
++//   apart                 prints "out" to standard output, "err" to error
++//   environment           prints each environment entry
++//   directory             prints its working directory, resolved
++//   spawn-sleeper         starts "sleep" inheriting its output, and exits
+ // read_output's read is an io::BlockingEdge's: a context ends it while the
+ // child holds the pipe open.
+ // The desktop functions are checked only for what they refuse, so the tests
+@@ -26,16 +33,21 @@
+ #include "stxlib/children.hpp"
+ #include "stxlib/clocks.hpp"
+ #include "stxlib/desktop.hpp"
++#include "stxlib/environment.hpp"
++#include "stxlib/files.hpp"
+ #include "stxlib/path.hpp"
+ #include "stxlib/text.hpp"
+ 
+ #include "test_support.hpp"
+ 
++#include <algorithm>
++#include <cerrno>
+ #include <chrono>
+ #include <csignal>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <cwchar>
+ #include <string>
+ #include <thread>
+ #include <vector>
+@@ -60,6 +72,10 @@
+ #endif
+ #endif
+ 
++#if !defined(_WIN32)
++extern char** environ;
++#endif
++
+ namespace {
+ 
+ using stxlib::Buffer;
+@@ -82,6 +98,8 @@ TextView view_of(const std::string& text) {
+     return result;
+ }
+ 
++TextView view_of(const std::string&&) = delete;
++
+ template <typename Value>
+ ErrorKind kind_of(const OperationResult<Value>& result) {
+     const ErrorKind kind = result.succeeded() ? static_cast<ErrorKind>(0) : (*result.error()).kind();
+@@ -136,6 +154,7 @@ std::string output_text(Child& child, const usize limit) {
+     CHECK(output.succeeded());
+     if (output.failed()) return std::string();
+     const stxlib::View<Byte> view = (*output.value()).view();
++    if (view.empty()) return std::string();
+     std::string result(reinterpret_cast<const char*>(view.data()), view.count());
+     return result;
+ }
+@@ -353,6 +372,10 @@ void child_reaped_elsewhere() {
+     ignore.sa_handler = SIG_IGN;
+     struct sigaction previous {};
+     CHECK(::sigaction(SIGCHLD, &ignore, &previous) == 0);
++    const std::string program = self_program();
++    const ChildRequest grouped{.program = view_of(program), .streams = ChildStreams::discard, .own_group = true};
++    const OperationResult<Child> refused = Child::start(grouped);
++    CHECK(code_of(refused) == HostCode::invalid_state);
+     Child child = start_self({"exit", "0"}, ChildStreams::discard);
+     const OperationResult<ChildEnd> end = child.wait(Duration::seconds(30));
+     CHECK(end.failed() && code_of(end) != HostCode::timed_out);
+@@ -456,6 +479,414 @@ void desktop_refusals() {
+ #endif
+ }
+ 
++// ---- R8: environment, working directory, input, apart, groups ----
++
++// Starts this program with `arguments` and the rest of `shape`; an empty
++// Child when it fails.
++Child start_shaped(const std::vector<std::string>& arguments, ChildRequest shape) {
++    const std::string program = self_program();
++    std::vector<stxlib::PathText> views;
++    for (const std::string& argument : arguments) views.push_back(view_of(argument));
++    shape.program = view_of(program);
++    shape.arguments = stxlib::View<stxlib::PathText>(views.data(), views.size());
++    OperationResult<Child> started = Child::start(shape);
++    CHECK(started.succeeded());
++    if (started.failed()) return Child();
++    Child result = static_cast<OperationResult<Child>&&>(started).take_value();
++    return result;
++}
++
++std::string text_of(const Buffer<Byte>& buffer) {
++    const stxlib::View<Byte> view = buffer.view();
++    if (view.empty()) return std::string();
++    std::string result(reinterpret_cast<const char*>(view.data()), view.count());
++    return result;
++}
++
++std::vector<std::string> sorted_lines(const std::string& text) {
++    std::vector<std::string> lines;
++    usize start = 0;
++    while (start < text.size()) {
++        const usize stop = text.find('\n', start);
++        if (stop == std::string::npos) {
++            lines.push_back(text.substr(start));
++            break;
++        }
++        lines.push_back(text.substr(start, stop - start));
++        start = stop + 1;
++    }
++    std::sort(lines.begin(), lines.end());
++    return lines;
++}
++
++// The variables a child of a test needs to run where the test runs: the
++// emulator's library root, the sanitizers' options, the loader's paths, and
++// on Windows the system root and PATH. Passed through when present.
++std::vector<std::string> passed_through() {
++    const char* const names[] = {"QEMU_LD_PREFIX", "ASAN_OPTIONS",      "UBSAN_OPTIONS", "LSAN_OPTIONS",
++                                 "TSAN_OPTIONS",   "LD_LIBRARY_PATH",   "DYLD_LIBRARY_PATH",
++#if defined(_WIN32)
++                                 "SystemRoot",     "PATH",
++#endif
++    };
++    std::vector<std::string> result;
++    for (const char* const name : names) {
++        const char* const value = std::getenv(name);
++        if (value == nullptr) continue;
++        const std::string entry = std::string(name) + "=" + value;
++        // Text a request can carry: a value that is not UTF-8 is left out.
++        if (stxlib::validate_utf8(entry.data(), entry.size()).succeeded()) result.push_back(entry);
++    }
++    return result;
++}
++
++// The child sees exactly the environment given, or the parent's. Negative
++// control: a variable set in the parent reaches an inherited child and not
++// an exact one.
++void exact_environment() {
++    CHECK(stxlib::set_variable("STXLIB_CHILDREN_MARK", "parent").succeeded());
++    std::vector<std::string> entries = passed_through();
++    entries.push_back("STXLIB_CHILD_PROBE=two words = and more");
++    entries.push_back("STXLIB_CHILD_EMPTY=");
++    entries.push_back("STXLIB_CHILD_UTF8=caf\xc3\xa9");
++    std::vector<stxlib::PathText> views;
++    for (const std::string& entry : entries) views.push_back(view_of(entry));
++    ChildRequest exact{.streams = ChildStreams::capture};
++    exact.environment = stxlib::ChildEnvironment::exactly(stxlib::View<stxlib::PathText>(views.data(), views.size()));
++    Child child = start_shaped({"environment"}, exact);
++    const std::vector<std::string> seen = sorted_lines(output_text(child, 1 << 20));
++    std::vector<std::string> expected = entries;
++    std::sort(expected.begin(), expected.end());
++    CHECK(seen == expected);
++    CHECK(exited_with(child.wait(Duration::seconds(30)), 0));
++    // The negative control: inherited, the parent's mark is there.
++    Child inherited = start_shaped({"mark"}, ChildRequest{.streams = ChildStreams::capture});
++    const std::vector<std::string> inherited_seen = sorted_lines(output_text(inherited, 1 << 20));
++    const std::string mark = "STXLIB_CHILDREN_MARK=parent";
++    CHECK(std::find(inherited_seen.begin(), inherited_seen.end(), mark) != inherited_seen.end());
++    CHECK(std::find(seen.begin(), seen.end(), mark) == seen.end());
++    CHECK(exited_with(inherited.wait(Duration::seconds(30)), 0));
++    // Entries without a name, or with a NUL, are refused before anything starts.
++    const std::string program = self_program();
++    const stxlib::PathText nameless[] = {TextView("=value")};
++    const stxlib::PathText no_equals[] = {TextView("NAME")};
++    const stxlib::PathText with_nul[] = {TextView("A=b\0c")};
++    for (const stxlib::View<stxlib::PathText> refused :
++         {stxlib::View<stxlib::PathText>(nameless), stxlib::View<stxlib::PathText>(no_equals),
++          stxlib::View<stxlib::PathText>(with_nul)}) {
++        ChildRequest request{.program = view_of(program)};
++        request.environment = stxlib::ChildEnvironment::exactly(refused);
++        const OperationResult<Child> started = Child::start(request);
++        CHECK(kind_of(started) == ErrorKind::invalid_argument && code_of(started) == HostCode::invalid_value);
++    }
++    CHECK(stxlib::remove_variable("STXLIB_CHILDREN_MARK").succeeded());
++}
++
++// This process's working directory, resolved (stxlib::resolve) as the
++// parent resolves the one it names, and a newline; "?\n" when the host
++// cannot say it. Printed by the child's "directory" mode.
++std::string current_directory_line() {
++#if defined(_WIN32)
++    wchar_t wide[32768];
++    const DWORD length = GetCurrentDirectoryW(32768, wide);
++    if (length == 0 || length >= 32768) return "?\n";
++    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(length), nullptr, 0, nullptr, nullptr);
++    if (bytes <= 0) return "?\n";
++    std::string raw(static_cast<std::size_t>(bytes), '\0');
++    WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(length), raw.data(), bytes, nullptr, nullptr);
++#else
++    std::vector<char> buffer(4096);
++    while (::getcwd(buffer.data(), buffer.size()) == nullptr) {
++        if (errno != ERANGE) return "?\n";
++        if (buffer.size() >= stxlib::maximum_path_bytes) return "?\n";
++        buffer.resize(buffer.size() * 2);
++    }
++    const std::string raw(buffer.data());
++#endif
++    OperationResult<stxlib::Path> parsed = stxlib::Path::parse(view_of(raw));
++    if (parsed.failed()) return "?\n";
++    OperationResult<stxlib::Path> resolved = stxlib::resolve(*parsed.value());
++    if (resolved.failed()) return "?\n";
++    const stxlib::PathText text = (*resolved.value()).text();
++    std::string result = std::string(text.data(), text.count()) + "\n";
++    return result;
++}
++
++// The child's working directory is the one named, resolved the same way on
++// both sides; the negative control: none named is the parent's.
++void working_directory() {
++    const std::string executable = self_program();
++    OperationResult<stxlib::Path> self = stxlib::Path::parse(view_of(executable));
++    CHECK(self.succeeded());
++    if (self.failed()) return;
++    OperationResult<stxlib::Path> directory = (*self.value()).parent();
++    CHECK(directory.succeeded());
++    if (directory.failed()) return;
++    OperationResult<stxlib::Path> resolved = stxlib::resolve(*directory.value());
++    CHECK(resolved.succeeded());
++    if (resolved.failed()) return;
++    const stxlib::PathText named = (*resolved.value()).text();
++    const std::string expected = std::string(named.data(), named.count()) + "\n";
++    ChildRequest request{.streams = ChildStreams::capture};
++    request.working_directory = named;
++    Child child = start_shaped({"directory"}, request);
++    const std::string seen = output_text(child, 1 << 16);
++    CHECK(seen == expected);
++    if (seen != expected) std::fprintf(stderr, "child's directory: %s", seen.c_str());
++    CHECK(exited_with(child.wait(Duration::seconds(30)), 0));
++    // The negative control: with none named, the child's directory is the
++    // parent's.
++    Child unnamed = start_shaped({"directory"}, ChildRequest{.streams = ChildStreams::capture});
++    const std::string parent_seen = output_text(unnamed, 1 << 16);
++    CHECK(parent_seen == current_directory_line());
++    CHECK(exited_with(unnamed.wait(Duration::seconds(30)), 0));
++}
++
++// The input bytes reach the child's standard input exactly, binary bytes
++// included; the negative control: the null device gives it nothing. Input
++// without capture is refused.
++void input_bytes() {
++    const unsigned char raw[] = {'a', 0x00, '\r', '\n', 0xff, 'z', '\n'};
++    const stxlib::View<Byte> bytes(reinterpret_cast<const Byte*>(raw), sizeof raw);
++    ChildRequest request{.streams = ChildStreams::capture};
++    request.input = stxlib::ChildInput::bytes(bytes);
++    Child cat = start_shaped({"cat"}, request);
++    const std::string echoed = output_text(cat, 4096);
++    CHECK(echoed == std::string(reinterpret_cast<const char*>(raw), sizeof raw));
++    CHECK(exited_with(cat.wait(Duration::seconds(30)), 0));
++    Child nothing = start_shaped({"cat"}, ChildRequest{.streams = ChildStreams::capture});
++    CHECK(output_text(nothing, 4096).empty());
++    CHECK(exited_with(nothing.wait(Duration::seconds(30)), 0));
++    const std::string program = self_program();
++    ChildRequest uncaptured{.program = view_of(program), .streams = ChildStreams::discard};
++    uncaptured.input = stxlib::ChildInput::bytes(bytes);
++    const OperationResult<Child> refused = Child::start(uncaptured);
++    CHECK(kind_of(refused) == ErrorKind::invalid_argument && code_of(refused) == HostCode::invalid_value);
++}
++
++// capture_apart keeps output and error apart; the negative control: capture
++// mixes them in one buffer. Each read refuses the other's mode.
++void output_and_error_apart() {
++    Child apart = start_shaped({"apart"}, ChildRequest{.streams = ChildStreams::capture_apart});
++    CHECK(code_of(apart.read_output(64)) == HostCode::invalid_state);
++    OperationResult<stxlib::ChildOutputs> outputs = apart.read_outputs(64, 64);
++    CHECK(outputs.succeeded());
++    if (outputs.succeeded()) {
++        CHECK(text_of((*outputs.value()).output) == "out\n");
++        CHECK(text_of((*outputs.value()).error) == "err\n");
++    }
++    CHECK(code_of(apart.read_outputs(64, 64)) == HostCode::invalid_state);
++    CHECK(exited_with(apart.wait(Duration::seconds(30)), 0));
++    Child together = start_shaped({"apart"}, ChildRequest{.streams = ChildStreams::capture});
++    CHECK(code_of(together.read_outputs(64, 64)) == HostCode::invalid_state);
++    const std::string mixed = output_text(together, 64);
++    CHECK(mixed == "out\nerr\n" || mixed == "err\nout\n");
++    CHECK(exited_with(together.wait(Duration::seconds(30)), 0));
++}
++
++// A megabyte on each pipe at once: the child reads a megabyte of input,
++// writes all of it to standard error and then to standard output, so a
++// parent that read one pipe to its end before the other would stall with
++// the child blocked on the full error pipe. The read is bounded by a
++// context, so a stall fails the test instead of hanging it. The negative
++// control: an error limit one byte short is too_long, after both pipes were
++// drained (the child exits 0).
++void megabyte_each_way() {
++    const usize megabyte = 1 << 20;
++    std::vector<Byte> input(megabyte);
++    for (usize index = 0; index < megabyte; ++index) input[index] = static_cast<Byte>((index * 7 + index / 251) & 0xff);
++    const stxlib::View<Byte> bytes(input.data(), input.size());
++    ChildRequest request{.streams = ChildStreams::capture_apart};
++    request.input = stxlib::ChildInput::bytes(bytes);
++    Child flood = start_shaped({"flood"}, request);
++    const stxlib::Context bounded(stxlib::IntervalTime::now().after(Duration::seconds(20)));
++    OperationResult<stxlib::ChildOutputs> outputs = flood.read_outputs(2 * megabyte, 2 * megabyte, bounded);
++    CHECK(outputs.succeeded());
++    if (outputs.succeeded()) {
++        const stxlib::View<Byte> output = (*outputs.value()).output.view();
++        const stxlib::View<Byte> error = (*outputs.value()).error.view();
++        CHECK(output.count() == megabyte && error.count() == megabyte);
++        CHECK(output.count() == megabyte && std::memcmp(output.data(), input.data(), megabyte) == 0);
++        CHECK(error.count() == megabyte && std::memcmp(error.data(), input.data(), megabyte) == 0);
++    }
++    CHECK(exited_with(flood.wait(Duration::seconds(30)), 0));
++    Child clipped = start_shaped({"flood"}, request);
++    const stxlib::Context second_limit(stxlib::IntervalTime::now().after(Duration::seconds(20)));
++    const OperationResult<stxlib::ChildOutputs> short_error =
++        clipped.read_outputs(2 * megabyte, megabyte - 1, second_limit);
++    CHECK(kind_of(short_error) == ErrorKind::limit_exceeded && code_of(short_error) == HostCode::too_long);
++    CHECK(exited_with(clipped.wait(Duration::seconds(30)), 0));
++}
++
++// Close both outputs before reading. Input must run to completion even
++// if the two readers finish during the first blocked write. Conversely,
++// a child may ignore stdin or exit after an ordinary compiler diagnostic.
++void input_and_output_lifetimes() {
++    constexpr usize count = 1U << 20;
++    const std::vector<Byte> input(count, 0x5a);
++    const stxlib::View<Byte> bytes(input.data(), input.size());
++    ChildRequest request{.streams = ChildStreams::capture_apart};
++    request.input = stxlib::ChildInput::bytes(bytes);
++    request.own_group = true;
++
++    Child early = start_shaped({"close-then-read"}, request);
++    const stxlib::Context bounded(stxlib::IntervalTime::now().after(Duration::seconds(15)));
++    const OperationResult<stxlib::ChildOutputs> none = early.read_outputs(0, 0, bounded);
++    CHECK(none.succeeded());
++    CHECK(exited_with(early.wait(Duration::seconds(15)), 0));
++    CHECK(code_of(early.kill_group()) == HostCode::invalid_state);
++
++    Child ignores = start_shaped({"exit", "9"}, request);
++    const stxlib::Context patient(stxlib::IntervalTime::now().after(Duration::seconds(15)));
++    CHECK(ignores.read_outputs(4096, 4096, patient).succeeded());
++    CHECK(exited_with(ignores.wait(Duration::seconds(15)), 9));
++
++    Child blocked = start_shaped({"close-then-sleep"}, request);
++    const stxlib::Context short_wait(stxlib::IntervalTime::now().after(Duration::milliseconds(300)));
++    const OperationResult<stxlib::ChildOutputs> interrupted = blocked.read_outputs(4096, 4096, short_wait);
++    CHECK(kind_of(interrupted) == ErrorKind::interrupted);
++    CHECK(blocked.kill_group().succeeded());
++    CHECK(blocked.wait(Duration::seconds(15)).succeeded());
++    CHECK(code_of(blocked.kill_group()) == HostCode::invalid_state);
++
++    // Fill each output before the child reads any input. Serializing the
++    // three streams would deadlock with all three pipes full.
++    Child reverse = start_shaped({"reverse-flood"}, request);
++    const stxlib::Context full(stxlib::IntervalTime::now().after(Duration::seconds(20)));
++    const OperationResult<stxlib::ChildOutputs> captured = reverse.read_outputs(count, count, full);
++    CHECK(captured.succeeded());
++    if (captured.succeeded()) {
++        const stxlib::View<Byte> output = (*captured.value()).output.view();
++        const stxlib::View<Byte> error = (*captured.value()).error.view();
++        CHECK(output.count() == count && std::memcmp(output.data(), input.data(), count) == 0);
++        CHECK(error.count() == count && std::memcmp(error.data(), input.data(), count) == 0);
++    }
++    CHECK(exited_with(reverse.wait(Duration::seconds(15)), 0));
++}
++
++bool marker_arrived(const stxlib::Path& marker) {
++    const stxlib::IntervalTime deadline = stxlib::IntervalTime::now().after(Duration::seconds(5));
++    do {
++        if (stxlib::inspect(marker, stxlib::LinkMode::no_follow).succeeded()) return true;
++        std::this_thread::sleep_for(std::chrono::milliseconds(5));
++    } while (stxlib::IntervalTime::now() < deadline);
++    return false;
++}
++
++// Prove that a descendant was started before signalling the group. Waiting
++// for the leader would release the very identity that the signal must use.
++// A marker in the child's fresh directory provides that synchronization.
++void group_kill_ends_grandchild() {
++    const OperationResult<stxlib::Path> temporary = stxlib::temporary_directory();
++    CHECK(temporary.succeeded());
++    if (temporary.failed()) return;
++    const stxlib::i64 stamp = stxlib::IntervalTime::now().count_nanoseconds();
++    const std::string name = "stxlib-child-" + std::to_string(stamp);
++    const OperationResult<stxlib::Path> relative = stxlib::Path::parse(view_of(name));
++    const OperationResult<stxlib::Path> marker_name = stxlib::Path::parse("ready");
++    CHECK(relative.succeeded() && marker_name.succeeded());
++    if (relative.failed() || marker_name.failed()) return;
++    const OperationResult<stxlib::Path> work = (*temporary.value()).join(*relative.value());
++    CHECK(work.succeeded());
++    if (work.failed()) return;
++    const OperationResult<stxlib::Path> marker = (*work.value()).join(*marker_name.value());
++    CHECK(marker.succeeded());
++    if (marker.failed()) return;
++    const OperationStatus created = stxlib::create_directory(*work.value());
++    CHECK(created.succeeded());
++    if (created.failed()) return;
++
++    ChildRequest grouped{.streams = ChildStreams::capture};
++    grouped.working_directory = (*work.value()).text();
++    grouped.own_group = true;
++    Child middle = start_shaped({"spawn-sleeper"}, grouped);
++    const bool ready = marker_arrived(*marker.value());
++    CHECK(ready);
++    CHECK(middle.kill_group().succeeded());
++    const stxlib::Context patient(stxlib::IntervalTime::now().after(Duration::seconds(5)));
++    const OperationResult<Buffer<Byte>> drained = middle.read_output(4096, patient);
++    CHECK(drained.succeeded());
++    CHECK(middle.wait(Duration::seconds(15)).succeeded());
++    CHECK(code_of(middle.kill_group()) == HostCode::invalid_state);
++    if (ready) CHECK(stxlib::remove(*marker.value()).succeeded());
++
++    // Without group termination a live descendant holds the output after
++    // the leader exits, until the bounded read reaches its deadline.
++    Child control = start_shaped({"spawn-sleeper"}, grouped);
++    CHECK(marker_arrived(*marker.value()));
++    const stxlib::Context short_read(stxlib::IntervalTime::now().after(Duration::milliseconds(500)));
++    CHECK(kind_of(control.read_output(4096, short_read)) == ErrorKind::interrupted);
++    CHECK(stxlib::inspect(*marker.value(), stxlib::LinkMode::no_follow).succeeded());
++    CHECK(control.kill_group().succeeded());
++    CHECK(exited_with(control.wait(Duration::seconds(15)), 0));
++    CHECK(code_of(control.kill_group()) == HostCode::invalid_state);
++    CHECK(stxlib::remove(*marker.value()).succeeded());
++    CHECK(stxlib::remove(*work.value()).succeeded());
++
++    Child ungrouped = start_shaped({"exit", "0"}, ChildRequest{.streams = ChildStreams::discard});
++    CHECK(code_of(ungrouped.kill_group()) == HostCode::invalid_state);
++    CHECK(exited_with(ungrouped.wait(Duration::seconds(30)), 0));
++    Child nothing;
++    CHECK(code_of(nothing.kill_group()) == HostCode::invalid_state);
++}
++
++// No child inherits a handle meant for another started concurrently: four
++// threads start echo children with captured output while a fifth starts
++// sleepers; a sleeper that inherited an echo's pipe would hold that read
++// open for ten seconds, past its five-second context (the detector's
++// negative control is group_kill_ends_grandchild's: a sleeper holding a pipe
++// does make such a read end by its context).
++constexpr int concurrent_rounds = 6;
++
++struct EchoRun final {
++    const std::string& program;
++    bool& succeeded;
++
++    void operator()() const {
++        bool ok = true;
++        for (int round = 0; round < concurrent_rounds && ok; ++round) {
++            const stxlib::PathText words[] = {TextView("echo"), TextView("concurrent")};
++            const ChildRequest request{.program = view_of(program),
++                                       .arguments = stxlib::View<stxlib::PathText>(words),
++                                       .streams = ChildStreams::capture};
++            OperationResult<Child> started = Child::start(request);
++            if (started.failed()) {
++                ok = false;
++                break;
++            }
++            Child child = static_cast<OperationResult<Child>&&>(started).take_value();
++            const stxlib::Context bounded(stxlib::IntervalTime::now().after(Duration::seconds(5)));
++            OperationResult<Buffer<Byte>> output = child.read_output(64, bounded);
++            ok = output.succeeded() && text_of(*output.value()) == "concurrent\n";
++            ok = exited_with(child.wait(Duration::seconds(30)), 0) && ok;
++        }
++        succeeded = ok;
++    }
++};
++
++void concurrent_starts() {
++    constexpr int echo_threads = 4;
++    bool echoes_ok[echo_threads] = {};
++    // Each worker borrows the same program and a different result cell.
++    const std::string program = self_program();
++    std::vector<Child> sleepers;
++    std::vector<std::thread> threads;
++    threads.reserve(echo_threads);
++    sleepers.reserve(concurrent_rounds * 2);
++    for (int thread = 0; thread < echo_threads; ++thread) {
++        threads.emplace_back(EchoRun{program, echoes_ok[thread]});
++    }
++    for (int round = 0; round < concurrent_rounds * 2; ++round) {
++        sleepers.push_back(start_self({"sleep"}, ChildStreams::discard));
++    }
++    for (std::thread& thread : threads) thread.join();
++    for (int thread = 0; thread < echo_threads; ++thread) CHECK(echoes_ok[thread]);
++    for (Child& sleeper : sleepers) {
++        CHECK(sleeper.kill().succeeded());
++        CHECK(sleeper.wait(Duration::seconds(30)).succeeded());
++    }
++}
++
+ #if defined(_WIN32)
+ // This process's arguments as UTF-8, parsed from the wide command line.
+ std::vector<std::string> utf8_arguments() {
+@@ -517,8 +948,126 @@ int hex_arguments(const int argument_count, char** const arguments) {
+     return 0;
+ }
+ 
++// Standard input and output in binary mode on Windows ("\n" stays itself,
++// and a 0x1a byte ends nothing); nothing to do elsewhere.
++void binary_streams() {
++#if defined(_WIN32)
++    _setmode(_fileno(stdin), _O_BINARY);
++    _setmode(_fileno(stdout), _O_BINARY);
++    _setmode(_fileno(stderr), _O_BINARY);
++#endif
++}
++
++std::string read_all_input() {
++    std::string result;
++    char chunk[4096]{};
++    constexpr usize most_input = 1U << 20;
++    for (;;) {
++        const std::size_t got = std::fread(chunk, 1, sizeof chunk, stdin);
++        if (got == 0) break;
++        if (got > most_input - result.size()) return std::string();
++        result.append(chunk, got);
++    }
++    return result;
++}
++
++// Prints each entry of this process's environment on its own line.
++int print_environment() {
++    binary_streams();
++#if defined(_WIN32)
++    wchar_t* const block = GetEnvironmentStringsW();
++    if (block == nullptr) return 3;
++    for (const wchar_t* entry = block; *entry != 0;) {
++        const int length = static_cast<int>(std::wcslen(entry));
++        const int bytes = WideCharToMultiByte(CP_UTF8, 0, entry, length, nullptr, 0, nullptr, nullptr);
++        std::string narrow(static_cast<std::size_t>(bytes > 0 ? bytes : 0), '\0');
++        if (bytes > 0) WideCharToMultiByte(CP_UTF8, 0, entry, length, narrow.data(), bytes, nullptr, nullptr);
++        std::printf("%s\n", narrow.c_str());
++        entry = entry + length + 1;
++    }
++    FreeEnvironmentStringsW(block);
++#else
++    for (char** entry = environ; *entry != nullptr; ++entry) std::printf("%s\n", *entry);
++#endif
++    return 0;
++}
++
++int r8_mode(const std::string& mode) {
++    if (mode == "close-then-read" || mode == "close-then-sleep" || mode == "reverse-flood") {
++        binary_streams();
++        const std::string expected(1U << 20, 'Z');
++        if (mode == "reverse-flood") {
++            if (std::fwrite(expected.data(), 1, expected.size(), stderr) != expected.size()) return 4;
++            if (std::fwrite(expected.data(), 1, expected.size(), stdout) != expected.size()) return 5;
++            if (std::fflush(stderr) != 0 || std::fflush(stdout) != 0) return 6;
++        } else {
++            if (std::fclose(stdout) != 0 || std::fclose(stderr) != 0) return 7;
++            if (mode == "close-then-sleep") {
++                std::this_thread::sleep_for(std::chrono::seconds(10));
++                return 8;
++            }
++            std::this_thread::sleep_for(std::chrono::milliseconds(100));
++        }
++        const std::string seen = read_all_input();
++        return seen == expected ? 0 : 9;
++    }
++    if (mode == "cat") {
++        binary_streams();
++        const std::string input = read_all_input();
++        std::fwrite(input.data(), 1, input.size(), stdout);
++        return std::fflush(stdout) == 0 ? 0 : 3;
++    }
++    if (mode == "flood") {
++        binary_streams();
++        const std::string input = read_all_input();
++        std::fwrite(input.data(), 1, input.size(), stderr);
++        std::fflush(stderr);
++        std::fwrite(input.data(), 1, input.size(), stdout);
++        return std::fflush(stdout) == 0 ? 0 : 3;
++    }
++    if (mode == "apart") {
++        binary_streams();
++        std::fputs("out\n", stdout);
++        std::fflush(stdout);
++        std::fputs("err\n", stderr);
++        std::fflush(stderr);
++        return 0;
++    }
++    if (mode == "environment") return print_environment();
++    if (mode == "mark") {
++        binary_streams();
++        const char* const value = std::getenv("STXLIB_CHILDREN_MARK");
++        if (value != nullptr) std::printf("STXLIB_CHILDREN_MARK=%s\n", value);
++        return 0;
++    }
++    if (mode == "directory") {
++        binary_streams();
++        std::fputs(current_directory_line().c_str(), stdout);
++        return 0;
++    }
++    if (mode == "spawn-sleeper") {
++        // A grandchild that inherits this child's output and sleeps; this
++        // child exits at once, leaving it in its group or job.
++        const std::string program = self_program();
++        const stxlib::PathText words[] = {TextView("sleep")};
++        const ChildRequest request{.program = view_of(program),
++                                   .arguments = stxlib::View<stxlib::PathText>(words),
++                                   .streams = ChildStreams::inherit};
++        OperationResult<Child> started = Child::start(request);
++        if (started.failed()) return 4;
++        const OperationResult<stxlib::Path> ready = stxlib::Path::parse("ready");
++        if (ready.failed()) return 5;
++        const OperationStatus wrote =
++            stxlib::write_file(*ready.value(), stxlib::View<Byte>(), stxlib::Durability::none);
++        return wrote.succeeded() ? 0 : 6;
++    }
++    return -1;
++}
++
+ int child_mode(const int argument_count, char** const arguments) {
+     const std::string mode = arguments[1];
++    const int r8 = r8_mode(mode);
++    if (r8 >= 0) return r8;
+     if (mode == "echo") return echo_arguments(argument_count, arguments);
+     if (mode == "hex") return hex_arguments(argument_count, arguments);
+     if (mode == "exit" && argument_count == 3) return std::atoi(arguments[2]);
+@@ -572,6 +1121,14 @@ int main(const int argument_count, char** const arguments) {
+ #if defined(_WIN32)
+     windows_program_resolution();
+ #endif
++    exact_environment();
++    working_directory();
++    input_bytes();
++    output_and_error_apart();
++    megabyte_each_way();
++    input_and_output_lifetimes();
++    group_kill_ends_grandchild();
++    concurrent_starts();
+     desktop_refusals();
+     return stxlib_tests::finish("stxlib children tests");
+ }
