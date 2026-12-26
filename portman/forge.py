@@ -148,7 +148,7 @@ def overlay(root, patch):
     data = patch.read_bytes()
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     env['GIT_CEILING_DIRECTORIES'] = str(root.parent)
-    git = ['git', 'apply', '--whitespace=nowarn']
+    git = ['git', 'apply', '--whitespace=error']
     names = subprocess.check_output([*git, '--numstat', '-z'], input=data, cwd=root,
                                     env=env).split(b'\0')[:-1]
     require(names, f'empty overlay: {patch}')
