@@ -143,7 +143,7 @@ Skip the erasure sweep when all directly and transitively queried analyses survi
 +TEST_F(PassManagerTest, PortmanNestedInvalidation) {
 +  ASSERT_TRUE(M);
 +  ASSERT_FALSE((*M).empty());
-+  Function &F = (*M).front();
++  Function &F = *(*M).begin();
 +  PortmanTrace Trace{};
 +  Trace.Expected[0] = PortmanProbe<1>::name();
 +  Trace.Expected[1] = PortmanProbe<9>::name();
